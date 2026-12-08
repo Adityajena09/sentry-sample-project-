@@ -1,34 +1,47 @@
-import {Fragment} from 'react';
 import styled from '@emotion/styled';
 
+import {UserAvatar} from '@sentry/scraps/avatar';
+import {Tag} from '@sentry/scraps/badge';
+import {DateTime} from '@sentry/scraps/dateTime';
+import {Flex, Grid, Stack} from '@sentry/scraps/layout';
+import {Link} from '@sentry/scraps/link';
+import type {CursorHandler} from '@sentry/scraps/pagination';
+import {Pagination} from '@sentry/scraps/pagination';
+import {Select} from '@sentry/scraps/select';
+import {Table, type TableColumnConfig} from '@sentry/scraps/table';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
 import {ActivityAvatar} from 'sentry/components/activity/item/avatar';
-import {UserAvatar} from 'sentry/components/core/avatar/userAvatar';
-import {Tag} from 'sentry/components/core/badge/tag';
-import {Select} from 'sentry/components/core/select';
-import {DateTime} from 'sentry/components/dateTime';
-import Link from 'sentry/components/links/link';
-import type {CursorHandler} from 'sentry/components/pagination';
-import Pagination from 'sentry/components/pagination';
-import {PanelTable} from 'sentry/components/panels/panelTable';
-import {Tooltip} from 'sentry/components/tooltip';
+import {
+  TimeRangeSelector,
+  TimeRangeSelectTrigger,
+  type ChangeData,
+} from 'sentry/components/timeRangeSelector';
+import {
+  getAbsoluteSummary,
+  getArbitraryRelativePeriod,
+} from 'sentry/components/timeRangeSelector/utils';
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import type {DateString} from 'sentry/types/core';
 import type {AuditLog, Organization} from 'sentry/types/organization';
 import type {User} from 'sentry/types/user';
-import {shouldUse24Hours} from 'sentry/utils/dates';
-import useOrganization from 'sentry/utils/useOrganization';
-import useProjects from 'sentry/utils/useProjects';
-import SettingsPageHeader from 'sentry/views/settings/components/settingsPageHeader';
-import {
-  projectDetectorSettingsId,
-  retentionPrioritiesLabels,
-} from 'sentry/views/settings/projectPerformance/projectPerformance';
+import {getInternalDate} from 'sentry/utils/dates';
+import {getDaysSinceDate} from 'sentry/utils/getDaysSinceDate';
+import {getPaginationProps} from 'sentry/utils/pagination';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useProjects} from 'sentry/utils/useProjects';
+import {SettingsPageHeader} from 'sentry/views/settings/components/settingsPageHeader';
+import {retentionPrioritiesLabels} from 'sentry/views/settings/projectPerformance';
+import {projectDetectorSettingsId} from 'sentry/views/settings/projectPerformance/detectors/detectorFieldGroups';
 
-const avatarStyle = {
-  width: 36,
-  height: 36,
-  marginRight: 8,
-};
+const avatarStyle = {width: 36, height: 36, marginRight: 8};
+
+const AUDIT_LOG_COLUMNS: TableColumnConfig[] = [
+  {key: 'member', width: 'auto'},
+  {key: 'action', width: 'auto'},
+  {key: 'ip', width: 'auto'},
+  {key: 'time', width: 'auto'},
+];
 
 const getAvatarDisplay = (logEntryUser: User | undefined) => {
   // Display Sentry's avatar for system or superuser-initiated events
@@ -49,8 +62,10 @@ const addUsernameDisplay = (logEntryUser: User | undefined) => {
   if (logEntryUser?.isSuperuser) {
     return (
       <Name data-test-id="actor-name">
-        {logEntryUser.name}
-        <StaffTag>{t('Sentry Staff')}</StaffTag>
+        <Flex align="center" gap="md">
+          {logEntryUser.name}
+          <Tag variant="muted">{t('Sentry Staff')}</Tag>
+        </Flex>
       </Name>
     );
   }
@@ -78,21 +93,12 @@ const getEventOptions = (eventTypes: string[] | null) =>
       // to filter.
       // See https://github.com/getsentry/sentry/issues/46997
       if (type.startsWith('rule.')) {
-        return {
-          label: type.replace('rule.', 'issue-alert.'),
-          value: type,
-        };
+        return {label: type.replace('rule.', 'issue-alert.'), value: type};
       }
       if (type.startsWith('alertrule.')) {
-        return {
-          label: type.replace('alertrule.', 'metric-alert.'),
-          value: type,
-        };
+        return {label: type.replace('alertrule.', 'metric-alert.'), value: type};
       }
-      return {
-        label: type,
-        value: type,
-      };
+      return {label: type, value: type};
     })
     .sort((a, b) => a.label.localeCompare(b.label));
 
@@ -189,8 +195,10 @@ function AuditNote({
                 {entry.data.slug}
               </Link>
             ),
-            // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-            biasLabel: retentionPrioritiesLabels[entry.data.name],
+            biasLabel:
+              retentionPrioritiesLabels[
+                entry.data.name as keyof typeof retentionPrioritiesLabels
+              ],
           }
         )}
       </Note>
@@ -208,8 +216,10 @@ function AuditNote({
                 {entry.data.slug}
               </Link>
             ),
-            // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-            biasLabel: retentionPrioritiesLabels[entry.data.name],
+            biasLabel:
+              retentionPrioritiesLabels[
+                entry.data.name as keyof typeof retentionPrioritiesLabels
+              ],
           }
         )}
       </Note>
@@ -238,149 +248,202 @@ type Props = {
   eventType: string | undefined;
   eventTypes: string[] | null;
   isLoading: boolean;
-  onCursor: CursorHandler | undefined;
-  onEventSelect: (value: string) => void;
+  onCursor: CursorHandler;
+  onDateSelect: (data: ChangeData) => void;
+  onEventSelect: (value: string | null) => void;
   pageLinks: string | null;
+  statsPeriod: string | null;
+  end?: DateString;
+  start?: DateString;
+  utc?: boolean;
 };
 
-function AuditLogList({
-  isLoading,
-  pageLinks,
+export function AuditLogList({
   entries,
   eventType,
   eventTypes,
+  isLoading,
   onCursor,
+  onDateSelect,
   onEventSelect,
+  pageLinks,
+  start,
+  end,
+  statsPeriod,
+  utc = false,
 }: Props) {
-  const is24Hours = shouldUse24Hours();
   const organization = useOrganization();
   const hasEntries = entries && entries.length > 0;
   const ipv4Length = 15;
+  const allTime = t('All time');
 
-  const action = (
-    <EventSelector
-      clearable
-      isDisabled={isLoading}
-      name="eventFilter"
-      value={eventType}
-      placeholder={t('Select Action: ')}
-      options={getEventOptions(eventTypes)}
-      onChange={(options: any) => {
-        onEventSelect(options?.value);
-      }}
-    />
+  // Calculate display values for the dropdown - convert UTC timestamps back to user's intended timezone
+  const getDisplayValues = () => {
+    if (!start || !end) {
+      return {displayStart: start, displayEnd: end};
+    }
+
+    // Convert UTC timestamps to display format based on user's UTC preference
+    const displayStart = getInternalDate(start, utc);
+    const displayEnd = getInternalDate(end, utc);
+
+    return {
+      displayStart: displayStart.toISOString(),
+      displayEnd: displayEnd.toISOString(),
+    };
+  };
+
+  const {displayStart, displayEnd} = getDisplayValues();
+
+  const currentValue = statsPeriod || allTime;
+  const arbitraryRelativePeriods = getArbitraryRelativePeriod(currentValue);
+  let displayLabel: React.ReactNode;
+
+  if (displayStart && displayEnd) {
+    // Show formatted absolute date range using display values (user's intended timezone)
+    displayLabel = getAbsoluteSummary(displayStart, displayEnd, utc);
+  } else if (start && end) {
+    // Fallback to regular start/end if display values not available
+    displayLabel = getAbsoluteSummary(start, end, utc);
+  } else if (currentValue === allTime) {
+    displayLabel = allTime;
+  } else {
+    displayLabel = arbitraryRelativePeriods[currentValue];
+  }
+
+  const headerActions = (
+    <Grid flow="column" align="center" gap="xl">
+      <TimeRangeSelector
+        start={start}
+        end={end}
+        relative={statsPeriod || allTime}
+        onChange={onDateSelect}
+        relativeOptions={{allTime, ...arbitraryRelativePeriods}}
+        utc={utc}
+        maxPickableDays={getDaysSinceDate(organization.dateCreated)}
+        trigger={triggerProps => (
+          <TimeRangeSelectTrigger {...triggerProps}>
+            {displayLabel ?? triggerProps.children}
+          </TimeRangeSelectTrigger>
+        )}
+      />
+      <EventSelector
+        clearable
+        disabled={isLoading}
+        name="eventFilter"
+        value={eventType ?? null}
+        placeholder={t('Select Action: ')}
+        options={getEventOptions(eventTypes) ?? []}
+        onChange={(option: {value: string} | null) => {
+          onEventSelect(option?.value ?? null);
+        }}
+      />
+    </Grid>
   );
 
   return (
     <div>
-      <SettingsPageHeader title={t('Audit Log')} action={action} />
-      <PanelTable
-        headers={[t('Member'), t('Action'), t('IP'), t('Time')]}
-        isEmpty={!hasEntries && entries?.length === 0}
-        emptyMessage={t('No audit entries available')}
-        isLoading={isLoading}
+      <SettingsPageHeader title={t('Audit Log')} action={headerActions} />
+      <Table
+        columns={AUDIT_LOG_COLUMNS}
+        header={
+          <Table.HeaderRow>
+            <Table.HeaderCell>{t('Member')}</Table.HeaderCell>
+            <Table.HeaderCell>{t('Action')}</Table.HeaderCell>
+            <Table.HeaderCell>{t('IP')}</Table.HeaderCell>
+            <Table.HeaderCell>{t('Time')}</Table.HeaderCell>
+          </Table.HeaderRow>
+        }
       >
-        {(entries ?? []).map(entry => {
-          if (!entry) {
-            return null;
-          }
-          return (
-            <Fragment key={entry.id}>
-              <UserInfo>
-                <div>{getAvatarDisplay(entry.actor)}</div>
-                <NameContainer>
-                  {addUsernameDisplay(entry.actor)}
-                  <AuditNote entry={entry} orgSlug={organization.slug} />
-                </NameContainer>
-              </UserInfo>
-              <FlexCenter>
-                <MonoDetail>{getTypeDisplay(entry.event)}</MonoDetail>
-              </FlexCenter>
-              <FlexCenter>
-                {entry.ipAddress && (
-                  <IpAddressOverflow>
-                    <Tooltip
-                      title={entry.ipAddress}
-                      disabled={entry.ipAddress.length <= ipv4Length}
-                    >
-                      <MonoDetail>{entry.ipAddress}</MonoDetail>
-                    </Tooltip>
-                  </IpAddressOverflow>
-                )}
-              </FlexCenter>
-              <TimestampInfo>
-                <DateTime dateOnly date={entry.dateCreated} />
-                <DateTime
-                  timeOnly
-                  format={is24Hours ? 'HH:mm zz' : 'LT zz'}
-                  date={entry.dateCreated}
-                />
-              </TimestampInfo>
-            </Fragment>
-          );
-        })}
-      </PanelTable>
-      {pageLinks && <Pagination pageLinks={pageLinks} onCursor={onCursor} />}
+        {isLoading && <Table.Loading />}
+        {!isLoading && !hasEntries && entries?.length === 0 && (
+          <Table.Empty>{t('No audit entries available')}</Table.Empty>
+        )}
+        {!isLoading &&
+          (entries ?? []).map(entry => {
+            if (!entry) {
+              return null;
+            }
+            return (
+              <Table.Row key={entry.id}>
+                <UserInfo>
+                  <div>{getAvatarDisplay(entry.actor)}</div>
+                  <Stack justify="center">
+                    {addUsernameDisplay(entry.actor)}
+                    <AuditNote entry={entry} orgSlug={organization.slug} />
+                  </Stack>
+                </UserInfo>
+                <Table.RowCell>
+                  <MonoDetail>{getTypeDisplay(entry.event)}</MonoDetail>
+                </Table.RowCell>
+                <Table.RowCell>
+                  {entry.ipAddress && (
+                    <IpAddressOverflow>
+                      <Tooltip
+                        title={entry.ipAddress}
+                        disabled={entry.ipAddress.length <= ipv4Length}
+                      >
+                        <MonoDetail>{entry.ipAddress}</MonoDetail>
+                      </Tooltip>
+                    </IpAddressOverflow>
+                  )}
+                </Table.RowCell>
+                <TimestampInfo>
+                  <DateTime date={entry.dateCreated} mode="date" />
+                  <DateTime showTimezone date={entry.dateCreated} mode="time" />
+                </TimestampInfo>
+              </Table.Row>
+            );
+          })}
+      </Table>
+      {pageLinks && <Pagination {...getPaginationProps(pageLinks)} onCursor={onCursor} />}
     </div>
   );
 }
 
 const SentryAvatar = styled(ActivityAvatar)`
-  margin-right: ${space(1)};
+  margin-right: ${p => p.theme.space.md};
 `;
 
 const Name = styled('strong')`
-  font-size: ${p => p.theme.fontSizeMedium};
-`;
-
-const StaffTag = styled(Tag)`
-  padding: ${space(1)};
+  font-size: ${p => p.theme.font.size.md};
 `;
 
 const EventSelector = styled(Select)`
   width: 250px;
-`;
+` as typeof Select;
 
-const UserInfo = styled('div')`
+const UserInfo = styled(Table.RowCell)`
   display: flex;
   align-items: center;
   line-height: 1.2;
-  font-size: ${p => p.theme.fontSizeSmall};
+  font-size: ${p => p.theme.font.size.sm};
   min-width: 250px;
 `;
 
-const NameContainer = styled('div')`
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-`;
-
 const Note = styled('div')`
-  font-size: ${p => p.theme.fontSizeSmall};
+  font-size: ${p => p.theme.font.size.sm};
   word-break: break-word;
-  margin-top: ${space(0.5)};
-`;
-
-const FlexCenter = styled('div')`
-  display: flex;
-  align-items: center;
+  margin-top: ${p => p.theme.space.xs};
 `;
 
 const IpAddressOverflow = styled('div')`
-  ${p => p.theme.overflowEllipsis};
+  display: block;
+  width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   min-width: 90px;
 `;
 
 const MonoDetail = styled('code')`
-  font-size: ${p => p.theme.fontSizeMedium};
+  font-size: ${p => p.theme.font.size.md};
   white-space: no-wrap;
 `;
 
-const TimestampInfo = styled('div')`
+const TimestampInfo = styled(Table.RowCell)`
   display: grid;
   grid-template-rows: auto auto;
-  gap: ${space(1)};
-  font-size: ${p => p.theme.fontSizeMedium};
+  gap: ${p => p.theme.space.md};
+  font-size: ${p => p.theme.font.size.md};
 `;
-
-export default AuditLogList;

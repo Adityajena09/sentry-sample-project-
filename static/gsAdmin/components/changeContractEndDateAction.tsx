@@ -1,66 +1,78 @@
-import {Fragment} from 'react';
 import moment from 'moment-timezone';
+import {z} from 'zod';
 
-import {openModal} from 'sentry/actionCreators/modal';
-import {Button} from 'sentry/components/core/button';
-import {DateTimeField} from 'sentry/components/deprecatedforms/dateTimeField';
-import Form from 'sentry/components/deprecatedforms/form';
-import withFormContext from 'sentry/components/deprecatedforms/withFormContext';
+import {Button} from '@sentry/scraps/button';
+import {defaultFormOptions, useScrapsForm} from '@sentry/scraps/form';
+import {Flex} from '@sentry/scraps/layout';
+import {openModal, type ModalRenderProps} from '@sentry/scraps/modal';
+import {Heading} from '@sentry/scraps/text';
 
-class DateFieldNoContext extends DateTimeField {
-  getType() {
-    return 'date';
-  }
+interface ChangeContractEndDateModalProps extends ModalRenderProps {
+  contractPeriodEnd: string;
+  onAction: (data: Record<string, unknown>) => Promise<unknown>;
 }
 
-const DateField = withFormContext(DateFieldNoContext);
+const schema = z.object({contractPeriodEnd: z.iso.date('Enter a valid end date')});
 
-type Props = {
-  contractPeriodEnd: string;
-  onAction: (data: any) => void;
-};
+function ChangeContractEndDateModal({
+  contractPeriodEnd,
+  onAction,
+  Header,
+  Body,
+  Footer,
+  closeModal,
+}: ChangeContractEndDateModalProps) {
+  const form = useScrapsForm({
+    ...defaultFormOptions,
+    defaultValues: {contractPeriodEnd},
+    validators: {onDynamic: schema},
+    onSubmit: ({value}) =>
+      onAction(value)
+        .then(() => closeModal())
+        .catch(() => {}),
+  });
 
-const openActionModal = ({onAction, contractPeriodEnd}: Props) =>
-  openModal(({Header, Body, closeModal}) => (
-    <Fragment>
-      <Header>Update Contract End Date</Header>
-      <Body>
-        <Form
-          onSubmit={formData => {
-            const postData = {contractPeriodEnd};
-
-            for (const k in formData) {
-              if (formData[k] !== '' && formData[k] !== null) {
-                // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-                postData[k] = formData[k];
-              }
-            }
-
-            onAction(postData);
-            closeModal();
-          }}
-          onCancel={closeModal}
-          submitLabel="Submit"
-          cancelLabel="Cancel"
-          footerClass="modal-footer"
-        >
-          <DateField
-            label="End Date"
-            name="contractPeriodEnd"
-            help="The date at which this contract should end."
-            defaultValue={contractPeriodEnd}
-          />
-        </Form>
-      </Body>
-    </Fragment>
-  ));
-
-function ChangeContractEndDateAction(props: Props) {
   return (
-    <Button priority="link" size="zero" onClick={() => openActionModal(props)}>
+    <form.AppForm form={form}>
+      <Header closeButton>
+        <Heading as="h3">Update Contract End Date</Heading>
+      </Header>
+      <Body>
+        <form.AppField name="contractPeriodEnd">
+          {field => (
+            <field.Layout.Stack
+              label="End Date"
+              hintText="The date at which this contract should end."
+              required
+            >
+              <field.Input
+                type="date"
+                value={field.state.value}
+                onChange={field.handleChange}
+              />
+            </field.Layout.Stack>
+          )}
+        </form.AppField>
+      </Body>
+      <Footer>
+        <Flex gap="md" justify="end">
+          <Button onClick={closeModal}>Cancel</Button>
+          <form.SubmitButton>Submit</form.SubmitButton>
+        </Flex>
+      </Footer>
+    </form.AppForm>
+  );
+}
+
+type Options = Omit<ChangeContractEndDateModalProps, keyof ModalRenderProps>;
+
+const openActionModal = (props: Options) =>
+  openModal(deps => <ChangeContractEndDateModal {...deps} {...props} />);
+
+export function ChangeContractEndDateAction(props: Options) {
+  return (
+    <Button variant="link" size="zero" onClick={() => openActionModal(props)}>
       {moment(props.contractPeriodEnd).format('ll')}
     </Button>
   );
 }
-
-export default ChangeContractEndDateAction;

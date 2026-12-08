@@ -1,15 +1,22 @@
 import {MetricHistoryFixture} from 'getsentry-test/fixtures/metricHistory';
-import {PlanDetailsLookupFixture} from 'getsentry-test/fixtures/planDetailsLookup';
+import {
+  PlanDetailsLookupFixture,
+  type PlanIds,
+} from 'getsentry-test/fixtures/planDetailsLookup';
+import {SeerReservedBudgetFixture} from 'getsentry-test/fixtures/reservedBudget';
 
-import {DATA_CATEGORY_INFO} from 'sentry/constants';
 import {DataCategory} from 'sentry/types/core';
 import type {Organization} from 'sentry/types/organization';
 
-import type {Subscription as TSubscription, Plan} from 'getsentry/types';
-import {BillingType} from 'getsentry/types';
 import {RESERVED_BUDGET_QUOTA} from 'getsentry/constants';
-import {ReservedBudgetFixture} from 'getsentry-test/fixtures/reservedBudget';
-import {ReservedBudgetMetricHistoryFixture} from 'getsentry-test/fixtures/reservedBudget';
+import type {Plan, Subscription as TSubscription} from 'getsentry/types';
+import {AddOnCategory, BillingType} from 'getsentry/types';
+
+const TRIAL_PLANS = ['am1_t', 'am2_t', 'am3_t', 'am1_t_ent', 'am2_t_ent', 'am3_t_ent'];
+
+// Derives whether a plan id is a trial plan, so the fixture can set the
+// trial-related fields the backend resolves from the subscription.
+const isTrialPlan = (plan: string) => TRIAL_PLANS.includes(plan);
 
 type Props = Partial<TSubscription> & {organization: Organization};
 
@@ -18,85 +25,92 @@ export function SubscriptionFixture(props: Props): TSubscription {
   const planData = {plan: 'am1_f', ...params};
 
   // Use planDetails from params if provided, otherwise look it up
-  const planDetails = (planData.planDetails || PlanDetailsLookupFixture(planData.plan)) as Plan;
+  const planDetails = (planData.planDetails ||
+    PlanDetailsLookupFixture(planData.plan as PlanIds)) as Plan;
 
-  const hasPerformance = planDetails?.categories?.includes(
-    DATA_CATEGORY_INFO.transaction.plural
-  );
-  const hasReplays = planDetails?.categories?.includes(DATA_CATEGORY_INFO.replay.plural);
-  const hasMonitors = planDetails?.categories?.includes(
-    DATA_CATEGORY_INFO.monitorSeat.plural
-  );
-  const hasUptime = planDetails?.categories?.includes(DATA_CATEGORY_INFO.uptime.plural);
-  const hasSpans = planDetails?.categories?.includes(DATA_CATEGORY_INFO.span.plural);
-  const hasSpansIndexed = planDetails?.categories?.includes(
-    DATA_CATEGORY_INFO.spanIndexed.plural
-  );
+  const hasPerformance = planDetails?.categories?.includes(DataCategory.TRANSACTIONS);
+  const hasReplays = planDetails?.categories?.includes(DataCategory.REPLAYS);
+  const hasMonitors = planDetails?.categories?.includes(DataCategory.MONITOR_SEATS);
+  const hasUptime = planDetails?.categories?.includes(DataCategory.UPTIME);
+  const hasSpans = planDetails?.categories?.includes(DataCategory.SPANS);
+  const hasSpansIndexed = planDetails?.categories?.includes(DataCategory.SPANS_INDEXED);
   const hasProfileDuration = planDetails?.categories?.includes(
     DataCategory.PROFILE_DURATION
   );
   const hasProfileDurationUI = planDetails?.categories?.includes(
     DataCategory.PROFILE_DURATION_UI
   );
-  const hasAttachments = planDetails?.categories?.includes(
-    DATA_CATEGORY_INFO.attachment.plural
+  const hasAttachments = planDetails?.categories?.includes(DataCategory.ATTACHMENTS);
+  const hasLogBytes = planDetails?.categories?.includes(DataCategory.LOG_BYTE);
+  const hasSizeAnalyses = planDetails?.categories?.includes(DataCategory.SIZE_ANALYSIS);
+  const hasInstallableBuilds = planDetails?.categories?.includes(
+    DataCategory.INSTALLABLE_BUILD
   );
+  const hasLegacySeer = AddOnCategory.LEGACY_SEER in planDetails.addOnCategories;
+  const hasSeer = AddOnCategory.SEER in planDetails.addOnCategories;
 
   // Create a safe default for planCategories if it doesn't exist
   const safeCategories = planDetails?.planCategories || {};
-  const defaultErrorEvents = safeCategories.errors?.[0]?.events || 5000;
+
+  const isTrial = isTrialPlan(planDetails.id);
+  const isEnterpriseTrial = isTrial && planDetails.isEnterprise;
+  const reservedBudgets = [];
+  if (hasLegacySeer) {
+    if (isTrial) {
+      reservedBudgets.push(SeerReservedBudgetFixture({reservedBudget: 150_00}));
+    } else {
+      reservedBudgets.push(SeerReservedBudgetFixture({reservedBudget: 0}));
+    }
+  }
+
+  const addOns: TSubscription['addOns'] = {};
+  Object.values(planDetails.addOnCategories).forEach(addOnCategory => {
+    addOns[addOnCategory.apiName] = {
+      ...addOnCategory,
+      enabled: isTrial,
+      isAvailable: addOnCategory.apiName in planDetails.addOnCategories,
+    };
+  });
 
   return {
     customPrice: null,
-    customPriceAttachments: null,
-    customPriceErrors: null,
     customPricePcss: null,
-    customPriceTransactions: null,
-    hasDismissedForcedTrialNotice: false,
     hasDismissedTrialEndingNotice: false,
-    hasOverageNotificationsDisabled: false,
-    hasRestrictedIntegration: false,
+    hasMigratedToBillingPlatform: false,
     hadCustomDynamicSampling: false,
     id: '',
-    isBundleEligible: false,
-    isEnterpriseTrial: false,
-    isExemptFromForcedTrial: false,
-    isForcedTrial: false,
+    isEnterpriseTrial,
     isOverMemberLimit: false,
     isPartner: false,
     isSelfServePartner: false,
-    isPerformancePlanTrial: false,
     lastTrialEnd: null,
     spendAllocationEnabled: false,
+    isTest: false,
     status: 'active',
     totalProjects: 0,
-    trialPlan: null,
-    trialTier: null,
+    trialPlan: isTrial ? planDetails.id : null,
     onDemandPeriodStart: '2018-09-25',
-    gracePeriodStart: null,
     trialEnd: null,
     countryCode: null,
     cancelAtPeriodEnd: false,
-    isTrial: false,
+    onTrialPlan: isTrial,
     paymentSource: {
       last4: '4242',
       countryCode: 'US',
       zipCode: '94242',
       expMonth: 12,
       expYear: 2077,
+      brand: 'Visa',
     },
     billingPeriodEnd: '2018-10-24',
     onDemandSpendUsed: 0,
     renewalDate: '2018-10-25',
     partner: null,
-    planDetails: planDetails,
+    planDetails,
     totalMembers: 1,
-    contractInterval: 'monthly',
-    canGracePeriod: true,
     totalLicenses: 1,
     billingPeriodStart: '2018-09-25',
     suspensionReason: null,
-    planTier: 'am1',
     accountBalance: -10000,
     companyName: null,
     isSuspended: false,
@@ -111,48 +125,33 @@ export function SubscriptionFixture(props: Props): TSubscription {
     usedLicenses: 1,
     membersDeactivatedFromLimit: 0,
     type: BillingType.CREDIT_CARD,
-    reservedEvents: defaultErrorEvents,
-    hasSoftCap: false,
     isPastDue: false,
     onDemandDisabled: false,
     onDemandInvoiced: false,
-    gracePeriodEnd: null,
-    contractPeriodStart: '2018-09-25',
-    prepaidEventsAllowed: 5000,
     onDemandMaxSpend: 0,
     productTrials: [],
     isManaged: false,
-    contractPeriodEnd: '2018-10-24',
     canTrial: true,
     slug: organization.slug,
     pendingChanges: null,
-    usageExceeded: false,
-    isHeroku: false,
     name: organization.name,
-    billingInterval: 'monthly',
-    contactInfo: null,
+    billingInterval: planDetails.billingInterval || 'monthly',
     dateJoined: '2018-09-10T23:58:10.167Z',
-    vatStatus: null,
-    isGracePeriod: false,
     onDemandPeriodEnd: '2018-10-24',
-    vatID: null,
-    reservedErrors: 5_000,
-    reservedTransactions: 10_000,
-    reservedAttachments: 1,
     msaUpdatedForDataConsent: false,
-    dataRetention: null,
-    hasReservedBudgets: false,
-    reservedBudgetCategories: [],
+    orgRetention: {standard: null, downsampled: null},
+    addOns,
+    reservedBudgets,
     categories: {
       errors: MetricHistoryFixture({
-        category: DATA_CATEGORY_INFO.error.plural,
+        category: DataCategory.ERRORS,
         reserved: safeCategories.errors?.[0]?.events || 5000,
         prepaid: safeCategories.errors?.[0]?.events || 5000,
         order: 1,
       }),
       ...(hasPerformance && {
         transactions: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.transaction.plural,
+          category: DataCategory.TRANSACTIONS,
           reserved: safeCategories.transactions?.[0]?.events || 10000,
           prepaid: safeCategories.transactions?.[0]?.events || 10000,
           order: 2,
@@ -160,7 +159,7 @@ export function SubscriptionFixture(props: Props): TSubscription {
       }),
       ...(hasReplays && {
         replays: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.replay.plural,
+          category: DataCategory.REPLAYS,
           reserved: safeCategories.replays?.[0]?.events || 500,
           prepaid: safeCategories.replays?.[0]?.events || 500,
           order: 4,
@@ -168,7 +167,7 @@ export function SubscriptionFixture(props: Props): TSubscription {
       }),
       ...(hasSpans && {
         spans: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.span.plural,
+          category: DataCategory.SPANS,
           reserved: safeCategories.spans?.[0]?.events || 10000000,
           prepaid: safeCategories.spans?.[0]?.events || 10000000,
           order: 5,
@@ -176,7 +175,7 @@ export function SubscriptionFixture(props: Props): TSubscription {
       }),
       ...(hasSpansIndexed && {
         spansIndexed: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.spanIndexed.plural,
+          category: DataCategory.SPANS_INDEXED,
           reserved: safeCategories.spans?.[0]?.events || 10000000,
           prepaid: safeCategories.spans?.[0]?.events || 10000000,
           order: 6,
@@ -184,7 +183,7 @@ export function SubscriptionFixture(props: Props): TSubscription {
       }),
       ...(hasMonitors && {
         monitorSeats: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.monitorSeat.plural,
+          category: DataCategory.MONITOR_SEATS,
           reserved: safeCategories.monitorSeats?.[0]?.events || 1,
           prepaid: safeCategories.monitorSeats?.[0]?.events || 1,
           order: 7,
@@ -192,7 +191,7 @@ export function SubscriptionFixture(props: Props): TSubscription {
       }),
       ...(hasUptime && {
         uptime: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.uptime.plural,
+          category: DataCategory.UPTIME,
           reserved: safeCategories.uptime?.[0]?.events || 1,
           prepaid: safeCategories.uptime?.[0]?.events || 1,
           order: 8,
@@ -200,10 +199,18 @@ export function SubscriptionFixture(props: Props): TSubscription {
       }),
       ...(hasAttachments && {
         attachments: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.attachment.plural,
+          category: DataCategory.ATTACHMENTS,
           reserved: safeCategories.attachments?.[0]?.events || 1,
           prepaid: safeCategories.attachments?.[0]?.events || 1,
           order: 9,
+        }),
+      }),
+      ...(hasLogBytes && {
+        logBytes: MetricHistoryFixture({
+          category: DataCategory.LOG_BYTE,
+          reserved: safeCategories.logBytes?.[0]?.events || 0,
+          prepaid: safeCategories.logBytes?.[0]?.events || 0,
+          order: 12,
         }),
       }),
       ...(hasProfileDuration && {
@@ -222,217 +229,108 @@ export function SubscriptionFixture(props: Props): TSubscription {
           order: 11,
         }),
       }),
+      ...(hasSizeAnalyses && {
+        sizeAnalyses: MetricHistoryFixture({
+          category: DataCategory.SIZE_ANALYSIS,
+          reserved: safeCategories.sizeAnalyses?.[0]?.events || 100,
+          prepaid: safeCategories.sizeAnalyses?.[0]?.events || 100,
+          order: 17,
+        }),
+      }),
+      ...(hasInstallableBuilds && {
+        installableBuilds: MetricHistoryFixture({
+          category: DataCategory.INSTALLABLE_BUILD,
+          reserved: safeCategories.installableBuilds?.[0]?.events || 0,
+          prepaid: safeCategories.installableBuilds?.[0]?.events || 0,
+          order: 18,
+        }),
+      }),
+      ...(hasLegacySeer && {
+        seerAutofix: MetricHistoryFixture({
+          category: DataCategory.SEER_AUTOFIX,
+          reserved: 0,
+          prepaid: 0,
+          order: 14,
+        }),
+        seerScanner: MetricHistoryFixture({
+          category: DataCategory.SEER_SCANNER,
+          reserved: 0,
+          prepaid: 0,
+          order: 15,
+        }),
+      }),
+      ...(hasSeer && {
+        seerUsers: MetricHistoryFixture({
+          category: DataCategory.SEER_USER,
+          reserved: 0,
+          prepaid: 0,
+          order: 16,
+        }),
+      }),
     },
+    effectiveRetentions: {},
     ...planData,
   };
+}
+
+/**
+ * Returns a subscription with self-serve paid Seer reserved budget.
+ */
+export function SubscriptionWithLegacySeerFixture(props: Props): TSubscription {
+  const subscription = SubscriptionFixture(props);
+  if (!subscription.planDetails.addOnCategories[AddOnCategory.LEGACY_SEER]) {
+    return subscription;
+  }
+
+  subscription.categories = {
+    ...subscription.categories,
+    seerAutofix: MetricHistoryFixture({
+      category: DataCategory.SEER_AUTOFIX,
+      reserved: RESERVED_BUDGET_QUOTA,
+      prepaid: RESERVED_BUDGET_QUOTA,
+      order: 27,
+    }),
+    seerScanner: MetricHistoryFixture({
+      category: DataCategory.SEER_SCANNER,
+      reserved: RESERVED_BUDGET_QUOTA,
+      prepaid: RESERVED_BUDGET_QUOTA,
+      order: 28,
+    }),
+  };
+  if (subscription.categories.seerUsers) {
+    delete subscription.categories.seerUsers;
+  }
+  subscription.reservedBudgets = [SeerReservedBudgetFixture({})];
+  subscription.addOns = {
+    ...subscription.addOns,
+    [AddOnCategory.LEGACY_SEER]: {
+      ...(subscription.addOns?.[AddOnCategory.LEGACY_SEER] ??
+        subscription.planDetails.addOnCategories[AddOnCategory.LEGACY_SEER]),
+      enabled: true,
+      isAvailable: true,
+    },
+  };
+  if (subscription.addOns?.[AddOnCategory.SEER]) {
+    subscription.addOns[AddOnCategory.SEER].enabled = false;
+    subscription.addOns[AddOnCategory.SEER].isAvailable = false;
+    delete subscription.categories.seerUsers;
+  }
+  return subscription;
 }
 
 export function InvoicedSubscriptionFixture(props: Props): TSubscription {
-  const {organization, ...params} = props;
-  const planData = {plan: 'am2_business_ent_auf', ...params};
-  const planDetails = PlanDetailsLookupFixture(planData.plan);
-
-  const hasErrors = planDetails?.categories?.includes(DATA_CATEGORY_INFO.error.plural);
-  const hasPerformance = planDetails?.categories?.includes(
-    DATA_CATEGORY_INFO.transaction.plural
-  );
-  const hasReplays = planDetails?.categories?.includes(DATA_CATEGORY_INFO.replay.plural);
-  const hasMonitors = planDetails?.categories?.includes(
-    DATA_CATEGORY_INFO.monitorSeat.plural
-  );
-  const hasSpans = planDetails?.categories?.includes(DATA_CATEGORY_INFO.span.plural);
-  const hasAttachments = planDetails?.categories?.includes(
-    DATA_CATEGORY_INFO.attachment.plural
-  );
-
-  return {
-    customPrice: null,
-    customPriceAttachments: null,
-    customPriceErrors: null,
-    customPricePcss: null,
-    customPriceTransactions: null,
-    hasDismissedForcedTrialNotice: false,
-    hasDismissedTrialEndingNotice: false,
-    hasOverageNotificationsDisabled: false,
-    hasRestrictedIntegration: false,
-    hadCustomDynamicSampling: false,
-    id: '',
-    isBundleEligible: false,
-    isEnterpriseTrial: false,
-    isExemptFromForcedTrial: false,
-    isForcedTrial: false,
-    isOverMemberLimit: false,
-    isPartner: false,
-    isSelfServePartner: false,
-    isPerformancePlanTrial: false,
-    lastTrialEnd: null,
-    spendAllocationEnabled: false,
-    status: 'active',
-    totalProjects: 0,
-    trialPlan: null,
-    trialTier: null,
-    onDemandPeriodStart: '2024-04-03',
-    gracePeriodStart: null,
-    trialEnd: null,
-    countryCode: null,
-    cancelAtPeriodEnd: false,
-    isTrial: false,
-    paymentSource: {
-      last4: '4242',
-      countryCode: 'US',
-      zipCode: '94242',
-      expMonth: 12,
-      expYear: 2077,
-    },
-    billingPeriodEnd: '2025-04-02',
-    onDemandSpendUsed: 0,
-    renewalDate: '2025-04-03',
-    partner: null,
-    planDetails: planDetails!,
-    totalMembers: 1,
-    contractInterval: 'annual',
-    canGracePeriod: true,
-    totalLicenses: 1,
-    billingPeriodStart: '2024-04-03',
-    suspensionReason: null,
-    planTier: 'am2',
-    accountBalance: 0,
-    companyName: null,
-    isSuspended: false,
-    isSponsored: false,
-    sponsoredType: null,
-    isFree: true,
-    billingEmail: null,
-    gdprDetails: null,
-    canCancel: false,
-    canSelfServe: false,
-    supportsOnDemand: false,
-    usedLicenses: 1,
-    membersDeactivatedFromLimit: 0,
-    type: BillingType.INVOICED,
-    reservedEvents: 50_000,
-    hasSoftCap: false,
-    isPastDue: false,
-    onDemandDisabled: false,
-    onDemandInvoiced: false,
-    onDemandInvoicedManual: false,
-    gracePeriodEnd: null,
-    contractPeriodStart: '2024-04-03',
-    prepaidEventsAllowed: 50_000,
-    onDemandMaxSpend: 0,
-    isManaged: false,
-    contractPeriodEnd: '2025-04-02',
-    canTrial: true,
-    slug: organization.slug,
-    pendingChanges: null,
-    usageExceeded: false,
-    isHeroku: false,
-    name: organization.name,
-    billingInterval: 'annual',
-    contactInfo: null,
-    dateJoined: '2018-09-10T23:58:10.167Z',
-    vatStatus: null,
-    isGracePeriod: false,
-    onDemandPeriodEnd: '2024-05-02',
-    vatID: null,
-    reservedErrors: 50_000,
-    reservedTransactions: 100_000,
-    reservedAttachments: 1,
-    dataRetention: null,
-    hasReservedBudgets: false,
-    reservedBudgetCategories: [],
-    categories: {
-      ...(hasErrors && {
-        errors: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.error.plural,
-          reserved: planDetails!.planCategories.errors![0]!.events,
-          prepaid: planDetails!.planCategories.errors![0]!.events,
-          order: 1,
-        }),
-      }),
-      ...(hasPerformance && {
-        transactions: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.transaction.plural,
-          reserved: planDetails!.planCategories.transactions![0]!.events,
-          prepaid: planDetails!.planCategories.transactions![0]!.events,
-          order: 2,
-        }),
-      }),
-      ...(hasReplays && {
-        replays: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.replay.plural,
-          reserved: planDetails!.planCategories.replays![0]!.events,
-          prepaid: planDetails!.planCategories.replays![0]!.events,
-          order: 4,
-        }),
-      }),
-      ...(hasSpans && {
-        spans: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.span.plural,
-          reserved: planDetails!.planCategories.spans![0]!.events,
-          prepaid: planDetails!.planCategories.spans![0]!.events,
-          order: 5,
-        }),
-        spansIndexed: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.spanIndexed.plural,
-          reserved: planDetails!.planCategories.spans![0]!.events,
-          prepaid: planDetails!.planCategories.spans![0]!.events,
-          order: 6,
-        }),
-      }),
-      ...(hasMonitors && {
-        monitorSeats: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.monitorSeat.plural,
-          reserved: planDetails!.planCategories.monitorSeats![0]!.events,
-          prepaid: planDetails!.planCategories.monitorSeats![0]!.events,
-          order: 7,
-        }),
-      }),
-      ...(hasAttachments && {
-        attachments: MetricHistoryFixture({
-          category: DATA_CATEGORY_INFO.attachment.plural,
-          reserved: planDetails!.planCategories.attachments![0]!.events,
-          prepaid: planDetails!.planCategories.attachments![0]!.events,
-          order: 8,
-        }),
-      }),
-    },
-    ...planData,
-  };
-}
-
-export function Am3DsEnterpriseSubscriptionFixture(props: Props): TSubscription {
-  const {organization, ...params} = props;
-  const planData = {plan: 'am3_business_ent_ds_auf', ...params};
-
+  const planData = {plan: 'am2_business_ent_auf', ...props};
+  const planDetails = PlanDetailsLookupFixture(planData.plan as PlanIds);
   const subscription = SubscriptionFixture({
     ...props,
-    plan: planData.plan,
-    planTier: planData.planTier,
+    planDetails,
+    plan: planDetails?.id,
+    canSelfServe: false,
+    type: BillingType.INVOICED,
+    channel: 'sales',
+    accountBalance: 0,
+    isFree: false,
   });
-  subscription.hasReservedBudgets = true;
-  subscription.reservedBudgetCategories = ['spans', 'spansIndexed'];
-  subscription.reservedBudgets = [
-    ReservedBudgetFixture({
-      id: '11',
-      reservedBudget: 100_000_00,
-      totalReservedSpend: 60_000_00,
-      freeBudget: 0,
-      percentUsed: 0.6,
-      categories: {
-        spans: ReservedBudgetMetricHistoryFixture({
-          reservedCpe: 1,
-          reservedSpend: 40_000_00,
-        }),
-        spansIndexed: ReservedBudgetMetricHistoryFixture({
-          reservedCpe: 2,
-          reservedSpend: 20_000_00,
-        }),
-      },
-    }),
-  ];
-  subscription.categories.spans!.reserved = RESERVED_BUDGET_QUOTA;
-  subscription.categories.spansIndexed!.reserved = RESERVED_BUDGET_QUOTA;
 
   return subscription;
 }

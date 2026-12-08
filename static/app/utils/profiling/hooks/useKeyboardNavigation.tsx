@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useState} from 'react';
 
-export function useRovingTabIndex(items: any[]) {
+function useRovingTabIndex(items: any[]) {
   const [tabIndex, setTabIndex] = useState<number | null>(null);
 
   const onKeyDown = useCallback(
@@ -36,11 +36,7 @@ export function useRovingTabIndex(items: any[]) {
     [tabIndex, items]
   );
 
-  return {
-    tabIndex,
-    setTabIndex,
-    onKeyDown,
-  };
+  return {tabIndex, setTabIndex, onKeyDown};
 }
 
 export function useKeyboardNavigation() {
@@ -77,15 +73,12 @@ export function useKeyboardNavigation() {
   }, [offScreen, menuRef, tabIndex]);
 
   function getMenuProps() {
-    return {
-      tabIndex: -1,
-      ref: setMenuRef,
-      onKeyDown,
-    };
+    return {tabIndex: -1, ref: setMenuRef, onKeyDown};
   }
 
   function getItemProps() {
     const idx = items.length;
+    // oxlint-disable-next-line react/immutability
     items.push({id: idx, node: null});
 
     return {
@@ -108,11 +101,5 @@ export function useKeyboardNavigation() {
     };
   }
 
-  return {
-    menuRef,
-    getItemProps,
-    getMenuProps,
-    tabIndex,
-    setTabIndex,
-  };
+  return {menuRef, getItemProps, getMenuProps, tabIndex, setTabIndex};
 }

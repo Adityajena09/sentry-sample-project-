@@ -1,19 +1,31 @@
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import orjson
 import responses
 
+from sentry.analytics.events.alert_sent import AlertSentEvent
 from sentry.integrations.models.organization_integration import OrganizationIntegration
 from sentry.integrations.on_call.metrics import OnCallIntegrationsHaltReason
+from sentry.integrations.pagerduty.actions.form import PagerDutyNotifyServiceForm
 from sentry.integrations.pagerduty.actions.notification import PagerDutyNotifyServiceAction
+from sentry.integrations.pagerduty.analytics import PagerdutyIntegrationNotificationSent
 from sentry.integrations.pagerduty.client import PAGERDUTY_SUMMARY_MAX_LENGTH
 from sentry.integrations.pagerduty.utils import add_service
 from sentry.integrations.types import EventLifecycleOutcome
+from sentry.services.eventstore.models import GroupEvent
 from sentry.silo.base import SiloMode
 from sentry.testutils.asserts import assert_halt_metric, assert_slo_metric
 from sentry.testutils.cases import PerformanceIssueTestCase, RuleTestCase
+from sentry.testutils.helpers.analytics import (
+    assert_any_analytics_event,
+    assert_last_analytics_event,
+)
 from sentry.testutils.helpers.datetime import before_now
-from sentry.testutils.helpers.notifications import TEST_ISSUE_OCCURRENCE
+from sentry.testutils.helpers.notifications import (
+    TEST_ISSUE_OCCURRENCE,
+    create_notification_action_context,
+)
 from sentry.testutils.silo import assume_test_silo_mode
 from sentry.testutils.skips import requires_snuba
 from sentry.types.rules import RuleFuture
@@ -36,7 +48,7 @@ SERVICES = [
 class PagerDutyNotifyActionTest(RuleTestCase, PerformanceIssueTestCase):
     rule_cls = PagerDutyNotifyServiceAction
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.project_rule = self.create_project_rule(name="Check #project-channel")
         with assume_test_silo_mode(SiloMode.CONTROL):
             self.integration, org_integration = self.create_provider_integration_for(
@@ -55,9 +67,14 @@ class PagerDutyNotifyActionTest(RuleTestCase, PerformanceIssueTestCase):
             )
         self.installation = self.integration.get_installation(self.organization.id)
 
+    def get_pagerduty_rule(self, **kwargs: Any) -> PagerDutyNotifyServiceAction:
+        rule = self.get_rule(**kwargs)
+        assert isinstance(rule, PagerDutyNotifyServiceAction)
+        return rule
+
     @responses.activate
     @patch("sentry.analytics.record")
-    def test_applies_correctly(self, mock_record):
+    def test_applies_correctly(self, mock_record: MagicMock) -> None:
         event = self.store_event(
             data={
                 "event_id": "a" * 32,
@@ -67,8 +84,10 @@ class PagerDutyNotifyActionTest(RuleTestCase, PerformanceIssueTestCase):
             },
             project_id=self.project.id,
         )
+        assert event.group is not None
+        group_event = event.for_group(event.group)
 
-        rule = self.get_rule(
+        rule = self.get_pagerduty_rule(
             data={
                 "account": self.integration.id,
                 "service": str(self.service["id"]),
@@ -80,7 +99,7 @@ class PagerDutyNotifyActionTest(RuleTestCase, PerformanceIssueTestCase):
 
         results = list(
             rule.after(
-                event=event,
+                event=group_event,
                 notification_uuid=notification_uuid,
             )
         )
@@ -95,8 +114,11 @@ class PagerDutyNotifyActionTest(RuleTestCase, PerformanceIssueTestCase):
         )
 
         # Trigger rule callback
-        rule_future = RuleFuture(rule=self.project_rule, kwargs=results[0].kwargs)
-        results[0].callback(event, futures=[rule_future])
+        rule_future = RuleFuture(
+            context=create_notification_action_context(self.project_rule),
+            kwargs=results[0].kwargs,
+        )
+        results[0].callback(group_event, futures=[rule_future])
         data = orjson.loads(responses.calls[0].request.body)
 
         assert data["event_action"] == "trigger"
@@ -106,67 +128,38 @@ class PagerDutyNotifyActionTest(RuleTestCase, PerformanceIssueTestCase):
         assert data["links"][0]["href"] == event.group.get_absolute_url(
             params={"referrer": "pagerduty_integration", "notification_uuid": notification_uuid}
         )
-
-        mock_record.assert_called_with(
-            "alert.sent",
-            provider="pagerduty",
-            alert_id=self.project_rule.id,
-            alert_type="issue_alert",
-            organization_id=self.organization.id,
-            project_id=event.project_id,
-            external_id=str(self.service["id"]),
-            notification_uuid=notification_uuid,
+        assert_last_analytics_event(
+            mock_record,
+            AlertSentEvent(
+                provider="pagerduty",
+                alert_id=self.project_rule.id,
+                alert_type="issue_alert",
+                organization_id=self.organization.id,
+                project_id=event.project_id,
+                external_id=str(self.service["id"]),
+                notification_uuid=notification_uuid,
+            ),
         )
-        mock_record.assert_any_call(
-            "integrations.pagerduty.notification_sent",
-            category="issue_alert",
-            organization_id=self.organization.id,
-            project_id=event.project_id,
-            group_id=event.group_id,
-            notification_uuid=notification_uuid,
-            alert_id=self.project_rule.id,
+        assert_any_analytics_event(
+            mock_record,
+            PagerdutyIntegrationNotificationSent(
+                category="issue_alert",
+                organization_id=self.organization.id,
+                project_id=event.project_id,
+                group_id=event.group_id,
+                notification_uuid=notification_uuid,
+                alert_id=self.project_rule.id,
+            ),
         )
 
     @responses.activate
-    def test_applies_correctly_performance_issue(self):
+    def test_applies_correctly_performance_issue(self) -> None:
         event = self.create_performance_issue()
-        rule = self.get_rule(data={"account": self.integration.id, "service": self.service["id"]})
-        results = list(rule.after(event=event))
-        assert len(results) == 1
-
-        responses.add(
-            method=responses.POST,
-            url="https://events.pagerduty.com/v2/enqueue/",
-            json={},
-            status=202,
-            content_type="application/json",
+        assert event.group is not None
+        group_event = event if isinstance(event, GroupEvent) else event.for_group(event.group)
+        rule = self.get_pagerduty_rule(
+            data={"account": self.integration.id, "service": self.service["id"]}
         )
-
-        # Trigger rule callback
-        rule_future = RuleFuture(rule=self.project_rule, kwargs=results[0].kwargs)
-        results[0].callback(event, futures=[rule_future])
-        data = orjson.loads(responses.calls[0].request.body)
-
-        perf_issue_title = "N+1 Query"
-
-        assert data["event_action"] == "trigger"
-        assert data["payload"]["summary"] == f"[{self.project_rule.label}]: {perf_issue_title}"
-        assert data["payload"]["custom_details"]["title"] == perf_issue_title
-
-    @responses.activate
-    def test_applies_correctly_generic_issue(self):
-        occurrence = TEST_ISSUE_OCCURRENCE
-        event = self.store_event(
-            data={
-                "event_id": "a" * 32,
-                "timestamp": before_now(minutes=1).isoformat(),
-            },
-            project_id=self.project.id,
-        )
-        group_event = event.for_group(event.groups[0])
-        group_event.occurrence = occurrence
-
-        rule = self.get_rule(data={"account": self.integration.id, "service": self.service["id"]})
         results = list(rule.after(event=group_event))
         assert len(results) == 1
 
@@ -179,37 +172,37 @@ class PagerDutyNotifyActionTest(RuleTestCase, PerformanceIssueTestCase):
         )
 
         # Trigger rule callback
-        rule_future = RuleFuture(rule=self.project_rule, kwargs=results[0].kwargs)
+        rule_future = RuleFuture(
+            context=create_notification_action_context(self.project_rule),
+            kwargs=results[0].kwargs,
+        )
         results[0].callback(group_event, futures=[rule_future])
         data = orjson.loads(responses.calls[0].request.body)
 
+        perf_issue_title = "N+1 Query"
+
         assert data["event_action"] == "trigger"
-        assert (
-            data["payload"]["summary"]
-            == f"[{self.project_rule.label}]: {group_event.occurrence.issue_title}"
-        )
-        assert data["payload"]["custom_details"]["title"] == group_event.occurrence.issue_title
+        assert data["payload"]["summary"] == f"[{self.project_rule.label}]: {perf_issue_title}"
+        assert data["payload"]["custom_details"]["title"] == perf_issue_title
 
     @responses.activate
-    def test_truncates_summary(self):
+    def test_applies_correctly_generic_issue(self) -> None:
+        occurrence = TEST_ISSUE_OCCURRENCE
         event = self.store_event(
             data={
                 "event_id": "a" * 32,
-                "message": "ohhh noooo" * 100,
-                "timestamp": event_time.isoformat(),
-                "fingerprint": ["group-1"],
+                "timestamp": before_now(minutes=1).isoformat(),
             },
             project_id=self.project.id,
         )
-        rule = self.get_rule(
-            data={
-                "account": self.integration.id,
-                "service": str(self.service["id"]),
-                "name": "Test Alert",
-            }
-        )
+        group_event = event.for_group(event.groups[0])
+        group_event.occurrence = occurrence
 
-        results = list(rule.after(event=event))
+        rule = self.get_pagerduty_rule(
+            data={"account": self.integration.id, "service": self.service["id"]}
+        )
+        results = list(rule.after(event=group_event))
+        assert len(results) == 1
 
         responses.add(
             method=responses.POST,
@@ -220,39 +213,87 @@ class PagerDutyNotifyActionTest(RuleTestCase, PerformanceIssueTestCase):
         )
 
         # Trigger rule callback
-        rule_future = RuleFuture(rule=self.project_rule, kwargs=results[0].kwargs)
-        results[0].callback(event, futures=[rule_future])
+        rule_future = RuleFuture(
+            context=create_notification_action_context(self.project_rule),
+            kwargs=results[0].kwargs,
+        )
+        results[0].callback(group_event, futures=[rule_future])
+        data = orjson.loads(responses.calls[0].request.body)
+
+        assert data["event_action"] == "trigger"
+        assert (
+            data["payload"]["summary"] == f"[{self.project_rule.label}]: {occurrence.issue_title}"
+        )
+        assert data["payload"]["custom_details"]["title"] == occurrence.issue_title
+
+    @responses.activate
+    def test_truncates_summary(self) -> None:
+        event = self.store_event(
+            data={
+                "event_id": "a" * 32,
+                "message": "ohhh noooo" * 100,
+                "timestamp": event_time.isoformat(),
+                "fingerprint": ["group-1"],
+            },
+            project_id=self.project.id,
+        )
+        assert event.group is not None
+        group_event = event.for_group(event.group)
+        rule = self.get_pagerduty_rule(
+            data={
+                "account": self.integration.id,
+                "service": str(self.service["id"]),
+                "name": "Test Alert",
+            }
+        )
+
+        results = list(rule.after(event=group_event))
+
+        responses.add(
+            method=responses.POST,
+            url="https://events.pagerduty.com/v2/enqueue/",
+            json={},
+            status=202,
+            content_type="application/json",
+        )
+
+        # Trigger rule callback
+        rule_future = RuleFuture(
+            context=create_notification_action_context(self.project_rule),
+            kwargs=results[0].kwargs,
+        )
+        results[0].callback(group_event, futures=[rule_future])
         data = orjson.loads(responses.calls[0].request.body)
 
         assert len(data["payload"]["summary"]) == PAGERDUTY_SUMMARY_MAX_LENGTH
         assert data["payload"]["summary"].endswith("...")
 
-    def test_render_label_without_severity(self):
+    def test_render_label_without_severity(self) -> None:
         rule_data = {
             "account": self.integration.id,
             "service": self.service["id"],
         }
-        rule = self.get_rule(data=rule_data)
+        rule = self.get_pagerduty_rule(data=rule_data)
 
         assert (
             rule.render_label()
             == "Send a notification to PagerDuty account Example and service Critical with default severity"
         )
 
-    def test_render_label(self):
+    def test_render_label(self) -> None:
         rule_data = {
             "account": self.integration.id,
             "service": self.service["id"],
             "severity": "warning",
         }
-        rule = self.get_rule(data=rule_data)
+        rule = self.get_pagerduty_rule(data=rule_data)
 
         assert (
             rule.render_label()
             == "Send a notification to PagerDuty account Example and service Critical with warning severity"
         )
 
-    def test_render_label_without_integration(self):
+    def test_render_label_without_integration(self) -> None:
         with assume_test_silo_mode(SiloMode.CONTROL):
             self.integration.delete()
 
@@ -261,20 +302,20 @@ class PagerDutyNotifyActionTest(RuleTestCase, PerformanceIssueTestCase):
             "service": self.service["id"],
             "severity": "default",
         }
-        rule = self.get_rule(data=rule_data)
+        rule = self.get_pagerduty_rule(data=rule_data)
 
         assert (
             rule.render_label()
             == "Send a notification to PagerDuty account [removed] and service [removed] with default severity"
         )
 
-    def test_valid_service_options(self):
+    def test_valid_service_options(self) -> None:
         # create new org that has the same pd account but different a service added
         new_org = self.create_organization(name="New Org", owner=self.user)
 
         # need to create a new project and set it as self.project because rules are
         # project based and we want the project in this case to be associated with the
-        # new organization when we call `self.get_rule()`
+        # new organization when we call `self.get_pagerduty_rule()`
         new_project = self.create_project(name="new proj", organization=new_org)
         self.project = new_project
 
@@ -287,22 +328,30 @@ class PagerDutyNotifyActionTest(RuleTestCase, PerformanceIssueTestCase):
                 integration_key="new_service_key",
             )
 
-        rule = self.get_rule(data={"account": self.integration.id})
+        rule = self.get_pagerduty_rule(data={"account": self.integration.id})
 
         service_options = rule.get_services()
         assert service_options == [(new_service["id"], new_service["service_name"])]
-        assert "choice" == rule.form_fields["service"]["type"]
-        assert service_options == rule.form_fields["service"]["choices"]
+        service_field = rule.form_fields["service"]
+        assert isinstance(service_field, dict)
+        assert "choice" == service_field["type"]
+        assert service_options == service_field["choices"]
 
     @responses.activate
-    def test_valid_service_selected(self):
-        rule = self.get_rule(data={"account": self.integration.id, "service": self.service["id"]})
+    def test_valid_service_selected(self) -> None:
+        rule = self.get_pagerduty_rule(
+            data={"account": self.integration.id, "service": self.service["id"]}
+        )
 
-        form = rule.get_form_instance()
+        form = PagerDutyNotifyServiceForm(
+            rule.data,
+            integrations=rule.get_integrations(),
+            services=rule.get_services(),
+        )
         assert form.is_valid()
 
     @responses.activate
-    def test_notifies_with_multiple_pd_accounts(self):
+    def test_notifies_with_multiple_pd_accounts(self) -> None:
         # make another PagerDuty account and service for the same organization
         service_info = {
             "type": "service",
@@ -328,9 +377,9 @@ class PagerDutyNotifyActionTest(RuleTestCase, PerformanceIssueTestCase):
             )
         self.installation = integration.get_installation(self.organization.id)
 
-        event = self.get_event()
+        event = self.get_group_event()
 
-        rule = self.get_rule(data={"account": integration.id, "service": service["id"]})
+        rule = self.get_pagerduty_rule(data={"account": integration.id, "service": service["id"]})
 
         results = list(rule.after(event=event))
         assert len(results) == 1
@@ -351,7 +400,7 @@ class PagerDutyNotifyActionTest(RuleTestCase, PerformanceIssueTestCase):
 
     @responses.activate
     @patch("sentry.integrations.utils.metrics.EventLifecycle.record_event")
-    def test_invalid_service_selected(self, mock_record):
+    def test_invalid_service_selected(self, mock_record: MagicMock) -> None:
         # make a service associated with a different pagerduty account
         service_info = {
             "type": "service",
@@ -375,9 +424,15 @@ class PagerDutyNotifyActionTest(RuleTestCase, PerformanceIssueTestCase):
             )
         self.installation = integration.get_installation(self.organization.id)
 
-        rule = self.get_rule(data={"account": self.integration.id, "service": str(service["id"])})
+        rule = self.get_pagerduty_rule(
+            data={"account": self.integration.id, "service": str(service["id"])}
+        )
 
-        form = rule.get_form_instance()
+        form = PagerDutyNotifyServiceForm(
+            rule.data,
+            integrations=rule.get_integrations(),
+            services=rule.get_services(),
+        )
         assert not form.is_valid()
         assert len(form.errors) == 1
         assert_slo_metric(mock_record, EventLifecycleOutcome.HALTED)

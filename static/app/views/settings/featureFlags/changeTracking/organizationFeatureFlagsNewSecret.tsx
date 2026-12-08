@@ -1,25 +1,39 @@
 import {Fragment, useCallback, useState} from 'react';
+import {useQuery} from '@tanstack/react-query';
 
-import {Alert} from 'sentry/components/core/alert';
-import ExternalLink from 'sentry/components/links/externalLink';
-import Panel from 'sentry/components/panels/panel';
-import PanelBody from 'sentry/components/panels/panelBody';
-import PanelHeader from 'sentry/components/panels/panelHeader';
-import SentryDocumentTitle from 'sentry/components/sentryDocumentTitle';
+import {Alert} from '@sentry/scraps/alert';
+import {ExternalLink} from '@sentry/scraps/link';
+
+import {hasEveryAccess} from 'sentry/components/acl/access';
+import {AnalyticsArea} from 'sentry/components/analyticsArea';
+import {WebhookProviderEnum} from 'sentry/components/events/featureFlags/utils';
+import {Panel} from 'sentry/components/panels/panel';
+import {PanelBody} from 'sentry/components/panels/panelBody';
+import {PanelHeader} from 'sentry/components/panels/panelHeader';
+import {SentryDocumentTitle} from 'sentry/components/sentryDocumentTitle';
 import {t, tct} from 'sentry/locale';
-import normalizeUrl from 'sentry/utils/url/normalizeUrl';
+import {normalizeUrl} from 'sentry/utils/url/normalizeUrl';
 import {useNavigate} from 'sentry/utils/useNavigate';
-import useOrganization from 'sentry/utils/useOrganization';
-import SettingsPageHeader from 'sentry/views/settings/components/settingsPageHeader';
-import TextBlock from 'sentry/views/settings/components/text/textBlock';
-import NewProviderForm from 'sentry/views/settings/featureFlags/changeTracking/newProviderForm';
-import NewSecretHandler from 'sentry/views/settings/featureFlags/changeTracking/newSecretHandler';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useUser} from 'sentry/utils/useUser';
+import {SettingsPageHeader} from 'sentry/views/settings/components/settingsPageHeader';
+import {makeFetchSecretOptions} from 'sentry/views/settings/featureFlags/changeTracking';
 
-export function OrganizationFeatureFlagsNewSecet() {
+import {NewProviderForm} from './newProviderForm';
+import {NewSecretHandler} from './newSecretHandler';
+
+function OrganizationFeatureFlagsNewSecret() {
   const [newSecret, setNewSecret] = useState<string | null>(null);
-  const [provider, setProvider] = useState<string>('');
+  const [selectedProvider, setSelectedProvider] = useState<WebhookProviderEnum | ''>('');
+  const [error, setError] = useState<string | null>(null);
   const organization = useOrganization();
+  const user = useUser();
   const navigate = useNavigate();
+
+  // get existing secrets so we can check if the provider is already configured
+  const {data: secretList} = useQuery(
+    makeFetchSecretOptions({orgSlug: organization.slug})
+  );
 
   const handleGoBack = useCallback(() => {
     navigate(
@@ -27,26 +41,56 @@ export function OrganizationFeatureFlagsNewSecet() {
     );
   }, [organization.slug, navigate]);
 
+  // check if selected provider is already configured
+  const existingSecret = secretList?.data?.find(
+    secret => secret.provider.toLowerCase() === selectedProvider.toLowerCase()
+  );
+
+  // can override an existing provider if user is owner, manager, or original creator
+  // anyone can add a new provider
+  const canWrite = hasEveryAccess(['org:write'], {organization});
+  const canAdmin = hasEveryAccess(['org:admin'], {organization});
+  const canSaveSecret = existingSecret
+    ? canWrite || canAdmin || existingSecret.createdBy === Number(user.id)
+    : true;
+
   return (
     <Fragment>
       <SentryDocumentTitle title={t('Add New Provider')} />
-      <SettingsPageHeader title={t('Add New Provider')} />
-
-      <TextBlock>
-        {tct(
+      <SettingsPageHeader
+        title={t('Add New Provider')}
+        subtitle={tct(
           'Integrating Sentry with your feature flag provider enables Sentry to correlate feature flag changes with new error events and mark certain changes as suspicious. Learn more about how to interact with feature flag insights within the Sentry UI by reading the [link:documentation].',
           {
             link: (
-              <ExternalLink href="https://docs.sentry.io/product/explore/feature-flags/#change-tracking" />
+              <ExternalLink href="https://docs.sentry.io/product/issues/issue-details/feature-flags/#change-tracking" />
             ),
           }
         )}
-      </TextBlock>
+      />
       <Alert.Container>
-        <Alert type="info" showIcon>
+        <Alert variant="info">
           {t('Note that each provider can only have one associated signing secret.')}
         </Alert>
       </Alert.Container>
+
+      {error && (
+        <Alert.Container>
+          <Alert variant="danger" showIcon>
+            {error}
+          </Alert>
+        </Alert.Container>
+      )}
+
+      {existingSecret && !canSaveSecret && (
+        <Alert.Container>
+          <Alert variant="warning" showIcon>
+            {t(
+              'This provider is already configured. Only owners, managers, and the original creator can override it.'
+            )}
+          </Alert>
+        </Alert.Container>
+      )}
 
       <Panel>
         <PanelHeader>{t('Add New Provider')}</PanelHeader>
@@ -55,10 +99,16 @@ export function OrganizationFeatureFlagsNewSecet() {
             <NewSecretHandler
               onGoBack={handleGoBack}
               secret={newSecret}
-              provider={provider}
+              provider={selectedProvider}
             />
           ) : (
-            <NewProviderForm onCreatedSecret={setNewSecret} onSetProvider={setProvider} />
+            <NewProviderForm
+              onCreatedSecret={setNewSecret}
+              setError={setError}
+              setSelectedProvider={setSelectedProvider}
+              canSaveSecret={canSaveSecret}
+              existingSecret={existingSecret}
+            />
           )}
         </PanelBody>
       </Panel>
@@ -66,4 +116,10 @@ export function OrganizationFeatureFlagsNewSecet() {
   );
 }
 
-export default OrganizationFeatureFlagsNewSecet;
+export default function OrganizationFeatureFlagsNewSecretRoute() {
+  return (
+    <AnalyticsArea name="feature_flag_org_settings">
+      <OrganizationFeatureFlagsNewSecret />
+    </AnalyticsArea>
+  );
+}

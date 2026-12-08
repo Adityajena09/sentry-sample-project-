@@ -2,12 +2,13 @@ import abc
 import dataclasses
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Union
 
 from sentry import eventstream
-from sentry.eventstore.models import Event
 from sentry.models.grouphash import GroupHash
 from sentry.models.project import Project
+from sentry.services.eventstore.models import GroupEvent
 from sentry.utils.datastructures import BidirectionalMapping
 
 _DEFAULT_UNMERGE_KEY = "default"
@@ -43,7 +44,9 @@ class UnmergeReplacement(abc.ABC):
             raise TypeError("Either fingerprints or replacement argument is required.")
 
     @abc.abstractmethod
-    def get_unmerge_key(self, event: Event, locked_primary_hashes: Collection[str]) -> str | None:
+    def get_unmerge_key(
+        self, event: GroupEvent, locked_primary_hashes: Collection[str]
+    ) -> str | None:
         """
         The unmerge task iterates through all events of a group. This function
         should return which of them should land in the new group.
@@ -65,7 +68,7 @@ class UnmergeReplacement(abc.ABC):
         raise NotImplementedError()
 
     @abc.abstractmethod
-    def stop_snuba_replacement(self, eventstream_state: EventstreamState) -> None:
+    def stop_snuba_replacement(self, eventstream_state: EventstreamState) -> datetime | None:
         raise NotImplementedError()
 
     @abc.abstractmethod
@@ -87,7 +90,9 @@ class PrimaryHashUnmergeReplacement(UnmergeReplacement):
 
     fingerprints: Collection[str]
 
-    def get_unmerge_key(self, event: Event, locked_primary_hashes: Collection[str]) -> str | None:
+    def get_unmerge_key(
+        self, event: GroupEvent, locked_primary_hashes: Collection[str]
+    ) -> str | None:
         primary_hash = event.get_primary_hash()
         if primary_hash in self.fingerprints and primary_hash in locked_primary_hashes:
             return _DEFAULT_UNMERGE_KEY
@@ -105,8 +110,8 @@ class PrimaryHashUnmergeReplacement(UnmergeReplacement):
             project.id, self.fingerprints, source_id, destination_id
         )
 
-    def stop_snuba_replacement(self, eventstream_state: EventstreamState) -> None:
-        eventstream.backend.end_unmerge(eventstream_state)
+    def stop_snuba_replacement(self, eventstream_state: EventstreamState) -> datetime | None:
+        return eventstream.backend.end_unmerge(eventstream_state)
 
     def run_postgres_replacement(
         self, project: Project, destination_id: int, locked_primary_hashes: Collection[str]
@@ -120,10 +125,12 @@ class PrimaryHashUnmergeReplacement(UnmergeReplacement):
         return {"fingerprints": self.fingerprints}
 
 
-_REPLACEMENT_TYPE_LABELS: BidirectionalMapping = BidirectionalMapping(
-    {
-        PrimaryHashUnmergeReplacement: "primary_hash",
-    }
+_REPLACEMENT_TYPE_LABELS: BidirectionalMapping[type[UnmergeReplacement], str] = (
+    BidirectionalMapping(
+        {
+            PrimaryHashUnmergeReplacement: "primary_hash",
+        }
+    )
 )
 
 

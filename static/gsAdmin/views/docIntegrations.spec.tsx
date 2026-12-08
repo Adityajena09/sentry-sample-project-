@@ -1,5 +1,4 @@
 import {DocIntegrationFixture} from 'getsentry-test/fixtures/docIntegration';
-import {initializeOrg} from 'sentry-test/initializeOrg';
 import {
   render,
   renderGlobalModal,
@@ -8,98 +7,85 @@ import {
   within,
 } from 'sentry-test/reactTestingLibrary';
 
-import * as indicators from 'sentry/actionCreators/indicator';
+import {toast} from '@sentry/scraps/toast';
 
-import DocIntegrationDetails from 'admin/views/docIntegrationDetails';
-import DocIntegrations from 'admin/views/docIntegrations';
+import {DocIntegrationDetails} from 'admin/views/docIntegrationDetails';
+import {DocIntegrations} from 'admin/views/docIntegrations';
 
-describe('Doc Integrations', function () {
-  it('renders', function () {
-    const {router, routerProps} = initializeOrg();
+describe('Doc Integrations', () => {
+  it('renders', async () => {
+    MockApiClient.addMockResponse({url: '/doc-integrations/', method: 'GET', body: []});
 
-    MockApiClient.addMockResponse({
-      url: '/doc-integrations/',
-      method: 'GET',
-      body: [],
-    });
-
-    render(<DocIntegrations {...routerProps} />, {router});
+    render(<DocIntegrations />);
 
     expect(
       screen.getByRole('heading', {name: 'Document Integrations'})
     ).toBeInTheDocument();
+    expect(await screen.findByText('No results')).toBeInTheDocument();
   });
 });
 
-describe('Doc Integration Details', function () {
+describe('Doc Integration Details', () => {
   const mockDocIntegration = DocIntegrationFixture({});
   const ENDPOINT = `/doc-integrations/${mockDocIntegration.slug}/`;
 
-  afterEach(function () {
+  afterEach(() => {
     MockApiClient.clearMockResponses();
   });
 
-  it('renders', async function () {
-    const {router} = initializeOrg({
-      router: {
-        params: {docIntegrationSlug: mockDocIntegration.slug},
-      },
-    });
-
+  it('renders', async () => {
     MockApiClient.addMockResponse({
       url: ENDPOINT,
       method: 'GET',
       body: mockDocIntegration,
     });
 
-    render(<DocIntegrationDetails />, {router});
+    render(<DocIntegrationDetails />, {
+      initialRouterConfig: {
+        location: {pathname: `/admin/doc-integrations/${mockDocIntegration.slug}/`},
+        route: '/admin/doc-integrations/:docIntegrationSlug/',
+      },
+    });
 
     expect(
       await screen.findByRole('heading', {name: 'Doc Integrations'})
     ).toBeInTheDocument();
 
     const terms = screen.getAllByRole('term');
-    expect(terms[0]).toHaveTextContent('Name:');
-    expect(terms[6]).toHaveTextContent('Popularity:');
+    expect(terms[0]).toHaveTextContent('Name');
+    expect(terms[6]).toHaveTextContent('Popularity');
 
     const definitions = screen.getAllByRole('definition');
     expect(definitions[0]).toHaveTextContent('hellboy');
     expect(definitions[6]).toHaveTextContent('8');
   });
 
-  it('can delete', async function () {
-    jest.spyOn(indicators, 'addSuccessMessage');
-    const {router} = initializeOrg({
-      router: {
-        params: {docIntegrationSlug: mockDocIntegration.slug},
-      },
-    });
-
+  it('can delete', async () => {
+    jest.spyOn(toast, 'success');
     MockApiClient.addMockResponse({
       url: ENDPOINT,
       method: 'GET',
       body: mockDocIntegration,
     });
 
-    const deleteMock = MockApiClient.addMockResponse({
-      url: ENDPOINT,
-      method: 'DELETE',
-    });
+    const deleteMock = MockApiClient.addMockResponse({url: ENDPOINT, method: 'DELETE'});
 
-    render(<DocIntegrationDetails />, {router});
+    render(<DocIntegrationDetails />, {
+      initialRouterConfig: {
+        location: {pathname: `/admin/doc-integrations/${mockDocIntegration.slug}/`},
+        route: '/admin/doc-integrations/:docIntegrationSlug/',
+      },
+    });
 
     expect(
       await screen.findByRole('heading', {name: 'Doc Integrations'})
     ).toBeInTheDocument();
 
-    const button = screen.getByTestId('detail-actions');
-    expect(button).toHaveAttribute('aria-expanded', 'false');
-    await userEvent.click(button);
-    expect(button).toHaveAttribute('aria-expanded', 'true');
+    await userEvent.click(await screen.findByText('Doc Integrations Actions'));
 
-    const deleteButton = screen.getByRole('option', {
-      name: 'Delete Doc Integration 🚨 Delete this Doc Integration FOREVER (irreversible) 🚨',
-    });
+    const deleteButton = await screen.findByText(
+      /Delete this Doc Integration FOREVER \(irreversible\)/
+    );
 
     expect(deleteButton).toBeEnabled();
     await userEvent.click(deleteButton);
@@ -109,26 +95,16 @@ describe('Doc Integration Details', function () {
     const inModal = within(modal);
 
     await userEvent.click(
-      inModal.getByRole('button', {
-        name: 'Delete Doc Integration 😨',
-      })
+      inModal.getByRole('button', {name: 'Delete Doc Integration 😨'})
     );
 
-    expect(indicators.addSuccessMessage).toHaveBeenCalledWith(
-      'Resource has been deleted.'
-    );
+    expect(toast.success).toHaveBeenCalledWith('Resource has been deleted.');
 
     expect(deleteMock).toHaveBeenCalledTimes(1);
   });
 
-  it('handles API errors when deleting', async function () {
-    jest.spyOn(indicators, 'addErrorMessage');
-
-    const {router} = initializeOrg({
-      router: {
-        params: {docIntegrationSlug: mockDocIntegration.slug},
-      },
-    });
+  it('handles API errors when deleting', async () => {
+    jest.spyOn(toast, 'error');
 
     MockApiClient.addMockResponse({
       url: ENDPOINT,
@@ -139,27 +115,27 @@ describe('Doc Integration Details', function () {
     const failedMock = MockApiClient.addMockResponse({
       url: ENDPOINT,
       method: 'DELETE',
-      body: {
-        detail: 'Test API error occurred.',
-      },
+      body: {detail: 'Test API error occurred.'},
       statusCode: 403,
     });
 
-    render(<DocIntegrationDetails />, {router});
+    render(<DocIntegrationDetails />, {
+      initialRouterConfig: {
+        location: {pathname: `/admin/doc-integrations/${mockDocIntegration.slug}/`},
+        route: '/admin/doc-integrations/:docIntegrationSlug/',
+      },
+    });
     expect(
       await screen.findByRole('heading', {name: 'Doc Integrations'})
     ).toBeInTheDocument();
 
-    const button = screen.getByTestId('detail-actions');
-    expect(button).toHaveAttribute('aria-expanded', 'false');
+    const button = await screen.findByText('Doc Integrations Actions');
     await userEvent.click(button);
-    expect(button).toHaveAttribute('aria-expanded', 'true');
 
-    const deleteButton = screen.getByRole('option', {
-      name: 'Delete Doc Integration 🚨 Delete this Doc Integration FOREVER (irreversible) 🚨',
-    });
+    const deleteButton = await screen.findByText(
+      /Delete this Doc Integration FOREVER \(irreversible\)/
+    );
 
-    expect(deleteButton).toBeEnabled();
     await userEvent.click(deleteButton);
 
     renderGlobalModal();
@@ -167,25 +143,18 @@ describe('Doc Integration Details', function () {
     const inModal = within(modal);
 
     await userEvent.click(
-      inModal.getByRole('button', {
-        name: 'Delete Doc Integration 😨',
-      })
+      inModal.getByRole('button', {name: 'Delete Doc Integration 😨'})
     );
 
-    expect(indicators.addErrorMessage).toHaveBeenCalledWith(
+    expect(toast.error).toHaveBeenCalledWith(
       'There was an internal error with deleting the resource.'
     );
 
     expect(failedMock).toHaveBeenCalledWith(ENDPOINT, expect.anything());
   });
 
-  it('can unpublish', async function () {
-    jest.spyOn(indicators, 'addSuccessMessage');
-    const {router} = initializeOrg({
-      router: {
-        params: {docIntegrationSlug: mockDocIntegration.slug},
-      },
-    });
+  it('can unpublish', async () => {
+    jest.spyOn(toast, 'success');
 
     MockApiClient.addMockResponse({
       url: ENDPOINT,
@@ -196,31 +165,29 @@ describe('Doc Integration Details', function () {
     const updateMock = MockApiClient.addMockResponse({
       url: ENDPOINT,
       method: 'PUT',
-      body: {
-        is_draft: true,
-        features: [],
-      },
+      body: {is_draft: true, features: []},
     });
 
-    render(<DocIntegrationDetails />, {router});
+    render(<DocIntegrationDetails />, {
+      initialRouterConfig: {
+        location: {pathname: `/admin/doc-integrations/${mockDocIntegration.slug}/`},
+        route: '/admin/doc-integrations/:docIntegrationSlug/',
+      },
+    });
 
     expect(
       await screen.findByRole('heading', {name: 'Doc Integrations'})
     ).toBeInTheDocument();
 
-    const button = screen.getByTestId('detail-actions');
-    expect(button).toHaveAttribute('aria-expanded', 'false');
-    await userEvent.click(button);
-    expect(button).toHaveAttribute('aria-expanded', 'true');
+    await userEvent.click(await screen.findByText('Doc Integrations Actions'));
 
-    const unpublishButton = screen.getByRole('option', {
-      name: 'Unpublish App Revert This Doc Integration to Draft Mode',
-    });
+    const unpublishButton = await screen.findByText(
+      'Revert This Doc Integration to Draft Mode'
+    );
 
-    expect(unpublishButton).toBeEnabled();
     await userEvent.click(unpublishButton);
 
-    expect(indicators.addSuccessMessage).toHaveBeenCalledWith(
+    expect(toast.success).toHaveBeenCalledWith(
       'Resource has been updated with {"is_draft":true,"features":[]}.'
     );
 

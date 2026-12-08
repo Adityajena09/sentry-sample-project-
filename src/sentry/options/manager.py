@@ -1,13 +1,28 @@
+from __future__ import annotations
+
 import logging
+import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from enum import Enum
+from typing import TYPE_CHECKING, cast
+from typing import Any as TAny
 
 from django.conf import settings
 
+from sentry.silo.base import SiloMode
 from sentry.utils.flag import record_option
 from sentry.utils.hashlib import md5_text
-from sentry.utils.types import Any, type_from_value
+from sentry.utils.types import Any, Type, type_from_value
+
+if TYPE_CHECKING:
+    from sentry.options.store import GroupingInfo, Key, OptionsStore
+
+    # A read hook receives the key and its resolved registry entry and returns
+    # either a value to serve or READ_HOOK_FALLBACK to defer to the normal
+    # disk/default resolution for SaaS runtime configuration, or the legacy
+    # store/disk/default chain for other options.
+    ReadHook = Callable[[str, Key], object]
 
 # Prevent ourselves from clobbering the builtin
 _type = type
@@ -15,6 +30,15 @@ _type = type
 logger = logging.getLogger("sentry")
 
 NoneType = type(None)
+
+
+def _is_none_type(value: object) -> bool:
+    return value is NoneType
+
+
+# Returned by a read hook when it has no value to serve for the key. A unique
+# object so it can never collide with a value a hook might legitimately return.
+READ_HOOK_FALLBACK = object()
 
 
 class UpdateChannel(Enum):
@@ -32,7 +56,8 @@ class UpdateChannel(Enum):
     APPLICATION = "application"
     # Any change made by the sentry Admin UI.
     ADMIN = "admin"
-    # Any change made by the Options Automator.
+    # Retained for historical rows and exact backup restoration, including
+    # protected application state. New automator writes are always rejected.
     AUTOMATOR = "automator"
     # Any change made through the sentry CLI with the exceptions of
     # killswitches.
@@ -44,6 +69,14 @@ class UpdateChannel(Enum):
     @classmethod
     def choices(cls) -> Sequence[tuple[str, str]]:
         return [(i.name, i.value) for i in cls]
+
+
+# Historical channels remain valid metadata but cannot authorize new mutations.
+def _validate_write_channel(channel: UpdateChannel) -> None:
+    if not isinstance(channel, UpdateChannel):
+        raise TypeError("channel must be an UpdateChannel")
+    if channel is UpdateChannel.AUTOMATOR:
+        raise ValueError("The automator update channel is retired")
 
 
 class NotWritableReason(Enum):
@@ -60,22 +93,6 @@ class NotWritableReason(Enum):
     # The option cannot be updated by a specific channel because it is missing
     # the required flag.
     CHANNEL_NOT_ALLOWED = "channel_not_allowed"
-    # The option could be updated but it drifted and the channel we are trying
-    # to update with cannot overwrite.
-    DRIFTED = "drifted"
-
-
-# In case there is drift between the value on the external source the
-# Options Automator maintains, the Automator is not allowed to overwrite
-# the drift in several cases. This map contains the forbidden transitions
-# of the last_updated_by column on the storage.
-FORBIDDEN_TRANSITIONS = {
-    UpdateChannel.UNKNOWN: {UpdateChannel.AUTOMATOR},
-    UpdateChannel.APPLICATION: {UpdateChannel.AUTOMATOR},
-    UpdateChannel.CLI: {UpdateChannel.AUTOMATOR},
-    UpdateChannel.KILLSWITCH: {UpdateChannel.AUTOMATOR},
-    UpdateChannel.ADMIN: {UpdateChannel.AUTOMATOR},
-}
 
 
 class UnknownOption(KeyError):
@@ -87,9 +104,6 @@ DEFAULT_FLAGS = 1 << 0
 FLAG_IMMUTABLE = 1 << 1
 # Don't check/set in the datastore. Option only exists from file.
 FLAG_NOSTORE = 1 << 2
-# Values that should only exist in datastore, and shouldn't exist in
-# config files.
-FLAG_STOREONLY = 1 << 3
 # Values that must be defined for setup to be considered complete
 FLAG_REQUIRED = 1 << 4
 # If the value is defined on disk, use that and don't attempt to fetch from db.
@@ -105,7 +119,7 @@ FLAG_ADMIN_MODIFIABLE = 1 << 8
 FLAG_RATE = 1 << 9
 # Values that are bools
 FLAG_BOOL = 1 << 10
-# Value can be dynamically updated by automator
+# Runtime configuration served by sentry-options in SaaS.
 FLAG_AUTOMATOR_MODIFIABLE = 1 << 11
 # Values that are scalar numeric integer values
 FLAG_SCALAR = 1 << 12
@@ -126,11 +140,8 @@ INVALID_COMBINATIONS = {
     FLAG_RATE | FLAG_BOOL,
     FLAG_BOOL | FLAG_SCALAR,
     FLAG_SCALAR | FLAG_RATE,
-    # An option being required does not strictly mean that it cannot be updated by
-    # the Automator. The issue is on why they exist. Most of them are set by the
-    # application itself during the first initialization.
-    # That flow cannot, like anything else in the application, cannot update the
-    # configMap
+    # Required values are written by the application during setup, so they
+    # cannot be externally managed SaaS runtime configuration.
     FLAG_AUTOMATOR_MODIFIABLE | FLAG_REQUIRED,
 }
 
@@ -142,70 +153,109 @@ DEFAULT_KEY_GRACE = 60
 # Some update channel can only update options that have a specific flag.
 # This dictionary contains the mapping between update channels and required
 # flag.
-# If a channel is not in the dictionary it does not have restrictions.
+# Active channels outside this mapping have no additional flag restriction.
+# The historical automator channel cannot authorize writes.
 WRITE_REQUIRED_FLAGS = {
     UpdateChannel.ADMIN: FLAG_ADMIN_MODIFIABLE,
-    UpdateChannel.AUTOMATOR: FLAG_AUTOMATOR_MODIFIABLE,
 }
 
+# Self-hosted setup and admin settings remain database-backed. SaaS serves
+# these from deployment configuration and must never use a legacy stored value.
+SAAS_WIZARD_OPTIONS = frozenset(
+    {
+        "system.url-prefix",
+        "system.admin-email",
+        "auth.allow-registration",
+        "beacon.anonymous",
+        "beacon.record_cpu_ram_usage",
+        "mail.from",
+        "mail.host",
+        "mail.port",
+        "mail.username",
+        "mail.password",
+        "mail.use-tls",
+        "mail.use-ssl",
+    }
+)
 
-def _make_cache_key(key):
+
+def _make_cache_key(key: str) -> str:
     return "o:%s" % md5_text(key).hexdigest()
+
+
+_STATE_KEYS = frozenset(
+    {
+        "sentry:system-token",
+        "sentry:install-id",
+        "sentry:latest_version",
+        "sentry:last_worker_version",
+        "sentry:version-configured",
+        "sentry:last_worker_ping",
+    }
+)
 
 
 class OptionsManager:
     """
     A backend for storing generic configuration within Sentry.
 
-    Legacy Django configuration should be deprioritized in favor of more dynamic
-    configuration through the options backend, which is backed by a cache and a
-    database.
+    SaaS runtime configuration resolves from a read hook or local configuration,
+    independently of the database and cache. Self-hosted configuration and
+    application state retain the database-backed store.
 
-    You **always** will receive a response to ``get()``. The response is eventually
-    consistent with the accuracy window depending on the queue workload and you
-    should treat all values as temporary as given a dual connection failure on both
-    the cache and the database the system will fall back to hardcoded defaults.
-
-    Overall this is a very loose consistency model which is designed to give simple
-    dynamic configuration with maximum uptime, where defaults are always taken from
-    constants in the global configuration.
+    Store-backed reads are eventually consistent and fall back to local defaults
+    when storage is unavailable. Unexpected read-hook errors propagate.
     """
 
-    def __init__(self, store):
+    def __init__(self, store: OptionsStore):
         self.store = store
-        self.registry = {}
+        self.registry: dict[str, Key] = {}
+        # Optional hook consulted at the start of get(). Open-source Sentry leaves
+        # this unset; getsentry installs one to read FLAG_AUTOMATOR_MODIFIABLE
+        # options from sentry-options.
+        self._read_hook: ReadHook | None = None
 
-    def set(self, key: str, value, coerce=True, channel: UpdateChannel = UpdateChannel.UNKNOWN):
+    def set_read_hook(self, hook: ReadHook | None) -> None:
+        """Install (or clear) a hook consulted before local option resolution.
+
+        Because the hook is consulted inside get() itself, every caller observes
+        it regardless of how they imported get — including references captured via
+        ``from sentry.options import get`` before the hook was installed.
+        SaaS wizard keys always resolve from local configuration.
+        """
+        self._read_hook = hook
+
+    def set(
+        self,
+        key: str,
+        value: object,
+        coerce: bool = True,
+        channel: UpdateChannel = UpdateChannel.UNKNOWN,
+    ) -> bool | None:
         """
         Set the value for an option. If the cache is unavailable the action will
         still succeed.
 
-        It also checks for drift and fails if the option value has drifted and the
-        `channel` is not authorized to overwrite.
-
         >>> from sentry import options
         >>> options.set('option', 'value')
         """
-        not_writable_reason = self.can_update(key, value, channel)
+        # This policy must also hold when Python assertions are disabled.
+        opt = self.lookup_key(key)
+        if self._is_saas_runtime_option(opt):
+            raise AssertionError("%r cannot be changed at runtime" % key)
+
+        _validate_write_channel(channel)
+        not_writable_reason = self.can_update(key, channel)
 
         # If an option isn't able to exist in the store or is immutable, we can't set it at runtime
         assert not_writable_reason not in [
             NotWritableReason.READONLY,
             NotWritableReason.CHANNEL_NOT_ALLOWED,
-        ], (
-            "%r cannot be changed at runtime" % key
-        )
+        ], "%r cannot be changed at runtime" % key
         # Enforce immutability if value is already set on disk
         assert not_writable_reason != NotWritableReason.OPTION_ON_DISK, (
             "%r cannot be changed at runtime because it is configured on disk" % key
         )
-        # Enforce that the option has not been changed by a different UpdateChannel
-        # that we cannot overwrite.
-        assert (
-            not_writable_reason != NotWritableReason.DRIFTED
-        ), f"Option {key} has drifted. Cannot overwrite"
-
-        opt = self.lookup_key(key)
         if coerce:
             value = opt.type(value)
         elif not opt.type.test(value):
@@ -213,30 +263,24 @@ class OptionsManager:
 
         return self.store.set(opt, value, channel=channel)
 
-    def lookup_key(self, key: str):
+    def lookup_key(self, key: str) -> Key:
         try:
             return self.registry[key]
         except KeyError:
-            # HACK: Historically, Options were used for random ad hoc things.
-            # Fortunately, they all share the same prefix, 'sentry:', so
-            # we special case them here and construct a faux key until we migrate.
-            if key.startswith(("sentry:", "getsentry:")):
-                logger.debug("Using legacy key: %s", key, exc_info=True)
-                # History shows, there was an expectation of no types, and empty string
-                # as the default response value
+            if key in _STATE_KEYS:
                 return self.make_key(key, lambda: "", Any, DEFAULT_FLAGS, 0, 0, None)
             raise UnknownOption(key)
 
     def make_key(
         self,
         name: str,
-        default,
-        type,
+        default: TAny,
+        type: Type[TAny],
         flags: int,
         ttl: int,
         grace: int,
-        grouping_info,
-    ):
+        grouping_info: GroupingInfo | None,
+    ) -> Key:
         from sentry.options.store import Key
 
         return Key(
@@ -252,13 +296,29 @@ class OptionsManager:
 
     def isset(self, key: str) -> bool:
         """
-        Check if a key is set on the local cache, network cache, or db in that order.
+        Check if a key is set to a not-None value in the local cache,
+        network cache, or db in that order.
+
+        This method *will not* write misses to the cache, and should not be used in
+        high-throughput situations.
+
         Keep in mind that if an option is deleted, any new calls to options.get()
         will repopulate the cache, resulting in this method to return true.
+        SaaS runtime configuration never consults or populates the store; only
+        an explicit hook or disk value counts as set, including null values.
         """
         opt = self.lookup_key(key)
+        authoritative = self._is_saas_runtime_option(opt)
 
-        if not opt.has_any_flag({FLAG_NOSTORE}):
+        # Keep parity with get(): a value served by the read hook counts as set.
+        if (
+            self._read_hook is not None
+            and not (authoritative and key in SAAS_WIZARD_OPTIONS)
+            and self._read_hook(key, opt) is not READ_HOOK_FALLBACK
+        ):
+            return True
+
+        if not authoritative and not opt.has_any_flag({FLAG_NOSTORE}):
             result = self.store.get(opt, silent=True)
             if result is not None:
                 return True
@@ -271,7 +331,21 @@ class OptionsManager:
         """
         return key in settings.SENTRY_OPTIONS
 
-    def get(self, key: str, silent=False):
+    def is_saas_runtime_option(self, key: str) -> bool:
+        """Whether this option uses authoritative SaaS configuration.
+
+        Such options never access legacy storage for reads, presence checks,
+        metadata or rejected mutations. The automator flag and wizard key list
+        determine this policy; a key's prefix does not classify its purpose.
+        """
+        return self._is_saas_runtime_option(self.lookup_key(key))
+
+    def _is_saas_runtime_option(self, opt: Key) -> bool:
+        return not settings.SENTRY_SELF_HOSTED and (
+            bool(opt.flags & FLAG_AUTOMATOR_MODIFIABLE) or opt.name in SAAS_WIZARD_OPTIONS
+        )
+
+    def get(self, key: str, silent: object = False) -> TAny:
         """
         Get the value of an option, falling back to the local configuration.
 
@@ -282,32 +356,48 @@ class OptionsManager:
         """
         # TODO(mattrobenolt): Perform validation on key returned for type Justin Case
         # values change. This case is unlikely, but good to cover our bases.
-        opt = self.lookup_key(key)
+        from sentry.utils import metrics
 
-        # First check if the option should exist on disk, and if it actually
-        # has a value set, let's use that one instead without even attempting
-        # to fetch from network storage.
-        if opt.has_any_flag({FLAG_PRIORITIZE_DISK}):
-            try:
-                result = settings.SENTRY_OPTIONS[key]
-            except KeyError:
-                pass
-            else:
-                if result is not None:
+        sentry_env = os.environ.get("CUSTOMER_ID", settings.SENTRY_LOCAL_CELL) or "unknown"
+        if SiloMode.get_current_mode() == SiloMode.CONTROL:
+            sentry_env = SiloMode.CONTROL.name
+
+        with metrics.timer(
+            "options.store.get",
+            tags={"key": key, "region": sentry_env},
+            sample_rate=0.01,
+        ) as tags:
+            opt = self.lookup_key(key)
+            authoritative = self._is_saas_runtime_option(opt)
+
+            if self._read_hook is not None and not (authoritative and key in SAAS_WIZARD_OPTIONS):
+                result = self._read_hook(key, opt)
+                if result is not READ_HOOK_FALLBACK:
+                    tags["source"] = "hook"
                     record_option(key, result)
                     return result
 
-        if not (opt.flags & FLAG_NOSTORE):
-            result = self.store.get(opt, silent=silent)
-            if result is not None:
-                record_option(key, result)
-                return result
+            # First check if the option should exist on disk, and if it actually
+            # has a value set, let's use that one instead without even attempting
+            # to fetch from network storage.
+            if authoritative or opt.has_any_flag({FLAG_PRIORITIZE_DISK}):
+                try:
+                    result = settings.SENTRY_OPTIONS[key]
+                except KeyError:
+                    pass
+                else:
+                    if authoritative or result is not None:
+                        tags["source"] = "disk"
+                        record_option(key, result)
+                        return result
 
-        # Some values we don't want to allow them to be configured through
-        # config files and should only exist in the datastore
-        if opt.has_any_flag({FLAG_STOREONLY}):
-            optval = opt.default()
-        else:
+            if not authoritative and not (opt.flags & FLAG_NOSTORE):
+                result = self.store.get(opt, silent=cast(bool, silent))
+                if result is not None:
+                    tags["source"] = "store"
+                    record_option(key, result)
+                    return result
+
             try:
                 # default to the hardcoded local configuration for this key
                 optval = settings.SENTRY_OPTIONS[key]
@@ -316,13 +406,15 @@ class OptionsManager:
                     optval = settings.SENTRY_DEFAULT_OPTIONS[key]
                 except KeyError:
                     optval = opt.default()
-        # options already present in store are cached by store
-        # caching here to avoid database queries
-        self.store.set_cache(opt, optval)
-        record_option(key, optval)
-        return optval
+            # options already present in store are cached by store
+            # caching here to avoid database queries
+            if not authoritative:
+                self.store.set_cache(opt, optval)
+            tags["source"] = "default"
+            record_option(key, optval)
+            return optval
 
-    def delete(self, key: str):
+    def delete(self, key: str) -> bool:
         """
         Permanently remove the value of an option.
 
@@ -334,6 +426,9 @@ class OptionsManager:
         """
         opt = self.lookup_key(key)
 
+        if self._is_saas_runtime_option(opt):
+            raise AssertionError("%r cannot be changed at runtime" % key)
+
         # If an option isn't able to exist in the store, we can't set it at runtime
         assert not (opt.flags & FLAG_NOSTORE), "%r cannot be changed at runtime" % key
         # Enforce immutability on key
@@ -344,14 +439,14 @@ class OptionsManager:
     def register(
         self,
         key: str,
-        default=None,
-        type=None,
+        default: object | Callable[[], object] | None = None,
+        type: Type[TAny] | None = None,
         flags: int = DEFAULT_FLAGS,
         ttl: int = DEFAULT_KEY_TTL,
         grace: int = DEFAULT_KEY_GRACE,
         # Optional info about how to group options together in the _admin ui. Only applies to
         # options marked `FLAG_ADMIN_MODIFIABLE`
-        grouping_info=None,
+        grouping_info: GroupingInfo | None = None,
     ) -> None:
         assert key not in self.registry, "Option already registered: %r" % key
 
@@ -373,7 +468,7 @@ class OptionsManager:
         if not callable(default):
             default_value = default
 
-            def default():
+            def default() -> object:
                 return default_value
 
         else:
@@ -386,7 +481,7 @@ class OptionsManager:
             if default_value is None:
                 default_value = ""
 
-                def default():
+                def default() -> object:
                     return default_value
 
             type = type_from_value(default_value)
@@ -394,7 +489,7 @@ class OptionsManager:
         # We disallow None as a value for options since this is ambiguous and doesn't
         # really make sense as config options. There should be a sensible default
         # value instead that matches the type expected, rather than relying on None.
-        if type is NoneType:
+        if _is_none_type(type):
             raise TypeError("Options must not be None")
 
         # Make sure the type is correct at registration time
@@ -423,7 +518,7 @@ class OptionsManager:
             # Raise here or nah?
             raise UnknownOption(key)
 
-    def validate(self, options, warn=False):
+    def validate(self, options: Mapping[str, object], warn: bool = False) -> None:
         for k, v in options.items():
             try:
                 self.validate_option(k, v)
@@ -432,19 +527,18 @@ class OptionsManager:
                     raise
                 sys.stderr.write("* Unknown config option found: %s\n" % e)
 
-    def validate_option(self, key: str, value):
+    def validate_option(self, key: str, value: object) -> None:
         opt = self.lookup_key(key)
-        assert not (opt.flags & FLAG_STOREONLY), "%r is not allowed to be loaded from config" % key
         if not opt.type.test(value):
             raise TypeError(f"{key!r}: got {_type(value)!r}, expected {opt.type!r}")
 
-    def all(self):
+    def all(self) -> Iterable[Key]:
         """
         Return an iterator for all keys in the registry.
         """
         return self.registry.values()
 
-    def filter(self, flag: int | None = None):
+    def filter(self, flag: int | None = None) -> Iterable[Key]:
         """
         Return an iterator that's filtered by which flags are set on a key.
         """
@@ -456,23 +550,31 @@ class OptionsManager:
 
     def get_last_update_channel(self, key: str) -> UpdateChannel | None:
         """
-        Checks how the given key was last changed
-        (by automator, legacy, or CLI)
+        Checks how the given key was last changed. SaaS runtime configuration has
+        no legacy update channel and returns None without reading storage.
         """
-        # TODO: Replace with a method that checks whether an update can
-        # be applied evaluating all the possible drift cases.
         opt = self.lookup_key(key)
+        if self._is_saas_runtime_option(opt):
+            return None
         return self.store.get_last_update_channel(opt)
 
-    def can_update(self, key: str, value, channel: UpdateChannel) -> NotWritableReason | None:
+    def can_update(self, key: str, channel: UpdateChannel) -> NotWritableReason | None:
         """
-        Return the reason the provided channel cannot update the option
-        to the provided value or None if there is no reason and the update
-        is allowed.
+        Return why the channel cannot update the option, or None when allowed.
+
+        Writability depends only on the option's registration, local deployment
+        configuration and update channel, without consulting stored values.
         """
+
+        if not isinstance(channel, UpdateChannel):
+            raise TypeError("channel must be an UpdateChannel")
 
         required_flag = WRITE_REQUIRED_FLAGS.get(channel)
         opt = self.lookup_key(key)
+        if self._is_saas_runtime_option(opt):
+            return NotWritableReason.READONLY
+        if channel is UpdateChannel.AUTOMATOR:
+            return NotWritableReason.CHANNEL_NOT_ALLOWED
         if opt.has_any_flag({FLAG_NOSTORE, FLAG_IMMUTABLE}):
             return NotWritableReason.READONLY
         if opt.has_any_flag({FLAG_PRIORITIZE_DISK}) and key in settings.SENTRY_OPTIONS:
@@ -483,30 +585,5 @@ class OptionsManager:
 
         if required_flag and not opt.has_any_flag({required_flag}):
             return NotWritableReason.CHANNEL_NOT_ALLOWED
-
-        if not self.isset(key):
-            # If the option is not readonly and it is not stored in the
-            # option store it means we are relying on default. So we can
-            # update.
-            return None
-
-        stored_value = self.get(key)
-        if stored_value == value:
-            # In theory options could have any type so this equality may
-            # not be correct.
-            # In practice, this code is added to support the move towards
-            # configMap backed options, which will be restricted to types
-            # that allow for this equality: basic types, sets, list, maps.
-            # So even if this equality fails, in the worst case scenario
-            # we would not allow the update if there is a mismatch between
-            # the channels.
-            return None
-
-        last_updater = self.get_last_update_channel(key)
-        if last_updater is None:
-            return None
-        forbidden_states = FORBIDDEN_TRANSITIONS.get(last_updater)
-        if forbidden_states and channel in forbidden_states:
-            return NotWritableReason.DRIFTED
 
         return None

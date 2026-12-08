@@ -24,6 +24,8 @@ enum DiscardReason {
   INVALID_REPLAY_VIDEO = 'invalid_replay_video',
   PAYLOAD = 'payload',
   INVALID_COMPRESSION = 'invalid_compression',
+  INVALID_SIGNATURE = 'invalid_signature',
+  MISSING_SIGNATURE = 'missing_signature',
   TOO_LARGE = 'too_large', // Left for backwards compatibility
   // All the too_large we want to communicate to the end-user
   TOO_LARGE_EVENT = 'too_large:event',
@@ -45,6 +47,11 @@ enum DiscardReason {
   TOO_LARGE_OTEL_SPAN = 'too_large:otel_span',
   TOO_LARGE_PROFILE_CHUNK = 'too_large:profile_chunk',
   TOO_LARGE_PROFILE = 'too_large:profile',
+  TOO_LARGE_ATTACHMENT_MINIDUMP = 'too_large:attachment:minidump',
+  TOO_LARGE_ATTACHMENT_APPLE_CRASH_REPORT = 'too_large:attachment:apple_crash_report',
+  TOO_LARGE_ATTACHMENT_PROSPERODUMP = 'too_large:attachment:prosperodump',
+  TOO_LARGE_ATTACHMENT_UNREAL_CONTEXT = 'too_large:attachment:unreal_context',
+  TOO_LARGE_ATTACHMENT_UNREAL_LOGS = 'too_large:attachment:unreal_logs',
   MISSING_MINIDUMP_UPLOAD = 'missing_minidump_upload',
   INVALID_MINIDUMP = 'invalid_minidump',
   SECURITY_REPORT = 'security_report',
@@ -76,6 +83,9 @@ export enum ClientDiscardReason {
   INTERNAL_SDK_ERROR = 'internal_sdk_error',
   INSUFFICIENT_DATA = 'insufficient_data',
   BACKPRESSURE = 'backpressure',
+  IGNORED = 'ignored',
+  NO_PARENT_SPAN = 'no_parent_span',
+  CALLBACK_ERROR = 'callback_error',
 }
 
 enum RateLimitedReason {
@@ -84,7 +94,28 @@ enum RateLimitedReason {
   KEY_QUOTA = 'key_quota',
   SPIKE_PROTECTION = 'spike_protection',
   SMART_RATE_LIMIT = 'smart_rate_limit',
+  PROJECT_ABUSE_LIMIT = 'project_abuse_limit',
+  ORG_ABUSE_LIMIT = 'org_abuse_limit',
+  GLOBAL_ABUSE_LIMIT = 'global_abuse_limit',
 }
+
+const SOLUTIONS_PAUSE_NAME = 'Pause (solutions.sentry.io)';
+const SOLUTIONS_ORGANIZATION_PAUSE_NAME = 'Organization Pause (solutions.sentry.io)';
+
+// Reasons of pauses that are set through the pause API.
+const PAUSE_REASON_GROUP_NAMES = new Map([
+  ['project_category_pause', 'Manual Pause'],
+  ['project_category_pause_growth_limits', SOLUTIONS_PAUSE_NAME],
+  ['project_category_pause_cost_centers', SOLUTIONS_PAUSE_NAME],
+  ['organization_pause', 'Manual Organization Pause'],
+  ['organization_pause_growth_limits', SOLUTIONS_ORGANIZATION_PAUSE_NAME],
+  ['organization_pause_cost_centers', SOLUTIONS_ORGANIZATION_PAUSE_NAME],
+]);
+
+// Group names that are shown as written. Other group names go through `startCase`, which
+// removes punctuation. Solutions is a new concept, so these names must tell users where
+// to find it, and "solutions.sentry.io" needs its punctuation.
+export const VERBATIM_REASON_GROUP_NAMES = new Set(PAUSE_REASON_GROUP_NAMES.values());
 
 // Invalid reasons should not be exposed directly, but instead in the following groups:
 const invalidReasonsGroup: Record<string, DiscardReason[]> = {
@@ -110,11 +141,17 @@ const invalidReasonsGroup: Record<string, DiscardReason[]> = {
     DiscardReason.INVALID_REPLAY_RECORDING,
     DiscardReason.INVALID_REPLAY_VIDEO,
   ],
+  invalid_signature: [DiscardReason.INVALID_SIGNATURE, DiscardReason.MISSING_SIGNATURE],
   payload: [DiscardReason.PAYLOAD, DiscardReason.INVALID_COMPRESSION],
   too_large_other: [DiscardReason.TOO_LARGE],
   too_large_event: [DiscardReason.TOO_LARGE_EVENT],
   too_large_transaction: [DiscardReason.TOO_LARGE_TRANSACTION],
   too_large_attachment: [DiscardReason.TOO_LARGE_ATTACHMENT],
+  too_large_minidump: [DiscardReason.TOO_LARGE_ATTACHMENT_MINIDUMP],
+  too_large_apple_crash_report: [DiscardReason.TOO_LARGE_ATTACHMENT_APPLE_CRASH_REPORT],
+  too_large_prosperodump: [DiscardReason.TOO_LARGE_ATTACHMENT_PROSPERODUMP],
+  too_large_unreal_context: [DiscardReason.TOO_LARGE_ATTACHMENT_UNREAL_CONTEXT],
+  too_large_unreal_logs: [DiscardReason.TOO_LARGE_ATTACHMENT_UNREAL_LOGS],
   too_large_form_data: [DiscardReason.TOO_LARGE_FORM_DATA],
   too_large_nel: [DiscardReason.TOO_LARGE_NEL],
   too_large_unreal_report: [DiscardReason.TOO_LARGE_UNREAL_REPORT],
@@ -146,6 +183,24 @@ const invalidReasonsGroup: Record<string, DiscardReason[]> = {
   sampling: [DiscardReason.TRANSACTION_SAMPLED],
 };
 
+// Filter names whose words are acronyms. `startCase` would render them as
+// ordinary words, such as "Ip Address".
+const filteredReasonNames: Record<string, string> = {
+  'invalid-csp': 'Invalid CSP',
+  'ip-address': 'IP Address',
+};
+
+function getFilteredReasonGroupName(reason: string): string {
+  if (reason.startsWith('Sampled:')) {
+    return 'dynamic sampling';
+  }
+
+  // A filter that exists once per configured instance, such as a custom inbound
+  // filter, appends its id after a colon. Every instance belongs to one group.
+  const name = reason.split(':')[0]!;
+  return filteredReasonNames[name] ?? startCase(name);
+}
+
 function getInvalidReasonGroupName(reason: string): string {
   // 1. Check if there is a direct match in the `invalidReasonsGroup`
   for (const [group, reasons] of Object.entries(invalidReasonsGroup)) {
@@ -153,11 +208,17 @@ function getInvalidReasonGroupName(reason: string): string {
       return group;
     }
   }
-  // 2. If there is no direct match check if there is a match for the baseReason
-  const baseReason = reason.split(':')[0];
-  for (const [group, reasons] of Object.entries(invalidReasonsGroup)) {
-    if (reasons.includes(baseReason as DiscardReason)) {
-      return group;
+  // 2. If there is no direct match check if there is a match for any of the baseReasons
+  const parts = reason.split(':');
+  const baseReasons = parts
+    .slice(0, -1)
+    .map((_, i) => parts.slice(0, parts.length - 1 - i).join(':'));
+
+  for (const baseReason of baseReasons) {
+    for (const [group, reasons] of Object.entries(invalidReasonsGroup)) {
+      if (reasons.includes(baseReason as DiscardReason)) {
+        return group;
+      }
     }
   }
   // 3. Else just return internal
@@ -173,6 +234,11 @@ function getRateLimitedReasonGroupName(reason: RateLimitedReason | string): stri
     return 'disabled';
   }
 
+  const pauseName = PAUSE_REASON_GROUP_NAMES.get(reason);
+  if (pauseName) {
+    return pauseName;
+  }
+
   switch (reason) {
     case RateLimitedReason.ORG_QUOTA:
     case RateLimitedReason.PROJECT_QUOTA:
@@ -182,6 +248,12 @@ function getRateLimitedReasonGroupName(reason: RateLimitedReason | string): stri
     case RateLimitedReason.SPIKE_PROTECTION:
     case RateLimitedReason.SMART_RATE_LIMIT:
       return 'spike protection';
+    case RateLimitedReason.PROJECT_ABUSE_LIMIT:
+      return 'project abuse limit';
+    case RateLimitedReason.ORG_ABUSE_LIMIT:
+      return 'org abuse limit';
+    case RateLimitedReason.GLOBAL_ABUSE_LIMIT:
+      return 'global abuse limit';
     default:
       return 'internal';
   }
@@ -200,6 +272,9 @@ function getClientDiscardReasonGroupName(reason: ClientDiscardReason): string {
     case ClientDiscardReason.INTERNAL_SDK_ERROR:
     case ClientDiscardReason.INSUFFICIENT_DATA:
     case ClientDiscardReason.BACKPRESSURE:
+    case ClientDiscardReason.IGNORED:
+    case ClientDiscardReason.NO_PARENT_SPAN:
+    case ClientDiscardReason.CALLBACK_ERROR:
       return reason;
     default:
       return 'other';
@@ -213,9 +288,9 @@ export function getReasonGroupName(outcome: string | number, reason: string): st
     case Outcome.CARDINALITY_LIMITED:
     case Outcome.RATE_LIMITED:
     case Outcome.ABUSE:
-      return getRateLimitedReasonGroupName(reason as RateLimitedReason);
+      return getRateLimitedReasonGroupName(reason);
     case Outcome.FILTERED:
-      return startCase(reason);
+      return getFilteredReasonGroupName(reason);
     case Outcome.CLIENT_DISCARD:
       return getClientDiscardReasonGroupName(reason as ClientDiscardReason);
     default:

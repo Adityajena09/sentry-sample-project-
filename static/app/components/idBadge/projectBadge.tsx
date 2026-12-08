@@ -1,15 +1,16 @@
-import {cloneElement} from 'react';
+import {cloneElement, memo} from 'react';
 import styled from '@emotion/styled';
 
-import type {LinkProps} from 'sentry/components/links/link';
-import Link from 'sentry/components/links/link';
+import type {LinkProps} from '@sentry/scraps/link';
+import {Link} from '@sentry/scraps/link';
+
 import {t} from 'sentry/locale';
 import type {AvatarProject} from 'sentry/types/project';
-import getPlatformName from 'sentry/utils/getPlatformName';
-import useOrganization from 'sentry/utils/useOrganization';
+import {getPlatformName} from 'sentry/utils/getPlatformName';
+import {useOrganization} from 'sentry/utils/useOrganization';
 import {makeProjectsPathname} from 'sentry/views/projects/pathname';
 
-import BadgeDisplayName from './badgeDisplayName';
+import {BadgeDisplayName} from './badgeDisplayName';
 import {BaseBadge, type BaseBadgeProps} from './baseBadge';
 
 export interface ProjectBadgeProps extends BaseBadgeProps {
@@ -73,10 +74,8 @@ function ProjectBadge({
 
   if (!disableLink && organization?.slug) {
     const defaultTo =
-      makeProjectsPathname({
-        path: `/${project.slug}/`,
-        orgSlug: organization.slug,
-      }) + (project.id ? `?project=${project.id}` : '');
+      makeProjectsPathname({path: `/${project.slug}/`, organization}) +
+      (project.id ? `?project=${project.id}` : '');
 
     return (
       <StyledLink
@@ -101,4 +100,4 @@ const StyledLink = styled(Link)`
   }
 `;
 
-export default ProjectBadge;
+export default memo(ProjectBadge);

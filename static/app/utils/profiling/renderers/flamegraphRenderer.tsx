@@ -58,7 +58,7 @@ export abstract class FlamegraphRenderer {
       this.colorMap = flamegraph.colors;
       this.isDifferentialFlamegraph = true;
     } else {
-      const {colorBuffer, colorMap} = this.theme.COLORS.STACK_TO_COLOR(
+      const {colorBuffer, colorMap} = this.theme.COLORS.stackToColor(
         this.frames,
         this.theme.COLORS.COLOR_MAPS[this.options.colorCoding],
         this.theme.COLORS.COLOR_BUCKET,
@@ -122,11 +122,10 @@ export abstract class FlamegraphRenderer {
     return hoveredNode;
   }
 
-  // @ts-expect-error TS(7010): 'setSearchResults', which lacks return-type annota... Remove this comment to see the full error message
   abstract setSearchResults(
     _query: string,
     _searchResults: FlamegraphSearch['results']['frames']
-  );
+  ): void;
 
   abstract draw(_configViewToPhysicalSpace: mat3): void;
 }

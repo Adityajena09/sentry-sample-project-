@@ -3,25 +3,19 @@ import {EventFixture} from 'sentry-fixture/event';
 import {GroupFixture} from 'sentry-fixture/group';
 import {OrganizationFixture} from 'sentry-fixture/organization';
 import {ProjectFixture} from 'sentry-fixture/project';
-import {RouterFixture} from 'sentry-fixture/routerFixture';
 
-import {render, screen} from 'sentry-test/reactTestingLibrary';
+import {render, screen, type RouterConfig} from 'sentry-test/reactTestingLibrary';
 
-import GroupStore from 'sentry/stores/groupStore';
+import {GroupStore} from 'sentry/stores/groupStore';
 import {IssueCategory, IssueType} from 'sentry/types/group';
 import {statusToText} from 'sentry/views/insights/crons/utils';
-import GroupCheckIns from 'sentry/views/issueDetails/groupCheckIns';
+
+import GroupCheckIns from './groupCheckIns';
+import {GroupIdProvider} from './groupIdContext';
 
 describe('GroupCheckIns', () => {
   const monitorId = 'f75a223c-aae1-47e4-8f77-6c72243cb76e';
-  const event = EventFixture({
-    tags: [
-      {
-        key: 'monitor.id',
-        value: monitorId,
-      },
-    ],
-  });
+  const event = EventFixture({tags: [{key: 'monitor.id', value: monitorId}]});
   const project = ProjectFixture();
   const group = GroupFixture({
     issueCategory: IssueCategory.CRON,
@@ -29,7 +23,12 @@ describe('GroupCheckIns', () => {
     project,
   });
   const organization = OrganizationFixture();
-  const router = RouterFixture({params: {groupId: group.id}});
+  const initialRouterConfig: RouterConfig = {
+    location: {
+      pathname: `/organizations/${organization.slug}/issues/${group.id}/check-ins/`,
+    },
+    route: '/organizations/:orgId/issues/:groupId/check-ins/',
+  };
 
   beforeEach(() => {
     GroupStore.init();
@@ -51,19 +50,16 @@ describe('GroupCheckIns', () => {
       body: [],
     });
 
-    render(<GroupCheckIns />, {organization, router});
+    render(
+      <GroupIdProvider groupId={group.id}>
+        <GroupCheckIns />
+      </GroupIdProvider>,
+      {organization, initialRouterConfig}
+    );
     expect(await screen.findByText('All Check-Ins')).toBeInTheDocument();
-    for (const column of [
-      'Timestamp',
-      'Status',
-      'Duration',
-      'Environment',
-      'Monitor Config',
-      'ID',
-    ]) {
-      expect(screen.getByText(column)).toBeInTheDocument();
-    }
-    expect(screen.getByText('No matching check-ins found')).toBeInTheDocument();
+    expect(
+      await screen.findByText('No check-ins have been recorded for this time period.')
+    ).toBeInTheDocument();
   });
 
   it('renders the check-in table with data', async () => {
@@ -73,17 +69,20 @@ describe('GroupCheckIns', () => {
       body: [check],
     });
 
-    render(<GroupCheckIns />, {organization, router});
+    render(
+      <GroupIdProvider groupId={group.id}>
+        <GroupCheckIns />
+      </GroupIdProvider>,
+      {organization, initialRouterConfig}
+    );
     expect(await screen.findByText('All Check-Ins')).toBeInTheDocument();
     expect(screen.queryByText('No matching check-ins found')).not.toBeInTheDocument();
-    expect(screen.getByText('Showing 1-1 matching check-ins')).toBeInTheDocument();
+    expect(await screen.findByText('Showing 1-1 matching check-ins')).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'Previous Page'})).toBeInTheDocument();
     expect(screen.getByRole('button', {name: 'Next Page'})).toBeInTheDocument();
 
-    expect(screen.getByRole('time')).toHaveTextContent(/Jan 1, 2025/);
     expect(screen.getByText(statusToText[check.status])).toBeInTheDocument();
-    expect(screen.getByText(`${check.duration}ms`)).toBeInTheDocument();
+    expect(screen.getByText('9 seconds')).toBeInTheDocument();
     expect(screen.getByText(check.environment)).toBeInTheDocument();
-    expect(screen.getByText(check.id)).toBeInTheDocument();
   });
 });

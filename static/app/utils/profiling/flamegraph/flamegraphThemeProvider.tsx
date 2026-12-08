@@ -1,16 +1,13 @@
 import {createContext, useCallback, useMemo, useState} from 'react';
-import {type DO_NOT_USE_ChonkTheme, useTheme} from '@emotion/react';
 import cloneDeep from 'lodash/cloneDeep';
+import {useStore} from 'zustand';
 
-import ConfigStore from 'sentry/stores/configStore';
-import {useLegacyStore} from 'sentry/stores/useLegacyStore';
-import type {FlamegraphTheme} from 'sentry/utils/profiling/flamegraph/flamegraphTheme';
-import {
-  makeDarkChonkFlamegraphTheme,
-  makeDarkFlamegraphTheme,
-  makeLightChonkFlamegraphTheme,
-  makeLightFlamegraphTheme,
-} from 'sentry/utils/profiling/flamegraph/flamegraphTheme';
+import {useResolvedTheme} from '@sentry/scraps/theme';
+
+import {ConfigStore} from 'sentry/stores/configStore';
+
+import type {FlamegraphTheme} from './flamegraphTheme';
+import {makeDarkFlamegraphTheme, makeLightFlamegraphTheme} from './flamegraphTheme';
 
 export const FlamegraphThemeContext = createContext<FlamegraphTheme | null>(null);
 
@@ -19,7 +16,7 @@ type FlamegraphThemeMutationCallback = (
   colorMode?: 'light' | 'dark'
 ) => FlamegraphTheme;
 
-export const FlamegraphThemeMutationContext = createContext<
+const FlamegraphThemeMutationContext = createContext<
   ((cb: FlamegraphThemeMutationCallback) => void) | null
 >(null);
 
@@ -30,8 +27,8 @@ interface FlamegraphThemeProviderProps {
 function FlamegraphThemeProvider(
   props: FlamegraphThemeProviderProps
 ): React.ReactElement {
-  const theme = useTheme();
-  const {theme: colorMode} = useLegacyStore(ConfigStore);
+  const theme = useResolvedTheme();
+  const colorMode = useStore(ConfigStore, state => state.theme);
   const [mutation, setMutation] = useState<FlamegraphThemeMutationCallback | null>(null);
 
   const addModifier = useCallback((cb: FlamegraphThemeMutationCallback) => {
@@ -39,17 +36,10 @@ function FlamegraphThemeProvider(
   }, []);
 
   const activeFlamegraphTheme = useMemo(() => {
-    let flamegraphTheme =
+    const flamegraphTheme =
       colorMode === 'light'
         ? makeLightFlamegraphTheme(theme)
         : makeDarkFlamegraphTheme(theme);
-
-    if (theme.isChonk) {
-      flamegraphTheme =
-        colorMode === 'light'
-          ? makeLightChonkFlamegraphTheme(theme as unknown as DO_NOT_USE_ChonkTheme)
-          : makeDarkChonkFlamegraphTheme(theme as unknown as DO_NOT_USE_ChonkTheme);
-    }
 
     if (!mutation) {
       return flamegraphTheme;
@@ -59,11 +49,11 @@ function FlamegraphThemeProvider(
   }, [mutation, colorMode, theme]);
 
   return (
-    <FlamegraphThemeMutationContext.Provider value={addModifier}>
-      <FlamegraphThemeContext.Provider value={activeFlamegraphTheme}>
+    <FlamegraphThemeMutationContext value={addModifier}>
+      <FlamegraphThemeContext value={activeFlamegraphTheme}>
         {props.children}
-      </FlamegraphThemeContext.Provider>
-    </FlamegraphThemeMutationContext.Provider>
+      </FlamegraphThemeContext>
+    </FlamegraphThemeMutationContext>
   );
 }
 

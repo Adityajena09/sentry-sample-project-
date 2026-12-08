@@ -1,22 +1,24 @@
 import {useState} from 'react';
 import styled from '@emotion/styled';
+import {IconChevron} from '@sentry/icons/chevron';
+import {IconClose} from '@sentry/icons/close';
 import groupBy from 'lodash/groupBy';
+import moment from 'moment-timezone';
 
-import {Chevron} from 'sentry/components/chevron';
-import {openConfirmModal} from 'sentry/components/confirm';
-import {Alert} from 'sentry/components/core/alert';
-import {Tag} from 'sentry/components/core/badge/tag';
-import {Button} from 'sentry/components/core/button';
-import {DateTime} from 'sentry/components/dateTime';
+import {Alert} from '@sentry/scraps/alert';
+import {Tag} from '@sentry/scraps/badge';
+import {Button} from '@sentry/scraps/button';
+import {openConfirmModal} from '@sentry/scraps/confirm';
+import {DateTime} from '@sentry/scraps/dateTime';
+import {Flex} from '@sentry/scraps/layout';
+
 import {Hovercard} from 'sentry/components/hovercard';
 import ProjectBadge from 'sentry/components/idBadge/projectBadge';
-import List from 'sentry/components/list';
-import ListItem from 'sentry/components/list/listItem';
-import StructuredEventData from 'sentry/components/structuredEventData';
-import {IconClose} from 'sentry/icons';
+import {List} from 'sentry/components/list';
+import {ListItem} from 'sentry/components/list/listItem';
+import {StructuredEventData} from 'sentry/components/structuredEventData';
 import {t, tct, tn} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import useProjects from 'sentry/utils/useProjects';
+import {useProjects} from 'sentry/utils/useProjects';
 import type {
   CheckInPayload,
   CheckinProcessingError,
@@ -25,6 +27,33 @@ import type {
 
 import {ProcessingErrorItem} from './processingErrorItem';
 import {ProcessingErrorTitle} from './processingErrorTitle';
+
+function CheckinTooltip({checkin}: {checkin: CheckInPayload}) {
+  // The backend serializes the Kafka timestamp as UTC without an offset.
+  const checkinDate = moment.utc(checkin.ts).toDate();
+  return (
+    <StyledHovercard
+      skipWrapper
+      showUnderline
+      position="bottom"
+      header={tct('Check-in on [datetime]', {datetime: <DateTime date={checkinDate} />})}
+      body={
+        // Prevent clicks inside the hovercard from closing the expandable alert
+        <div onClick={e => e.stopPropagation()}>
+          <StyledStructuredEventData
+            data={checkin.payload}
+            maxDefaultDepth={3}
+            withAnnotatedText
+            forceDefaultExpand
+            initialExpandedPaths={['$']}
+          />
+        </div>
+      }
+    >
+      {t('check-in')}
+    </StyledHovercard>
+  );
+}
 
 export function MonitorProcessingErrors({
   checkinErrors,
@@ -52,29 +81,6 @@ export function MonitorProcessingErrors({
     ])
   );
 
-  const renderCheckinTooltip = (checkin: CheckInPayload) => (
-    <StyledHovercard
-      skipWrapper
-      showUnderline
-      position="bottom"
-      header={tct('Check-in on [datetime]', {datetime: <DateTime date={checkin.ts} />})}
-      body={
-        // Prevent clicks inside the hovercard from closing the expandable alert
-        <div onClick={e => e.stopPropagation()}>
-          <StyledStructuredEventData
-            data={checkin.payload}
-            maxDefaultDepth={3}
-            withAnnotatedText
-            forceDefaultExpand
-            initialExpandedPaths={['$']}
-          />
-        </div>
-      }
-    >
-      {t('check-in')}
-    </StyledHovercard>
-  );
-
   const showingMultipleProjects = Object.keys(errorsByProjectByType).length > 1;
   const [expanded, setExpanded] = useState('');
   const accordionErrors = Object.entries(errorsByProjectByType).map(
@@ -85,16 +91,16 @@ export function MonitorProcessingErrors({
         const errortype = errors[0]!.error.type;
         return (
           <ErrorGroup key={index}>
-            <ErrorHeader>
-              <Tag type="error">{errors.length}x</Tag>
+            <Flex gap="md">
+              <Tag variant="danger">{errors.length}x</Tag>
               <ProcessingErrorTitle type={errortype} />
-              <ErrorHeaderActions>
+              <Flex gap="xs">
                 <Button
-                  icon={<Chevron size="small" direction={isExpanded ? 'up' : 'down'} />}
+                  icon={<IconChevron size="xs" direction={isExpanded ? 'up' : 'down'} />}
                   aria-label={isExpanded ? t('Collapse') : t('Expand')}
                   aria-expanded={isExpanded}
                   size="zero"
-                  borderless
+                  variant="transparent"
                   onClick={() => setExpanded(isExpanded ? '' : `${projectId}:${index}`)}
                 />
                 {onDismiss && (
@@ -102,8 +108,8 @@ export function MonitorProcessingErrors({
                     icon={<IconClose size="xs" />}
                     aria-label={t('Dismiss Errors')}
                     size="zero"
-                    title={t('Dismiss Errors')}
-                    borderless
+                    tooltipProps={{title: t('Dismiss Errors')}}
+                    variant="transparent"
                     onClick={() =>
                       openConfirmModal({
                         header: t('Dismiss'),
@@ -117,15 +123,15 @@ export function MonitorProcessingErrors({
                     }
                   />
                 )}
-              </ErrorHeaderActions>
-            </ErrorHeader>
+              </Flex>
+            </Flex>
             {isExpanded && (
               <List symbol="bullet">
                 {errors.map(({error, checkin}, errorIndex) => (
                   <ListItem key={errorIndex}>
                     <ProcessingErrorItem
                       error={error}
-                      checkinTooltip={renderCheckinTooltip(checkin)}
+                      checkinTooltip={<CheckinTooltip checkin={checkin} />}
                     />
                   </ListItem>
                 ))}
@@ -151,48 +157,35 @@ export function MonitorProcessingErrors({
   );
 
   return (
-    <Alert.Container>
-      <ScrollableAlert
-        type="error"
-        showIcon
-        expand={
-          showingMultipleProjects ? (
-            <ProjectGroupsList>{accordionErrors}</ProjectGroupsList>
-          ) : (
-            <ErrorsList>{accordionErrors}</ErrorsList>
-          )
-        }
-      >
-        {children}
-      </ScrollableAlert>
-    </Alert.Container>
+    <ScrollableAlert
+      variant="danger"
+      expand={
+        showingMultipleProjects ? (
+          <ProjectGroupsList>{accordionErrors}</ProjectGroupsList>
+        ) : (
+          <ErrorsList>{accordionErrors}</ErrorsList>
+        )
+      }
+    >
+      {children}
+    </ScrollableAlert>
   );
 }
 
 const ErrorsList = styled('div')`
   display: flex;
   flex-direction: column;
-  gap: ${space(1)};
+  gap: ${p => p.theme.space.md};
 `;
 
 const ProjectGroupsList = styled(ErrorsList)`
-  gap: ${space(1.5)};
+  gap: ${p => p.theme.space.lg};
 `;
 
 const ErrorGroup = styled('div')`
   display: Flex;
   flex-direction: column;
-  gap: ${space(0.5)};
-`;
-
-const ErrorHeader = styled('div')`
-  display: flex;
-  gap: ${space(1)};
-`;
-
-const ErrorHeaderActions = styled('div')`
-  display: flex;
-  gap: ${space(0.5)};
+  gap: ${p => p.theme.space.xs};
 `;
 
 const DismissButton = styled(Button)`
@@ -217,5 +210,5 @@ const StyledStructuredEventData = styled(StructuredEventData)`
 `;
 
 const StyledProjectBadge = styled(ProjectBadge)`
-  font-weight: ${p => p.theme.fontWeightBold};
+  font-weight: ${p => p.theme.font.weight.sans.medium};
 `;

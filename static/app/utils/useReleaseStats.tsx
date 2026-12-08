@@ -1,8 +1,13 @@
-import {useEffect} from 'react';
+import {skipToken, useInfiniteQuery, useQuery} from '@tanstack/react-query';
+import moment from 'moment-timezone';
 
-import {normalizeDateTimeParams} from 'sentry/components/organizations/pageFilters/parse';
-import {useInfiniteApiQuery} from 'sentry/utils/queryClient';
-import useOrganization from 'sentry/utils/useOrganization';
+import {normalizeDateTimeParams} from 'sentry/components/pageFilters/parse';
+
+import {useFetchAllPages} from './api/apiFetch';
+import {apiOptions} from './api/apiOptions';
+import {intervalToMilliseconds} from './duration/intervalToMilliseconds';
+import {getUtcDateString} from './dates';
+import {useOrganization} from './useOrganization';
 
 interface ReleaseMetaBasic {
   date: string;
@@ -13,60 +18,67 @@ interface UseReleaseStatsParams {
   datetime: Parameters<typeof normalizeDateTimeParams>[0];
   environments: readonly string[];
   projects: readonly number[];
-
-  /**
-   * Max number of pages to fetch. Default is 10 pages, which should be
-   * sufficient to fetch "all" releases.
-   */
-  maxPages?: number;
 }
 
 /**
- * This is intended to fetch "all" releases, we have a default limit of
- * 10 pages (of 1000 results) to be slightly cautious.
+ * Fetches every release in the time range, one page of 1000 at a time.
  */
 export function useReleaseStats(
-  {datetime, environments, projects, maxPages = 10}: UseReleaseStatsParams,
-  queryOptions: {staleTime: number} = {staleTime: Infinity}
+  {datetime, environments, projects}: UseReleaseStatsParams,
+  queryOptions?: {enabled?: boolean; staleTime?: number}
 ) {
   const organization = useOrganization();
+  const {statsPeriod, start, end, ...dateTimeParams} = normalizeDateTimeParams(datetime);
+  const staleTime = queryOptions?.staleTime ?? Infinity;
 
-  const {
-    isLoading,
-    isFetching,
-    fetchNextPage,
-    hasNextPage,
-    isPending,
-    isError,
-    error,
-    data,
-  } = useInfiniteApiQuery<ReleaseMetaBasic[]>({
-    queryKey: [
-      `/organizations/${organization.slug}/releases/stats/`,
+  // Resolve a relative period once and share it through the cache, so every
+  // chart requests the same window and the query key stays stable.
+  function resolveDateRange() {
+    if (!statsPeriod) {
+      return {start, end};
+    }
+    const rangeEnd = moment().startOf('minute').add(1, 'minute');
+    const rangeStart = rangeEnd
+      .clone()
+      .subtract(intervalToMilliseconds(statsPeriod), 'milliseconds');
+    return {start: getUtcDateString(rangeStart), end: getUtcDateString(rangeEnd)};
+  }
+
+  const {data: dateRange} = useQuery({
+    queryKey: ['releaseStatsDateRange', statsPeriod, start, end] as const,
+    queryFn: resolveDateRange,
+    initialData: resolveDateRange,
+    staleTime,
+  });
+
+  const result = useInfiniteQuery(
+    apiOptions.asInfinite<ReleaseMetaBasic[]>()(
+      '/organizations/$organizationIdOrSlug/releases/stats/',
       {
+        path:
+          queryOptions?.enabled === false
+            ? skipToken
+            : {organizationIdOrSlug: organization.slug},
         query: {
           environment: environments,
           project: projects,
-          ...normalizeDateTimeParams(datetime),
+          ...dateTimeParams,
+          ...dateRange,
         },
-      },
-    ],
-    ...queryOptions,
-  });
+        staleTime,
+      }
+    )
+  );
 
-  const currentNumberPages = data?.pages.length ?? 0;
+  const {isLoading, isPending, isError, error, data} = result;
 
-  useEffect(() => {
-    if (!isFetching && hasNextPage && currentNumberPages + 1 < maxPages) {
-      fetchNextPage();
-    }
-  }, [isFetching, hasNextPage, fetchNextPage, maxPages, currentNumberPages]);
+  useFetchAllPages({result});
 
   return {
     isLoading,
     isPending,
     isError,
     error,
-    releases: data?.pages.flatMap(([pageData]) => pageData),
+    releases: data?.pages.flatMap(page => page.json),
   };
 }

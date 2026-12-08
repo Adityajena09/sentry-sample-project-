@@ -5,6 +5,10 @@ from typing import Any
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
+from sentry.constants import ObjectStatus
+from sentry.integrations.msteams.utils import find_channel_id
+from sentry.integrations.services.integration.service import integration_service
+from sentry.shared_integrations.exceptions import ApiInvalidRequestError
 from sentry.utils.forms import set_field_choices
 
 
@@ -13,9 +17,8 @@ class MsTeamsNotifyServiceForm(forms.Form):
     channel = forms.CharField(widget=forms.TextInput())
     channel_id = forms.HiddenInput()
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._team_list = [(i.id, i.name) for i in kwargs.pop("integrations")]
-        self.channel_transformer = kwargs.pop("channel_transformer")
 
         super().__init__(*args, **kwargs)
 
@@ -31,7 +34,18 @@ class MsTeamsNotifyServiceForm(forms.Form):
 
         integration_id = cleaned_data.get("team")
         channel = cleaned_data.get("channel", "")
-        channel_id = self.channel_transformer(integration_id, channel)
+        integration = integration_service.get_integration(
+            integration_id=integration_id, status=ObjectStatus.ACTIVE
+        )
+        if not integration:
+            raise forms.ValidationError(_("Team is a required field."), code="invalid")
+
+        try:
+            channel_id = find_channel_id(integration, channel)
+        except ApiInvalidRequestError:
+            # Invalid requests mean the stored team or conversation can no longer be
+            # used, so surface the problem as validation instead of failing test-fire.
+            channel_id = None
 
         if channel_id is None and integration_id is not None:
             params = {

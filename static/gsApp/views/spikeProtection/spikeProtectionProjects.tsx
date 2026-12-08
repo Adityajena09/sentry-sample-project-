@@ -3,48 +3,106 @@ import styled from '@emotion/styled';
 import * as Sentry from '@sentry/react';
 import debounce from 'lodash/debounce';
 
-import {addErrorMessage, addSuccessMessage} from 'sentry/actionCreators/indicator';
-import Confirm from 'sentry/components/confirm';
-import {Button} from 'sentry/components/core/button';
-import {ButtonBar} from 'sentry/components/core/button/buttonBar';
-import NotificationActionManager from 'sentry/components/notificationActions/notificationActionManager';
-import Pagination from 'sentry/components/pagination';
-import {PanelTable} from 'sentry/components/panels/panelTable';
-import SearchBar from 'sentry/components/searchBar';
+import {Button, ButtonBar} from '@sentry/scraps/button';
+import {Confirm} from '@sentry/scraps/confirm';
+import {InfoTip} from '@sentry/scraps/info';
+import {Flex} from '@sentry/scraps/layout';
+import {Pagination} from '@sentry/scraps/pagination';
+import {Table, type TableColumnConfig} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
+import {toast} from '@sentry/scraps/toast';
+
+import {NotificationActionManager} from 'sentry/components/notificationActions/notificationActionManager';
+import {SearchBar} from 'sentry/components/searchBar';
 import {DEFAULT_DEBOUNCE_DURATION} from 'sentry/constants';
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {
   AvailableNotificationAction,
   NotificationAction,
 } from 'sentry/types/notificationActions';
-import type {Project} from 'sentry/types/project';
+import type {ProjectSummaryWithOptions} from 'sentry/types/project';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
 import {isActiveSuperuser} from 'sentry/utils/isActiveSuperuser';
-import useApi from 'sentry/utils/useApi';
-import useOrganization from 'sentry/utils/useOrganization';
+import {getPaginationProps} from 'sentry/utils/pagination';
+import {useApi} from 'sentry/utils/useApi';
+import {useOrganization} from 'sentry/utils/useOrganization';
 import {ProjectBadge} from 'sentry/views/organizationStats/teamInsights/styles';
 
-import withSubscription from 'getsentry/components/withSubscription';
 import type {Subscription} from 'getsentry/types';
-import trackSpendVisibilityAnaltyics, {
+import {
   SpendVisibilityEvents,
+  trackSpendVisibilityAnaltyics,
 } from 'getsentry/utils/trackSpendVisibilityAnalytics';
 import {
   SPIKE_PROTECTION_ERROR_MESSAGE,
   SPIKE_PROTECTION_OPTION_DISABLED,
 } from 'getsentry/views/spikeProtection/constants';
-import SpikeProtectionProjectToggle, {
+import {
   isSpikeProtectionEnabled,
+  SpikeProtectionProjectToggle,
 } from 'getsentry/views/spikeProtection/spikeProtectionProjectToggle';
 
-import AccordionRow from './components/accordionRow';
+import {AccordionRow} from './components/accordionRow';
 
 interface Props {
   subscription: Subscription;
 }
 
-function SpikeProtectionProjects({subscription}: Props) {
-  const [projects, setProjects] = useState([] as Project[]);
+const PROJECT_COLUMNS: TableColumnConfig[] = [{key: 'project', width: 'auto'}];
+
+function AllProjectsAction({
+  hasOrgWrite,
+  isEnabling,
+  updateAllProjects,
+}: {
+  hasOrgWrite: boolean;
+  isEnabling: boolean;
+  updateAllProjects: (isEnabling: boolean) => void;
+}) {
+  const action = isEnabling ? t('Enable') : t('Disable');
+  const confirmationText = tct(
+    'This will [action] spike protection for all projects in the organization immediately. Are you sure?',
+    {action: action.toLowerCase()}
+  );
+  return (
+    <Confirm
+      onConfirm={() => {
+        updateAllProjects(isEnabling);
+      }}
+      message={confirmationText}
+      disabled={!hasOrgWrite}
+    >
+      <Button
+        disabled={!hasOrgWrite}
+        variant={isEnabling ? 'primary' : 'secondary'}
+        data-test-id={`sp-${action.toLowerCase()}-all`}
+        tooltipProps={{
+          title: hasOrgWrite
+            ? undefined
+            : tct(
+                'You do not have permission to [action] spike protection for all projects.',
+                {action: action.toLowerCase()}
+              ),
+        }}
+      >
+        {tct('[action] All', {action})}
+      </Button>
+    </Confirm>
+  );
+}
+
+function AccordionTitle({project}: {project: ProjectSummaryWithOptions}) {
+  return (
+    <Flex justify="between" align="center" width="100%" height="100%">
+      <Flex align="center" marginRight="xl">
+        <StyledProjectBadge hideOverflow project={project} displayName={project.slug} />
+      </Flex>
+    </Flex>
+  );
+}
+
+export function SpikeProtectionProjects({subscription}: Props) {
+  const [projects, setProjects] = useState([] as ProjectSummaryWithOptions[]);
   const [pageLinks, setPageLinks] = useState<string | null>();
   const [currentCursor, setCurrentCursor] = useState<string | undefined>('');
   const [availableNotificationActions, setAvailableNotificationActions] = useState<
@@ -75,7 +133,9 @@ function SpikeProtectionProjects({subscription}: Props) {
       }
       setIsFetchingProjects(true);
       const [data, _, resp] = await api.requestPromise(
-        `/organizations/${organization.slug}/projects/`,
+        getApiUrl('/organizations/$organizationIdOrSlug/projects/', {
+          path: {organizationIdOrSlug: organization.slug},
+        }),
         {
           includeAllArgs: true,
           query: {
@@ -104,7 +164,9 @@ function SpikeProtectionProjects({subscription}: Props) {
 
   const fetchAvailableNotificationActions = useCallback(async () => {
     const data = await api.requestPromise(
-      `/organizations/${organization.slug}/notifications/available-actions/`
+      getApiUrl('/organizations/$organizationIdOrSlug/notifications/available-actions/', {
+        path: {organizationIdOrSlug: organization.slug},
+      })
     );
     setAvailableNotificationActions(data.actions);
   }, [api, organization]);
@@ -115,67 +177,69 @@ function SpikeProtectionProjects({subscription}: Props) {
       await fetchAvailableNotificationActions();
     } catch (err) {
       Sentry.captureException(err);
-      addErrorMessage(t('Unable to fetch available notification actions'));
+      toast.error(t('Unable to fetch available notification actions'));
     }
     setIsLoading(false);
   }, [fetchAvailableNotificationActions]);
 
-  const fetchProjectNotificationActions = useCallback(
-    async (
-      project: Project,
-      projectNotificationActions: Record<string, NotificationAction[]>
-    ) => {
-      const projectId = project.id;
-      const data = await api.requestPromise(
-        `/organizations/${organization.slug}/notifications/actions/`,
-        {query: {triggerType, project: projectId}}
-      );
+  const fetchProjectNotificationActions = async (
+    project: ProjectSummaryWithOptions,
+    projectNotificationActions: Record<string, NotificationAction[]>
+  ) => {
+    const projectId = project.id;
+    const data = await api.requestPromise(
+      getApiUrl('/organizations/$organizationIdOrSlug/notifications/actions/', {
+        path: {organizationIdOrSlug: organization.slug},
+      }),
+      {query: {triggerType, project: projectId}}
+    );
 
-      const notifActionsById = {...projectNotificationActions};
-      data.forEach((action: NotificationAction) => {
-        if (notifActionsById[projectId]) {
-          notifActionsById[projectId].push(action);
-        } else {
-          notifActionsById[projectId] = [action];
-        }
-      });
-      setNotificationActionsById(notifActionsById);
-    },
-    [api, organization]
-  );
-
-  const updateAllProjects = useCallback(
-    async (isEnabling: boolean) => {
-      try {
-        await api.requestPromise(
-          `/organizations/${organization.slug}/spike-protections/?projectSlug=$all`,
-          {method: isEnabling ? 'POST' : 'DELETE', data: {projects: []}}
-        );
-        const newProjects = projects.map(p => ({
-          ...p,
-          options: {...p.options, [SPIKE_PROTECTION_OPTION_DISABLED]: !isEnabling},
-        }));
-        setProjects(newProjects);
-        await fetchData();
-        addSuccessMessage(
-          tct(`[action] spike protection for all projects`, {
-            action: isEnabling ? t('Enabled') : t('Disabled'),
-          })
-        );
-      } catch (err) {
-        Sentry.captureException(err);
-        addErrorMessage(SPIKE_PROTECTION_ERROR_MESSAGE);
+    const notifActionsById = {...projectNotificationActions};
+    data.forEach((action: NotificationAction) => {
+      if (notifActionsById[projectId]) {
+        notifActionsById[projectId].push(action);
+      } else {
+        notifActionsById[projectId] = [action];
       }
-    },
-    [api, organization, projects, fetchData]
-  );
+    });
+    setNotificationActionsById(notifActionsById);
+  };
+
+  const updateAllProjects = async (isEnabling: boolean) => {
+    try {
+      await api.requestPromise(
+        `${getApiUrl('/organizations/$organizationIdOrSlug/spike-protections/', {
+          path: {organizationIdOrSlug: organization.slug},
+        })}?projectSlug=$all`,
+        {method: isEnabling ? 'POST' : 'DELETE', data: {projects: []}}
+      );
+      const newProjects = projects.map(p => ({
+        ...p,
+        options: {...p.options, [SPIKE_PROTECTION_OPTION_DISABLED]: !isEnabling},
+      }));
+      setProjects(newProjects);
+      await fetchData();
+      toast.success(
+        tct('[action] spike protection for all projects', {
+          action: isEnabling ? t('Enabled') : t('Disabled'),
+        })
+      );
+    } catch (err) {
+      Sentry.captureException(err);
+      toast.error(SPIKE_PROTECTION_ERROR_MESSAGE);
+    }
+  };
 
   useEffect(() => {
     fetchProjects();
+    // oxlint-disable-next-line react/set-state-in-effect
     fetchData();
   }, [fetchProjects, fetchData]);
 
-  function toggleSpikeProtectionOption(project: Project, isFeatureEnabled: boolean) {
+  function toggleSpikeProtectionOption(
+    project: ProjectSummaryWithOptions,
+    isFeatureEnabled: boolean
+  ) {
     const updatedProject = {
       ...project,
       options: {
@@ -196,110 +260,71 @@ function SpikeProtectionProjects({subscription}: Props) {
     [debouncedSearch]
   );
 
-  function AllProjectsAction(isEnabling: boolean) {
-    const action = isEnabling ? t('Enable') : t('Disable');
-    const confirmationText = tct(
-      `This will [action] spike protection for all projects in the organization immediately. Are you sure?`,
-      {action: action.toLowerCase()}
-    );
-    return (
-      <Confirm
-        onConfirm={() => updateAllProjects(isEnabling)}
-        message={confirmationText}
-        disabled={!hasOrgWrite}
-      >
-        <Button
-          disabled={!hasOrgWrite}
-          priority={isEnabling ? 'primary' : 'default'}
-          data-test-id={`sp-${action.toLowerCase()}-all`}
-          title={
-            hasOrgWrite
-              ? undefined
-              : tct(
-                  `You do not have permission to [action] spike protection for all projects.`,
-                  {action: action.toLowerCase()}
-                )
-          }
-        >
-          {tct('[action] All', {action})}
-        </Button>
-      </Confirm>
-    );
-  }
-
-  const renderAccordionTitle = (project: Project) => {
-    return (
-      <StyledAccordionTitle>
-        <AccordionTitleCell>
-          <StyledProjectBadge hideOverflow project={project} displayName={project.slug} />
-        </AccordionTitleCell>
-      </StyledAccordionTitle>
-    );
-  };
-
-  const renderAccordionBody = (project: Project) => {
-    const projectNotificationActions: NotificationAction[] =
-      notificationActionsById[project.id] ?? [];
-
-    // Only render if all of the notification actions have been loaded
-    if (isLoading) {
-      return null;
-    }
-
-    const hasProjectWrite = project.access.includes('project:write');
-
-    return (
-      <StyledAccordionDetails>
-        <NotificationActionManager
-          actions={projectNotificationActions}
-          availableActions={availableNotificationActions}
-          recipientRoles={['owner', 'manager', 'billing']}
-          project={project}
-          disabled={!hasOrgWrite && !hasProjectWrite}
-        />
-      </StyledAccordionDetails>
-    );
-  };
-
   return (
     <Fragment>
-      <Container>
+      <Flex justify="between" marginBottom="xl">
         <StyledSearch placeholder={t('Search projects')} onChange={onChange} />
-        <StyledButtonBar merged>
-          {AllProjectsAction(false)}
-          {AllProjectsAction(true)}
-        </StyledButtonBar>
-      </Container>
-      <StyledPanelTable
-        disablePadding={
-          organization.features.includes('notification-actions') ? true : false
+        <ButtonBar marginLeft="xl">
+          <AllProjectsAction
+            hasOrgWrite={hasOrgWrite}
+            isEnabling={false}
+            updateAllProjects={updateAllProjects}
+          />
+          <AllProjectsAction
+            hasOrgWrite={hasOrgWrite}
+            isEnabling
+            updateAllProjects={updateAllProjects}
+          />
+        </ButtonBar>
+      </Flex>
+      <StyledSimpleTable
+        columns={PROJECT_COLUMNS}
+        header={
+          <Table.HeaderRow>
+            <Table.HeaderCell>
+              <Flex gap="xs" align="center">
+                <Text variant="muted">{t('Projects')}</Text>
+                <InfoTip title={t('Expand a project to add a notification action')} />
+              </Flex>
+            </Table.HeaderCell>
+          </Table.HeaderRow>
         }
-        isEmpty={!projects.length}
-        headers={[
-          <StyledPanelTableHeader key={0}>{t('Projects')}</StyledPanelTableHeader>,
-        ]}
-        isLoading={isLoading || isFetchingProjects}
       >
+        {(isLoading || isFetchingProjects) && <Table.Loading />}
+        {!isLoading && !isFetchingProjects && !projects.length && (
+          <Table.Empty>There are no items to display</Table.Empty>
+        )}
         {projects?.map(project => {
           const hasProjectWrite = project.access.includes('project:write');
-          const accordionTitle = renderAccordionTitle(project);
-          const accordionBody = renderAccordionBody(project);
+          const accordionTitle = <AccordionTitle project={project} />;
+          const accordionBody = isLoading ? null : (
+            <StyledAccordionDetails>
+              <NotificationActionManager
+                actions={notificationActionsById[project.id] ?? []}
+                availableActions={availableNotificationActions}
+                recipientRoles={['owner', 'manager', 'billing']}
+                project={project}
+                disabled={!hasOrgWrite && !hasProjectWrite}
+              />
+            </StyledAccordionDetails>
+          );
           const isAccordionDisabled = !isSpikeProtectionEnabled(project);
 
           return (
-            <Fragment key={project.id}>
-              <AccordionRowContainer
+            <Table.Row key={project.id}>
+              <Table.RowCell
+                gap="xl"
+                padding="xl"
+                overflow="visible"
                 data-test-id={`${project.slug}-accordion-row${
                   isAccordionDisabled ? '-disabled' : ''
                 }`}
               >
-                <StyledPanelToggle
+                <SpikeProtectionProjectToggle
                   project={project}
                   disabled={!hasOrgWrite && !hasProjectWrite}
                   analyticsView="spike_protection_settings"
-                  onChange={(isEnabled: any) =>
-                    toggleSpikeProtectionOption(project, isEnabled)
-                  }
+                  onChange={isEnabled => toggleSpikeProtectionOption(project, isEnabled)}
                 />
                 <AccordionRow
                   disabled={isAccordionDisabled}
@@ -310,29 +335,23 @@ function SpikeProtectionProjects({subscription}: Props) {
                     fetchProjectNotificationActions(project, notificationActionsById)
                   }
                 />
-              </AccordionRowContainer>
-            </Fragment>
+              </Table.RowCell>
+            </Table.Row>
           );
         })}
-      </StyledPanelTable>
-      {pageLinks && <Pagination pageLinks={pageLinks} onCursor={setCurrentCursor} />}
+      </StyledSimpleTable>
+      {pageLinks && (
+        <Pagination {...getPaginationProps(pageLinks)} onCursor={setCurrentCursor} />
+      )}
     </Fragment>
   );
 }
-
-export default withSubscription(SpikeProtectionProjects);
-
-const Container = styled('div')`
-  margin-bottom: ${space(2)};
-  justify-content: space-between;
-  display: flex;
-`;
 
 const StyledSearch = styled(SearchBar)`
   flex: 1;
 `;
 
-const StyledPanelTable = styled(PanelTable)`
+const StyledSimpleTable = styled(Table)`
   align-items: center;
   overflow: visible;
 `;
@@ -341,46 +360,9 @@ const StyledProjectBadge = styled(ProjectBadge)`
   font-weight: bold;
 `;
 
-const StyledAccordionTitle = styled('div')`
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  height: 100%;
-  width: 100%;
-`;
-
-const AccordionRowContainer = styled('div')`
-  display: flex;
-  width: 100%;
-  padding: ${space(1.5)};
-  padding-left: 0;
-`;
-
-const AccordionTitleCell = styled('div')`
-  display: flex;
-  align-items: center;
-  margin-right: ${space(2)};
-`;
-
 const StyledAccordionDetails = styled('div')`
-  margin-right: ${space(3)};
-  margin-top: ${space(2)};
-  padding-bottom: ${space(1)};
-  font-size: ${p => p.theme.fontSizeSmall};
-`;
-
-const StyledPanelTableHeader = styled('div')`
-  padding-left: ${space(2)};
-`;
-
-const StyledPanelToggle = styled(SpikeProtectionProjectToggle)`
-  height: 100%;
-  border-bottom: none;
-  padding: 0;
-  padding-left: ${space(1)};
-  align-items: start;
-`;
-
-const StyledButtonBar = styled(ButtonBar)`
-  margin-left: ${space(2)};
+  margin-right: ${p => p.theme.space['2xl']};
+  margin-top: ${p => p.theme.space.xl};
+  padding-bottom: ${p => p.theme.space.md};
+  font-size: ${p => p.theme.font.size.sm};
 `;

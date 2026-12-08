@@ -1,51 +1,71 @@
 import {Fragment} from 'react';
-import styled from '@emotion/styled';
+import {useQuery} from '@tanstack/react-query';
 import upperFirst from 'lodash/upperFirst';
 import moment from 'moment-timezone';
 
-import {addErrorMessage, addSuccessMessage} from 'sentry/actionCreators/indicator';
-import type {ResponseMeta} from 'sentry/api';
-import {Button} from 'sentry/components/core/button';
-import ExternalLink from 'sentry/components/links/externalLink';
-import {Tooltip} from 'sentry/components/tooltip';
-import {tct} from 'sentry/locale';
-import ConfigStore from 'sentry/stores/configStore';
+import {Tag} from '@sentry/scraps/badge';
+import {Button} from '@sentry/scraps/button';
+import {DescriptionList} from '@sentry/scraps/descriptionList';
+import {InfoText} from '@sentry/scraps/info';
+import {Container, Flex, Stack} from '@sentry/scraps/layout';
+import {ExternalLink} from '@sentry/scraps/link';
+import {Table} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
+
+import {ConfigStore} from 'sentry/stores/configStore';
 import {DataCategory} from 'sentry/types/core';
 import type {Organization} from 'sentry/types/organization';
-import {defined} from 'sentry/utils';
-import useApi from 'sentry/utils/useApi';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {getLocalities} from 'sentry/utils/cells';
+import {defined} from 'sentry/utils/defined';
+import {toTitleCase} from 'sentry/utils/string/toTitleCase';
 
-import ChangeARRAction from 'admin/components/changeARRAction';
-import ChangeContractEndDateAction from 'admin/components/changeContractEndDateAction';
-import CustomerContact from 'admin/components/customerContact';
-import CustomerStatus from 'admin/components/customerStatus';
-import DetailLabel from 'admin/components/detailLabel';
-import DetailList from 'admin/components/detailList';
-import DetailsContainer from 'admin/components/detailsContainer';
+import {openAdminConfirmModal} from 'admin/components/adminConfirmationModal';
+import {ChangeContractEndDateAction} from 'admin/components/changeContractEndDateAction';
+import {CustomerContact} from 'admin/components/customerContact';
+import {CustomerStatus} from 'admin/components/customerStatus';
+import {DetailLabel} from 'admin/components/detailLabel';
+import {DetailsContainer, DetailsHeading} from 'admin/components/detailsContainer';
+import {ExtendProductTrialAction} from 'admin/components/extendProductTrialAction';
 import {getLogQuery} from 'admin/utils';
-import {PRODUCT_TRIAL_CATEGORIES, UNLIMITED} from 'getsentry/constants';
+import {BILLED_DATA_CATEGORY_INFO, UNLIMITED} from 'getsentry/constants';
 import type {
+  AddOn,
   Plan,
   ReservedBudget,
   ReservedBudgetMetricHistory,
   Subscription,
 } from 'getsentry/types';
-import {BillingType, OnDemandBudgetMode} from 'getsentry/types';
-import {formatBalance, formatReservedWithUnits} from 'getsentry/utils/billing';
+import {
+  AddOnCategory,
+  BillingType,
+  OnDemandBudgetMode,
+  ReservedBudgetCategoryType,
+} from 'getsentry/types';
+import {
+  displayBudgetName,
+  displayPriceWithCents,
+  formatBalance,
+  formatReservedWithUnits,
+  getActiveProductTrial,
+  getBilledCategory,
+  getProductTrial,
+  isTrial,
+  normalizeMetricHistory,
+  RETENTION_SETTINGS_CATEGORIES,
+} from 'getsentry/utils/billing';
 import {
   getPlanCategoryName,
   getReservedBudgetDisplayName,
   sortCategories,
 } from 'getsentry/utils/dataCategory';
-import formatCurrency from 'getsentry/utils/formatCurrency';
+import {formatCurrency} from 'getsentry/utils/formatCurrency';
 import {getCountryByCode} from 'getsentry/utils/ISO3166codes';
-import titleCase from 'getsentry/utils/titleCase';
-import {displayPriceWithCents} from 'getsentry/views/amCheckout/utils';
+import {titleCase} from 'getsentry/utils/titleCase';
 
-type SubscriptionSummaryProps = {
-  customer: Subscription;
-  onAction: (data: any) => void;
-};
+type CustomerUpdateAction = (data: Record<string, unknown>) => Promise<unknown>;
+
+type SubscriptionSummaryProps = {customer: Subscription; onAction: CustomerUpdateAction};
 
 function SoftCapTypeDetail({
   categories,
@@ -55,7 +75,7 @@ function SoftCapTypeDetail({
   plan: Plan;
 }) {
   if (!categories) {
-    return <span>None</span>;
+    return <Text>None</Text>;
   }
   const shouldUseDsNames = plan.categories.includes(DataCategory.SPANS_INDEXED);
   const softCapTypes = sortCategories(categories)
@@ -65,77 +85,56 @@ function SoftCapTypeDetail({
         : null;
       if (softCapName) {
         return (
-          <Fragment key={`test-soft-cap-type-${categoryHistory.category}`}>
-            <small>
-              {`${getPlanCategoryName({
-                plan,
-                category: categoryHistory.category,
-                capitalize: true,
-                hadCustomDynamicSampling: shouldUseDsNames,
-              })}: `}
-              {`${softCapName}`}
-            </small>
-            <br />
-          </Fragment>
+          <Text as="div" size="sm" key={categoryHistory.category}>
+            {`${getPlanCategoryName({
+              plan,
+              category: categoryHistory.category,
+              hadCustomDynamicSampling: shouldUseDsNames,
+            })}: `}
+            {softCapName}
+          </Text>
         );
       }
       return null;
     })
-    .filter(i => i);
-  return <Fragment>{softCapTypes.length ? softCapTypes : <span>None</span>}</Fragment>;
+    .filter(Boolean);
+  return <Fragment>{softCapTypes.length ? softCapTypes : <Text>None</Text>}</Fragment>;
 }
 
 function SubscriptionSummary({customer, onAction}: SubscriptionSummaryProps) {
   return (
-    <div>
-      <DetailList>
+    <Container>
+      <DescriptionList gap="md">
         <DetailLabel title="Balance">
           {formatBalance(customer.accountBalance)}
           {customer.type === BillingType.INVOICED && (
-            <Fragment>
-              <br />
-              <small>
-                Note: this is an invoiced account, please send any questions about this
-                balance to <a href="mailto:salesops@sentry.io">salesops@sentry.io</a>
-              </small>
-            </Fragment>
+            <Text as="div" size="sm">
+              Note: this is an invoiced account, please send any questions about this
+              balance to <a href="mailto:salesops@sentry.io">salesops@sentry.io</a>
+            </Text>
           )}
         </DetailLabel>
-        <DetailLabel title="Billing Period">
-          {`${moment(customer.billingPeriodStart).format('ll')} › ${moment(
-            customer.billingPeriodEnd
-          ).format('ll')}`}
-          <br />
-          <small>{customer.billingInterval}</small>
-        </DetailLabel>
-        {customer.contractPeriodStart && (
+        {customer.billingPeriodStart && (
           <DetailLabel title="Contract Period">
-            {`${moment(customer.contractPeriodStart).format('ll')} › `}
-            {(customer.contractInterval === 'annual' &&
+            {`${moment(customer.billingPeriodStart).format('ll')} › `}
+            {(customer.billingInterval === 'annual' &&
               customer.type === BillingType.INVOICED && (
                 <ChangeContractEndDateAction
-                  contractPeriodEnd={customer.contractPeriodEnd}
+                  contractPeriodEnd={customer.billingPeriodEnd}
                   onAction={onAction}
                 />
               )) ||
-              `${moment(customer.contractPeriodEnd).format('ll')}`}
-
-            <br />
-            <small>{customer.contractInterval}</small>
+              moment(customer.billingPeriodEnd).format('ll')}
+            <Text as="div" size="sm">
+              {customer.billingInterval}
+            </Text>
           </DetailLabel>
         )}
+        {/* TODO(billing): Should we start calling On-Demand periods "Pay-as-you-go" periods? */}
         <DetailLabel title="On-Demand">
           <OnDemandSummary customer={customer} />
         </DetailLabel>
         <DetailLabel title="Can Trial" yesNo={customer.canTrial} />
-        <DetailLabel title="Can Grace Period" yesNo={customer.canGracePeriod} />
-        <DetailLabel title="Legacy Soft Cap" yesNo={customer.hasSoftCap} />
-        {customer.hasSoftCap && (
-          <DetailLabel
-            title="Overage Notifications Disabled"
-            yesNo={customer.hasOverageNotificationsDisabled}
-          />
-        )}
         <DetailLabel title="Soft Cap By Category">
           <SoftCapTypeDetail
             categories={customer.categories}
@@ -148,19 +147,12 @@ function SubscriptionSummary({customer, onAction}: SubscriptionSummaryProps) {
             yesNo={customer.msaUpdatedForDataConsent}
           />
         )}
-      </DetailList>
-    </div>
+      </DescriptionList>
+    </Container>
   );
 }
 
-type ReservedDataProps = {
-  customer: Subscription;
-};
-
-type ReservedBudgetProps = {
-  customer: Subscription;
-  reservedBudget: ReservedBudget;
-};
+type ReservedDataProps = {customer: Subscription};
 
 function ReservedData({customer}: ReservedDataProps) {
   const reservedBudgetMetricHistories: Record<string, ReservedBudgetMetricHistory> = {};
@@ -183,8 +175,8 @@ function ReservedData({customer}: ReservedDataProps) {
         });
         return (
           <Fragment key={category}>
-            <h6>{categoryName}</h6>
-            <DetailList>
+            <DetailsHeading>{categoryName}</DetailsHeading>
+            <DescriptionList gap="md">
               <DetailLabel title={`Reserved ${categoryName}`}>
                 {formatReservedWithUnits(categoryHistory.reserved, category)}
               </DetailLabel>
@@ -212,7 +204,9 @@ function ReservedData({customer}: ReservedDataProps) {
                   : 'None'}
               </DetailLabel>
               {customer.onDemandInvoicedManual && (
-                <DetailLabel title={`Pay-as-you-go Cost-Per-Event ${categoryName}`}>
+                <DetailLabel
+                  title={`${displayBudgetName(customer.planDetails, {title: true})} Cost-Per-Event ${categoryName}`}
+                >
                   {typeof categoryHistory.paygCpe === 'number'
                     ? displayPriceWithCents({
                         cents: categoryHistory.paygCpe,
@@ -229,7 +223,7 @@ function ReservedData({customer}: ReservedDataProps) {
                   })}
                 </DetailLabel>
               }
-            </DetailList>
+            </DescriptionList>
           </Fragment>
         );
       })}
@@ -238,12 +232,12 @@ function ReservedData({customer}: ReservedDataProps) {
 }
 
 function ReservedBudgetsData({customer}: ReservedDataProps) {
-  if (!customer.hasReservedBudgets || !customer.reservedBudgets) {
+  if (!customer.reservedBudgets) {
     return null;
   }
 
   return (
-    <Fragment>
+    <Container>
       {customer.reservedBudgets.map(reservedBudget => {
         return (
           <Fragment key={reservedBudget.id}>
@@ -251,31 +245,28 @@ function ReservedBudgetsData({customer}: ReservedDataProps) {
           </Fragment>
         );
       })}
-    </Fragment>
+    </Container>
   );
 }
 
-function ReservedBudgetData({customer, reservedBudget}: ReservedBudgetProps) {
-  const categories = Object.keys(reservedBudget.categories);
-  if (categories.length === 0) {
-    return null;
-  }
-
-  const shouldUseDsNames = customer.planDetails.categories.includes(
-    DataCategory.SPANS_INDEXED
-  );
-
+function ReservedBudgetData({
+  customer,
+  reservedBudget,
+}: {
+  customer: Subscription;
+  reservedBudget: ReservedBudget;
+}) {
   const budgetName = getReservedBudgetDisplayName({
-    plan: customer.planDetails,
-    categories,
-    hadCustomDynamicSampling: shouldUseDsNames,
+    reservedBudget,
     shouldTitleCase: true,
+    plan: customer.planDetails,
+    hadCustomDynamicSampling: customer.hadCustomDynamicSampling,
   });
 
   return (
     <Fragment>
-      <h6>{budgetName} Reserved Budget</h6>
-      <DetailList>
+      <DetailsHeading>{budgetName}</DetailsHeading>
+      <DescriptionList gap="md">
         <DetailLabel title="Reserved Budget">
           {displayPriceWithCents({cents: reservedBudget.reservedBudget})}
         </DetailLabel>
@@ -289,14 +280,121 @@ function ReservedBudgetData({customer, reservedBudget}: ReservedBudgetProps) {
           })}{' '}
           ({(reservedBudget.percentUsed * 100).toFixed(2)}%)
         </DetailLabel>
-      </DetailList>
+      </DescriptionList>
     </Fragment>
   );
 }
 
-type OnDemandSummaryProps = {
-  customer: Subscription;
-};
+function seerAddOnStatus(
+  addOn: AddOn | undefined,
+  onTrial: boolean
+): {active: boolean; label: string; variant: 'success' | 'warning' | 'muted'} | null {
+  if (!addOn) {
+    return null;
+  }
+  if (addOn.enabled) {
+    return {label: 'Enabled', variant: 'success', active: true};
+  }
+  if (onTrial) {
+    return {label: 'Trial', variant: 'warning', active: true};
+  }
+  return {
+    label: addOn.isAvailable ? 'Available' : 'Unavailable',
+    variant: 'muted',
+    active: false,
+  };
+}
+
+function SeerPlanSummary({customer}: {customer: Subscription}) {
+  const seerAddOn = customer.addOns?.[AddOnCategory.SEER];
+  const legacySeerAddOn = customer.addOns?.[AddOnCategory.LEGACY_SEER];
+  const trials = customer.productTrials ?? null;
+
+  const onSeatTrial = !!getActiveProductTrial(trials, DataCategory.SEER_USER);
+  const onLegacyTrial = !!getActiveProductTrial(trials, DataCategory.SEER_AUTOFIX);
+  const seatStatus = seerAddOnStatus(seerAddOn, onSeatTrial);
+  const legacyStatus = seerAddOnStatus(legacySeerAddOn, onLegacyTrial);
+
+  const seerUsers = normalizeMetricHistory(
+    DataCategory.SEER_USER,
+    customer.categories?.[DataCategory.SEER_USER]
+  );
+  const legacyBudget = customer.reservedBudgets?.find(
+    budget => budget.apiName === ReservedBudgetCategoryType.SEER
+  );
+
+  return (
+    <Container>
+      <DetailsHeading>Seer</DetailsHeading>
+      <DescriptionList gap="md">
+        {!seatStatus && !legacyStatus && (
+          <DetailLabel title="Plan">
+            <Tag variant="muted">
+              {customer.planDetails?.name
+                ? `Not available on the ${customer.planDetails.name} plan`
+                : 'Not available on this plan'}
+            </Tag>
+          </DetailLabel>
+        )}
+        {seatStatus && (
+          <Fragment>
+            <DetailLabel title="Seat-based">
+              <Tag variant={seatStatus.variant}>{seatStatus.label}</Tag>
+            </DetailLabel>
+            {seatStatus.active && (
+              <Fragment>
+                <DetailLabel title="Reserved Seats">
+                  {formatReservedWithUnits(seerUsers.reserved, DataCategory.SEER_USER)}
+                </DetailLabel>
+                <DetailLabel title="Active Contributors (billed this period)">
+                  {seerUsers.usage.toLocaleString()}
+                </DetailLabel>
+                <DetailLabel title="Gifted Seats">
+                  {formatReservedWithUnits(seerUsers.free, DataCategory.SEER_USER, {
+                    isGifted: true,
+                  })}
+                </DetailLabel>
+                {typeof seerUsers.customPrice === 'number' && (
+                  <DetailLabel title="Custom Price">
+                    {displayPriceWithCents({cents: seerUsers.customPrice})}
+                  </DetailLabel>
+                )}
+              </Fragment>
+            )}
+          </Fragment>
+        )}
+        {legacyStatus && (
+          <Fragment>
+            <DetailLabel title="Legacy (budget)">
+              <Tag variant={legacyStatus.variant}>{legacyStatus.label}</Tag>
+            </DetailLabel>
+            {legacyStatus.active &&
+              (legacyBudget ? (
+                <Fragment>
+                  <DetailLabel title="Reserved Budget">
+                    {displayPriceWithCents({cents: legacyBudget.reservedBudget})}
+                  </DetailLabel>
+                  <DetailLabel title="Budget Used">
+                    {displayPriceWithCents({cents: legacyBudget.totalReservedSpend})} /{' '}
+                    {displayPriceWithCents({
+                      cents: legacyBudget.reservedBudget + legacyBudget.freeBudget,
+                    })}{' '}
+                    ({(legacyBudget.percentUsed * 100).toFixed(2)}%)
+                  </DetailLabel>
+                </Fragment>
+              ) : legacySeerAddOn?.enabled ? (
+                <DetailLabel title="Budget">
+                  <Tag variant="danger">Enabled but no budget data found</Tag>
+                </DetailLabel>
+              ) : null)}
+          </Fragment>
+        )}
+      </DescriptionList>
+    </Container>
+  );
+}
+
+type OnDemandSummaryProps = {customer: Subscription};
 
 function OnDemandSummary({customer}: OnDemandSummaryProps) {
   const onDemandPeriod = `${moment(customer.onDemandPeriodStart).format('ll')} › ${moment(
@@ -309,44 +407,33 @@ function OnDemandSummary({customer}: OnDemandSummaryProps) {
   ) {
     const {onDemandBudgets} = customer;
 
-    if (
-      onDemandBudgets &&
-      onDemandBudgets.budgetMode === OnDemandBudgetMode.PER_CATEGORY
-    ) {
+    if (onDemandBudgets?.budgetMode === OnDemandBudgetMode.PER_CATEGORY) {
       return (
         <Fragment>
           {onDemandPeriod}
-          <br />
-          <small>
-            <em>Per-category budget strategy</em>
-          </small>
-          <br />
+          <Text as="div" size="sm" italic>
+            Per-category budget strategy
+          </Text>
           {customer.planDetails.onDemandCategories.map(category => {
             return (
-              <Fragment key={`test-ondemand-${category}`}>
-                <small>
-                  {`${getPlanCategoryName({plan: customer.planDetails, category})}: `}
-                  {`${displayPriceWithCents({
-                    // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-                    cents: onDemandBudgets.usedSpends[category] ?? 0,
-                  })} / ${displayPriceWithCents({
-                    // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-                    cents: onDemandBudgets.budgets[category] ?? 0,
-                  })}`}
-                </small>
-                <br />
-              </Fragment>
+              <Text as="div" size="sm" key={category}>
+                {`${getPlanCategoryName({plan: customer.planDetails, category})}: `}
+                {`${displayPriceWithCents({
+                  cents: onDemandBudgets.usedSpends[category] ?? 0,
+                })} / ${displayPriceWithCents({
+                  cents: onDemandBudgets.budgets[category] ?? 0,
+                })}`}
+              </Text>
             );
           })}
-
-          <small>
+          <Text as="div" size="sm">
             Total:{' '}
             {customer.onDemandMaxSpend > 0
               ? `${displayPriceWithCents({
                   cents: customer.onDemandSpendUsed,
                 })} / ${displayPriceWithCents({cents: customer.onDemandMaxSpend})}`
               : displayPriceWithCents({cents: customer.onDemandSpendUsed})}
-          </small>
+          </Text>
         </Fragment>
       );
     }
@@ -354,19 +441,17 @@ function OnDemandSummary({customer}: OnDemandSummaryProps) {
     return (
       <Fragment>
         {onDemandPeriod}
-        <br />
-        <small>
-          <em>Shared budget strategy</em>
-        </small>
-        <br />
-        <small>
+        <Text as="div" size="sm" italic>
+          Shared budget strategy
+        </Text>
+        <Text as="div" size="sm">
           Total:{' '}
           {customer.onDemandMaxSpend > 0
             ? `${displayPriceWithCents({
                 cents: customer.onDemandSpendUsed,
               })} / ${displayPriceWithCents({cents: customer.onDemandMaxSpend})}`
             : displayPriceWithCents({cents: customer.onDemandSpendUsed})}
-        </small>
+        </Text>
       </Fragment>
     );
   }
@@ -374,17 +459,16 @@ function OnDemandSummary({customer}: OnDemandSummaryProps) {
   return (
     <Fragment>
       {onDemandPeriod}
-      <br />
-      <small>
-        <em>Disabled</em>
-      </small>
+      <Text as="div" size="sm" italic>
+        Disabled
+      </Text>
     </Fragment>
   );
 }
 
 type Props = {
   customer: Subscription;
-  onAction: (data: any) => void;
+  onAction: CustomerUpdateAction;
   organization: Organization;
 };
 
@@ -396,93 +480,319 @@ function isWithinAcceptedMargin(
   return difference >= 0 && difference <= desiredSampleRate * 0.1;
 }
 
-function DynamicSampling({organization}: {organization: Organization}) {
-  if (organization.features?.includes('dynamic-sampling')) {
-    const effectiveSampleRate = organization.effectiveSampleRate
-      ? organization.effectiveSampleRate * 100
-      : null;
-    const desiredSampleRate = organization.desiredSampleRate
-      ? organization.desiredSampleRate * 100
-      : null;
-    const diffSampleRate =
-      effectiveSampleRate && desiredSampleRate
-        ? Math.abs(effectiveSampleRate - desiredSampleRate)
-        : null;
+const formatRate = (rate: number) => `${rate.toFixed(2)}%`;
 
+const SAMPLE_RATE_LABEL = 'Sample Rate (24h)';
+
+function SampleRateRow({
+  rate,
+  desiredSampleRate,
+}: {
+  desiredSampleRate: number | null;
+  rate: number | null;
+}) {
+  if (!defined(rate)) {
     return (
-      <ThresholdLabel
-        positive={
-          effectiveSampleRate && desiredSampleRate
-            ? isWithinAcceptedMargin(effectiveSampleRate, desiredSampleRate)
-            : false
-        }
-      >
-        {effectiveSampleRate && desiredSampleRate
-          ? `${effectiveSampleRate.toFixed(2)}% instead of ${desiredSampleRate.toFixed(2)}% (~${diffSampleRate?.toFixed(2)}%)`
-          : desiredSampleRate
-            ? `${desiredSampleRate.toFixed(2)}%`
-            : 'n/a'}
+      <ThresholdLabel label={SAMPLE_RATE_LABEL} positive={false}>
+        n/a
       </ThresholdLabel>
     );
   }
-  return <ThresholdLabel positive={false}>Disabled</ThresholdLabel>;
+
+  const effectiveSampleRate = rate * 100;
+
+  const getSampleRateValue = (): string => {
+    if (effectiveSampleRate && desiredSampleRate) {
+      // When rates match, show just the rate instead of "X% instead of X% (~0%)"
+      if (formatRate(effectiveSampleRate) === formatRate(desiredSampleRate)) {
+        return formatRate(effectiveSampleRate);
+      }
+      const diffSampleRate = Math.abs(effectiveSampleRate - desiredSampleRate);
+      return `${formatRate(effectiveSampleRate)} instead of ${formatRate(desiredSampleRate)} (~${formatRate(diffSampleRate)})`;
+    }
+    if (desiredSampleRate) {
+      return formatRate(desiredSampleRate);
+    }
+    return 'n/a';
+  };
+
+  return (
+    <ThresholdLabel
+      label={SAMPLE_RATE_LABEL}
+      positive={
+        effectiveSampleRate && desiredSampleRate
+          ? isWithinAcceptedMargin(effectiveSampleRate, desiredSampleRate)
+          : false
+      }
+    >
+      {getSampleRateValue()}
+    </ThresholdLabel>
+  );
 }
 
-function CustomerOverview({customer, onAction, organization}: Props) {
+function DynamicSampling({organization}: {organization: Organization}) {
+  const dynamicSamplingEnabled = organization.features?.includes('dynamic-sampling');
+
+  const {data, isPending, isError} = useQuery({
+    ...apiOptions.as<{eapEffectiveSampleRate: number | null}>()(
+      '/organizations/$organizationIdOrSlug/sampling/effective-sample-rate/',
+      {path: {organizationIdOrSlug: organization.slug}, staleTime: Infinity}
+    ),
+    enabled: dynamicSamplingEnabled,
+  });
+
+  if (!dynamicSamplingEnabled) {
+    return (
+      <ThresholdLabel label={SAMPLE_RATE_LABEL} positive={false}>
+        Disabled
+      </ThresholdLabel>
+    );
+  }
+  if (isError) {
+    return (
+      <ThresholdLabel label={SAMPLE_RATE_LABEL} positive={false}>
+        Error loading data
+      </ThresholdLabel>
+    );
+  }
+  if (isPending) {
+    return (
+      <ThresholdLabel label={SAMPLE_RATE_LABEL} positive={false}>
+        Loading...
+      </ThresholdLabel>
+    );
+  }
+
+  const desiredSampleRate = organization.desiredSampleRate
+    ? organization.desiredSampleRate * 100
+    : null;
+
+  return (
+    <SampleRateRow
+      rate={data.eapEffectiveSampleRate}
+      desiredSampleRate={desiredSampleRate}
+    />
+  );
+}
+
+function TrialManagementActions({
+  category,
+  apiName,
+  customer,
+  onAction,
+  trialName,
+  isAdminOnly = false,
+}: {
+  apiName: string;
+  category: DataCategory;
+  customer: Subscription;
+  onAction: (data: Record<string, unknown>) => void;
+  trialName: string;
+  isAdminOnly?: boolean;
+}) {
+  const formattedApiName = upperFirst(apiName);
+  const formattedTrialName = toTitleCase(trialName, {allowInnerUpperCase: true});
+  const activeProductTrial = getActiveProductTrial(
+    customer.productTrials ?? [],
+    category
+  );
+  const hasActiveProductTrial = !!activeProductTrial;
+  // NOTE: we add 1 day to the end date because the trial end date is inclusive
+  // and diff() can't return a value less than 0
+  const lessThanOneDayLeft =
+    moment(activeProductTrial?.endDate).add(1, 'day').diff(moment(), 'days') < 1;
+  const hasUsedProductTrial =
+    hasActiveProductTrial ||
+    getProductTrial(customer.productTrials ?? [], category)?.isStarted;
+  const isEnterprisePlan = !!customer.planDetails?.isEnterprise;
+  // Every Seer product trial (whether triggered via a plan category or the
+  // Seer/Legacy Seer add-on) resolves to one of these billed categories, so a
+  // single category check covers both entry points.
+  const isSeerProductTrial = [
+    DataCategory.SEER_USER,
+    DataCategory.SEER_AUTOFIX,
+    DataCategory.SEER_SCANNER,
+  ].includes(category);
+  // Enterprise plans: only Seer product trials can be started from _admin.
+  // Allow Trial and Stop/Extend stay available for any in-flight non-Seer trial.
+  const blockEnterpriseNonSeerStart = isEnterprisePlan && !isSeerProductTrial;
+  const enterpriseNonSeerStartTooltip =
+    'Starting a trial for this product is disabled for enterprise plans. Use gifts as needed to add reserved volume.';
+
+  const handleExtendTrial = () => {
+    if (!activeProductTrial) {
+      return;
+    }
+    openAdminConfirmModal({
+      header: <h4>Extend {formattedTrialName} Trial</h4>,
+      confirmText: 'Extend Trial',
+      renderModalSpecificContent: deps => (
+        <ExtendProductTrialAction
+          activeProductTrial={activeProductTrial}
+          apiName={apiName}
+          trialName={formattedTrialName}
+          {...deps}
+        />
+      ),
+      onConfirm: onAction,
+    });
+  };
+
+  return (
+    <DetailLabel key={apiName} title={formattedTrialName}>
+      <Stack gap="md" align="start">
+        <Tag
+          variant={
+            lessThanOneDayLeft
+              ? 'promotion'
+              : hasActiveProductTrial
+                ? 'success'
+                : hasUsedProductTrial
+                  ? 'warning'
+                  : 'info'
+          }
+        >
+          {hasActiveProductTrial
+            ? `Active (until ${moment.utc(activeProductTrial.endDate).format('MMM D, YYYY')} UTC)`
+            : hasUsedProductTrial
+              ? 'Used'
+              : 'Available'}
+        </Tag>
+        <Flex align="center" wrap="wrap" gap="md">
+          <Button
+            size="xs"
+            onClick={() => onAction({[`allowTrial${formattedApiName}`]: true})}
+            disabled={!hasUsedProductTrial || hasActiveProductTrial}
+            tooltipProps={{
+              title: hasActiveProductTrial
+                ? `A product trial is currently active for ${formattedTrialName}`
+                : hasUsedProductTrial
+                  ? isAdminOnly
+                    ? `Reset trial eligibility for ${formattedTrialName}`
+                    : `Allow customer to start a new trial for ${formattedTrialName}`
+                  : `A product trial is already available for ${formattedTrialName}`,
+            }}
+          >
+            Allow Trial
+          </Button>
+          <Button
+            size="xs"
+            onClick={() => onAction({[`startTrial${formattedApiName}`]: true})}
+            disabled={
+              blockEnterpriseNonSeerStart || hasActiveProductTrial || hasUsedProductTrial
+            }
+            tooltipProps={{
+              title: blockEnterpriseNonSeerStart
+                ? enterpriseNonSeerStartTooltip
+                : hasActiveProductTrial
+                  ? `A product trial is currently active for ${formattedTrialName}`
+                  : hasUsedProductTrial
+                    ? `No product trial is available for ${formattedTrialName}`
+                    : `Start the 14-day ${formattedTrialName} product trial`,
+            }}
+          >
+            Start Trial
+          </Button>
+          <Button
+            size="xs"
+            onClick={() => onAction({[`stopTrial${formattedApiName}`]: true})}
+            disabled={!hasActiveProductTrial || lessThanOneDayLeft}
+            tooltipProps={{
+              title: lessThanOneDayLeft
+                ? 'Current product trial will end in less than one day'
+                : hasActiveProductTrial
+                  ? `Stop the current product trial for ${formattedTrialName}`
+                  : `No product trial is active for ${formattedTrialName}`,
+            }}
+          >
+            Stop Trial
+          </Button>
+          <Button
+            size="xs"
+            onClick={handleExtendTrial}
+            disabled={!hasActiveProductTrial}
+            tooltipProps={{
+              title: hasActiveProductTrial
+                ? `Extend the current ${formattedTrialName} product trial`
+                : `No active product trial to extend for ${formattedTrialName}`,
+            }}
+          >
+            Extend Trial
+          </Button>
+        </Flex>
+      </Stack>
+    </DetailLabel>
+  );
+}
+
+export function CustomerOverview({customer, onAction, organization}: Props) {
+  const runAction = (data: Record<string, unknown>) => {
+    onAction(data).catch(() => {
+      // The mutation's onError callback surfaces the failure to the user.
+    });
+  };
+
   let orgUrl = `/organizations/${organization.slug}/issues/`;
   const configFeatures = ConfigStore.get('features');
-  const api = useApi();
   if (configFeatures.has('system:multi-region')) {
     orgUrl = `${organization.links.organizationUrl}/issues/`;
   }
 
-  const regionMap = ConfigStore.get('regions').reduce(
-    (acc, region) => {
-      acc[region.url] = region.name;
-      return acc;
-    },
-    {} as Record<string, string>
+  const localityMap = getLocalities().reduce<Record<string, string>>((acc, locality) => {
+    acc[locality.url] = locality.name;
+    return acc;
+  }, {});
+  // TODO(cells) We also should show the customer's cell.
+  const locality = localityMap[organization.links.regionUrl] ?? '??';
+
+  const productTrialCategories = Object.values(BILLED_DATA_CATEGORY_INFO).filter(
+    categoryInfo => {
+      // Category must be in the plan's categories
+      if (!customer.planDetails?.categories.includes(categoryInfo.plural)) {
+        return false;
+      }
+      // Include if regular product trial is enabled
+      if (categoryInfo.canProductTrial) {
+        return true;
+      }
+      // Include admin-only product trials if graduated (true) or feature flag is enabled
+      if (categoryInfo.adminOnlyProductTrialFeature === true) {
+        // Graduated flag - always include without feature flag check
+        return true;
+      }
+      if (
+        typeof categoryInfo.adminOnlyProductTrialFeature === 'string' &&
+        organization.features?.includes(categoryInfo.adminOnlyProductTrialFeature)
+      ) {
+        return true;
+      }
+      return false;
+    }
   );
-  const region = regionMap[organization.links.regionUrl] ?? '??';
 
-  const productTrialCategories = customer.canSelfServe
-    ? PRODUCT_TRIAL_CATEGORIES.filter(category =>
-        customer.planDetails.categories.includes(category)
-      )
-    : [];
+  const productTrialAddOns = Object.values(customer.addOns || {}).filter(
+    // TODO(billing): Right now all our add-ons can use product trials, but in future we should distinguish this
+    // like we do for other product types
+    addOn => addOn.isAvailable
+  );
 
-  function updateProductTrialStatus(action: string, category: DataCategory) {
-    const key = action + upperFirst(category);
-    const data = {
-      [key]: true,
-    };
-    api.request(`/customers/${organization.id}/`, {
-      method: 'PUT',
-      data,
-      success: resp => {
-        addSuccessMessage(`${resp.message}`);
-      },
-      error: (resp: ResponseMeta) => {
-        addErrorMessage(
-          `Error updating product trial status: ${resp.responseJSON?.message}`
-        );
-      },
-    });
-  }
+  const updateCustomerStatus = (action: string) => {
+    const data = {[action]: true};
+
+    runAction(data);
+  };
 
   return (
     <DetailsContainer>
-      <div>
-        <DetailList>
+      <Container>
+        <DescriptionList gap="md">
           <DetailLabel title="Status">
             <CustomerStatus customer={customer} />
-            {customer.isTrial && (
-              <div>
-                <small>
-                  <strong>{moment(customer.trialEnd).fromNow(true)} remaining</strong>{' '}
-                  (ends on {moment(customer.trialEnd).format('MMMM Do YYYY')})
-                </small>
-              </div>
+            {isTrial(customer) && (
+              <Text as="div" size="sm">
+                <Text bold>{moment(customer.trialEnd).fromNow(true)} remaining</Text>{' '}
+                (ends on {moment(customer.trialEnd).format('MMMM Do YYYY')})
+              </Text>
             )}
           </DetailLabel>
           <DetailLabel title="Members">
@@ -491,47 +801,42 @@ function CustomerOverview({customer, onAction, organization}: Props) {
           <DetailLabel title="Projects">
             {customer.totalProjects?.toLocaleString()} / {UNLIMITED}{' '}
           </DetailLabel>
-          <DetailLabel title="ARR">
-            {formatCurrency(customer.acv ?? 0)}
-            {customer.type === 'invoiced' && customer.billingInterval === 'annual' && (
-              <span>
-                {' | '}
-                <ChangeARRAction customer={customer} onAction={onAction} />
-              </span>
-            )}
-          </DetailLabel>
-        </DetailList>
+          <DetailLabel title="ARR">{formatCurrency(customer.acv ?? 0)}</DetailLabel>
+        </DescriptionList>
 
-        <h6>Subscription</h6>
+        <DetailsHeading>Subscription</DetailsHeading>
         <SubscriptionSummary customer={customer} onAction={onAction} />
         <ReservedData customer={customer} />
         <ReservedBudgetsData customer={customer} />
-        <h6>PCSS</h6>
-        <DetailList>
+        <DetailsHeading>PCSS</DetailsHeading>
+        <DescriptionList gap="md">
           <DetailLabel title="Custom Price PCSS">
             {typeof customer.customPricePcss === 'number'
               ? displayPriceWithCents({cents: customer.customPricePcss})
               : 'None'}
           </DetailLabel>
-        </DetailList>
-        <h6>Total</h6>
-        <DetailList>
+        </DescriptionList>
+        <DetailsHeading>Total</DetailsHeading>
+        <DescriptionList gap="md">
           <DetailLabel title="Custom Price (Total)">
             {typeof customer.customPrice === 'number'
               ? displayPriceWithCents({cents: customer.customPrice})
               : 'None'}
           </DetailLabel>
-        </DetailList>
-      </div>
-      <div>
-        <DetailList>
+        </DescriptionList>
+      </Container>
+      <Container>
+        <DescriptionList gap="md">
           <DetailLabel title="Short name">
             <ExternalLink href={orgUrl}>{customer.slug}</ExternalLink>
           </DetailLabel>
           <DetailLabel title="Internal ID">{customer.id}</DetailLabel>
-          <DetailLabel title="Data Storage Location">{region}</DetailLabel>
+          <DetailLabel title="Data Storage Location">{locality}</DetailLabel>
           <DetailLabel title="Data Retention">
-            {customer.dataRetention || '90d'}
+            {customer.orgRetention?.standard ??
+              customer.categories?.errors?.retention?.standard ??
+              90}
+            {' days'}
           </DetailLabel>
           <DetailLabel title="Joined">
             {moment(customer.dateJoined).fromNow()}
@@ -540,7 +845,11 @@ function CustomerOverview({customer, onAction, organization}: Props) {
             {customer.owner ? <CustomerContact owner={customer.owner} /> : 'n/a'}{' '}
           </DetailLabel>
           <DetailLabel title="Type">{customer.type || 'n/a'}</DetailLabel>
-          <DetailLabel title="Channel">{customer.channel || 'n/a'}</DetailLabel>
+          <DetailLabel title="Managed" yesNo={customer.isManaged} />
+          <DetailLabel
+            title="Billing Platform"
+            yesNo={customer.hasMigratedToBillingPlatform}
+          />
           <DetailLabel title="Sponsored Type">
             {customer.sponsoredType || 'n/a'}
           </DetailLabel>
@@ -556,10 +865,10 @@ function CustomerOverview({customer, onAction, organization}: Props) {
             {organization.samplingMode ?? 'n/a'}
           </DetailLabel>
           <DynamicSampling organization={organization} />
-        </DetailList>
+        </DescriptionList>
 
-        <h6>Linked Accounts</h6>
-        <DetailList>
+        <DetailsHeading>Linked Accounts</DetailsHeading>
+        <DescriptionList gap="md">
           <DetailLabel title="Stripe ID">
             {customer.stripeCustomerID ? (
               <ExternalLink
@@ -573,22 +882,51 @@ function CustomerOverview({customer, onAction, organization}: Props) {
           </DetailLabel>
           <DetailLabel
             title={
-              <Tooltip title="A partner account is managed by a third-party (such as Heroku).">
+              <InfoText
+                variant="inherit"
+                title="A partner account is managed by a third-party (such as Heroku)."
+              >
                 <abbr>Partner</abbr>
-              </Tooltip>
+              </InfoText>
             }
           >
             {customer.partner ? (
               <Fragment>
                 {customer.partner.partnership.displayName}{' '}
-                {`(${customer.partner.isActive ? 'active' : 'migrated'})`}
-                <br />
-                <small>ID: {customer.partner.externalId}</small>
+                {customer.partner.isActive ? (
+                  <Fragment>
+                    (active)
+                    <Container>
+                      <Button
+                        variant="link"
+                        onClick={() => updateCustomerStatus('deactivatePartnerAccount')}
+                      >
+                        Deactivate Partner
+                      </Button>
+                    </Container>
+                  </Fragment>
+                ) : (
+                  <Fragment>
+                    (migrated)
+                    {customer.isPartner && customer.isManaged && (
+                      <Container>
+                        <Button
+                          variant="link"
+                          onClick={() => updateCustomerStatus('deactivatePartnerAccount')}
+                        >
+                          Reset partner billing to self-serve
+                        </Button>
+                      </Container>
+                    )}
+                  </Fragment>
+                )}
+                <Text as="div" size="sm">
+                  ID: {customer.partner.externalId}
+                </Text>
                 {customer.partner.partnership.id === 'HK' && (
-                  <span>
-                    <br />
-                    <small>Heroku ID: {customer.partner.name}</small>
-                  </span>
+                  <Text as="div" size="sm">
+                    Heroku ID: {customer.partner.name}
+                  </Text>
                 )}
               </Fragment>
             ) : (
@@ -602,10 +940,10 @@ function CustomerOverview({customer, onAction, organization}: Props) {
               {customer.id}
             </ExternalLink>
           </DetailLabel>
-        </DetailList>
+        </DescriptionList>
 
-        <h6>Queries</h6>
-        <DetailList>
+        <DetailsHeading>Queries</DetailsHeading>
+        <DescriptionList gap="md">
           <DetailLabel title="Looker">
             <ExternalLink
               href={`https://sentryio.cloud.looker.com/dashboards/724?Organization%20ID=${customer.id}`}
@@ -634,64 +972,113 @@ function CustomerOverview({customer, onAction, organization}: Props) {
               Auth
             </ExternalLink>
           </DetailLabel>
-        </DetailList>
-        {productTrialCategories.length > 0 && (
+        </DescriptionList>
+        {productTrialCategories.length + productTrialAddOns.length > 0 && (
           <Fragment>
-            <h6>Product Trials</h6>
-            <DetailList>
-              {productTrialCategories.map(category => {
-                const categoryName = titleCase(
-                  getPlanCategoryName({plan: customer.planDetails, category})
-                );
+            <DetailsHeading>Product Trials</DetailsHeading>
+            <DescriptionList gap="md" role="group" aria-label="Product Trials">
+              {productTrialCategories.map(categoryInfo => {
+                const categoryName = getPlanCategoryName({
+                  plan: customer.planDetails,
+                  category: categoryInfo.plural,
+                  title: true,
+                });
                 return (
-                  <DetailLabel key={category} title={categoryName}>
-                    <Button
-                      priority="link"
-                      onClick={() => updateProductTrialStatus('allowTrial', category)}
-                    >
-                      {tct('Allow [categoryName] Trial', {categoryName})}
-                    </Button>
-                    {' |'}
-                    <Button
-                      priority="link"
-                      onClick={() => updateProductTrialStatus('startTrial', category)}
-                    >
-                      {tct('Start [categoryName] Trial', {categoryName})}
-                    </Button>
-                    {' | '}
-                    <Button
-                      priority="link"
-                      onClick={() => updateProductTrialStatus('stopTrial', category)}
-                    >
-                      {tct('Stop [categoryName] Trial', {categoryName})}
-                    </Button>
-                  </DetailLabel>
+                  <TrialManagementActions
+                    key={categoryInfo.plural}
+                    category={categoryInfo.plural}
+                    apiName={categoryInfo.plural}
+                    customer={customer}
+                    onAction={runAction}
+                    trialName={categoryName}
+                    isAdminOnly={!!categoryInfo.adminOnlyProductTrialFeature}
+                  />
                 );
               })}
-            </DetailList>
+              {productTrialAddOns.map(addOn => {
+                const category = getBilledCategory(customer, addOn.apiName);
+                if (category) {
+                  return (
+                    <TrialManagementActions
+                      key={addOn.apiName}
+                      category={category}
+                      apiName={addOn.apiName}
+                      customer={customer}
+                      onAction={runAction}
+                      trialName={
+                        addOn.apiName === AddOnCategory.LEGACY_SEER
+                          ? addOn.productName + ' (Legacy)'
+                          : addOn.productName
+                      }
+                    />
+                  );
+                }
+                return null;
+              })}
+            </DescriptionList>
           </Fragment>
         )}
-      </div>
+        <Fragment>
+          <DetailsHeading>Retention Settings</DetailsHeading>
+          <Table
+            aria-label="Retention Settings"
+            columns={[
+              {key: 'category', width: '1fr'},
+              {key: 'standard', width: '1fr'},
+              {key: 'downsampled', width: '1fr'},
+            ]}
+            header={
+              <Table.HeaderRow>
+                <Table.HeaderCell>Category</Table.HeaderCell>
+                <Table.HeaderCell>Standard</Table.HeaderCell>
+                <Table.HeaderCell>
+                  <InfoText
+                    variant="inherit"
+                    title="Null means use the Downsample default"
+                  >
+                    Downsampled
+                  </InfoText>
+                </Table.HeaderCell>
+              </Table.HeaderRow>
+            }
+          >
+            {sortCategories(customer.categories || {})
+              .filter(bmh => RETENTION_SETTINGS_CATEGORIES.has(bmh.category))
+              .map(bmh => (
+                <Table.Row key={bmh.category}>
+                  <Table.RowCell>
+                    {getPlanCategoryName({
+                      plan: customer.planDetails,
+                      category: bmh.category,
+                    })}
+                  </Table.RowCell>
+                  <Table.RowCell>
+                    {bmh.retention?.standard === null ? 'null' : bmh.retention?.standard}
+                  </Table.RowCell>
+                  <Table.RowCell>
+                    {bmh.retention?.downsampled === null
+                      ? 'null'
+                      : bmh.retention?.downsampled}
+                  </Table.RowCell>
+                </Table.Row>
+              ))}
+          </Table>
+        </Fragment>
+        <SeerPlanSummary customer={customer} />
+      </Container>
     </DetailsContainer>
   );
 }
 
-type ThresholdLabelProps = {
-  children: React.ReactNode;
-  positive: boolean;
-};
+type ThresholdLabelProps = {children: React.ReactNode; label: string; positive: boolean};
 
-function ThresholdLabel({positive, children}: ThresholdLabelProps) {
+function ThresholdLabel({label, positive, children}: ThresholdLabelProps) {
   return (
     <Fragment>
-      <dt>Sample Rate (24h):</dt>
-      <ThresholdValue positive={positive}>{children}</ThresholdValue>
+      <DescriptionList.Term>{label}</DescriptionList.Term>
+      <DescriptionList.Details>
+        <Text variant={positive ? 'success' : 'danger'}>{children}</Text>
+      </DescriptionList.Details>
     </Fragment>
   );
 }
-
-const ThresholdValue = styled('dd')<{positive: boolean}>`
-  color: ${p => (p.positive ? p.theme.green400 : p.theme.red400)};
-`;
-
-export default CustomerOverview;

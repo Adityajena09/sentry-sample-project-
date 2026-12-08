@@ -1,5 +1,4 @@
-import type {GridColumnOrder, GridColumnSortBy} from 'sentry/components/gridEditable';
-import type {TableDataRow} from 'sentry/utils/discover/discoverQuery';
+import type {GridColumnOrder} from 'sentry/components/tables/dataGrid';
 import type {
   AggregateParameter,
   Column,
@@ -14,18 +13,11 @@ export type TableColumn<K> = GridColumnOrder<K> & {
   // key: K                     From GridColumn
   // name: string               From GridColumnHeader
   column: Readonly<Column>;
-  isSortable: boolean;
+  isSortable: boolean | undefined;
 
   type: ColumnValueType;
   width?: number;
   // isPrimary: boolean         From GridColumnHeader
-};
-
-export type TableColumnSort<K> = GridColumnSortBy<K>;
-
-export type TableState = {
-  columnOrder: Array<TableColumn<keyof TableDataRow>>;
-  columnSortBy: Array<TableColumnSort<keyof TableDataRow>>;
 };
 
 export enum FieldValueKind {
@@ -50,49 +42,15 @@ export type FieldValueColumns =
         unknown?: boolean;
       };
     }
-  | {
-      kind: FieldValueKind.MEASUREMENT;
-      meta: {
-        dataType: ColumnType;
-        name: string;
-      };
-    }
+  | {kind: FieldValueKind.MEASUREMENT; meta: {dataType: ColumnType; name: string}}
   | {
       kind: FieldValueKind.CUSTOM_MEASUREMENT;
-      meta: {
-        dataType: ColumnType;
-        functions: string[];
-        name: string;
-      };
+      meta: {dataType: ColumnType; functions: string[]; name: string};
     }
-  | {
-      kind: FieldValueKind.BREAKDOWN;
-      meta: {
-        dataType: 'duration';
-        name: string;
-      };
-    }
-  | {
-      kind: FieldValueKind.FIELD;
-      meta: {
-        dataType: ColumnType;
-        name: string;
-      };
-    }
-  | {
-      kind: FieldValueKind.METRICS;
-      meta: {
-        dataType: ColumnType;
-        name: string;
-      };
-    }
-  | {
-      kind: FieldValueKind.NUMERIC_METRICS;
-      meta: {
-        dataType: 'number';
-        name: string;
-      };
-    };
+  | {kind: FieldValueKind.BREAKDOWN; meta: {dataType: 'duration'; name: string}}
+  | {kind: FieldValueKind.FIELD; meta: {dataType: ColumnType; name: string}}
+  | {kind: FieldValueKind.METRICS; meta: {dataType: ColumnType; name: string}}
+  | {kind: FieldValueKind.NUMERIC_METRICS; meta: {dataType: 'number'; name: string}};
 
 // Payload of select options in the column editor.
 // The first column contains a union of tags, fields and functions,
@@ -101,14 +59,6 @@ export type FieldValue =
   | FieldValueColumns
   | {
       kind: FieldValueKind.FUNCTION;
-      meta: {
-        name: string;
-        parameters: AggregateParameter[];
-      };
+      meta: {name: string; parameters: AggregateParameter[]};
     }
-  | {
-      kind: FieldValueKind.EQUATION;
-      meta: {
-        name: string;
-      };
-    };
+  | {kind: FieldValueKind.EQUATION; meta: {name: string}};

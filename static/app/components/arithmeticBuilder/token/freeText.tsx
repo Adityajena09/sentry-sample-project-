@@ -4,14 +4,26 @@ import styled from '@emotion/styled';
 import {Item, Section} from '@react-stately/collections';
 import type {ListState} from '@react-stately/list';
 import type {KeyboardEvent, Node} from '@react-types/shared';
+import {IconAdd} from '@sentry/icons/add';
+import {IconClose} from '@sentry/icons/close';
+import {IconDivide} from '@sentry/icons/divide';
+import {IconParenthesis} from '@sentry/icons/parenthesis';
+import {IconSubtract} from '@sentry/icons/subtract';
+
+import type {
+  SelectOptionWithKey,
+  SelectSectionWithKey,
+} from '@sentry/scraps/compactSelect';
 
 import {useArithmeticBuilder} from 'sentry/components/arithmeticBuilder/context';
 import type {Token, TokenFreeText} from 'sentry/components/arithmeticBuilder/token';
 import {
   isTokenFreeText,
   isTokenFunction,
+  isTokenLiteral,
   isTokenOperator,
   isTokenParenthesis,
+  isTokenReference,
   TokenKind,
 } from 'sentry/components/arithmeticBuilder/token';
 import {
@@ -19,22 +31,14 @@ import {
   nextTokenKeyOfKind,
   tokenizeExpression,
 } from 'sentry/components/arithmeticBuilder/tokenizer';
-import type {AggregateFunction} from 'sentry/components/arithmeticBuilder/types';
-import type {
-  SelectOptionWithKey,
-  SelectSectionWithKey,
-} from 'sentry/components/core/compactSelect/types';
 import {itemIsSection} from 'sentry/components/searchQueryBuilder/tokens/utils';
 import {useGridListItem} from 'sentry/components/tokenizedInput/grid/useGridListItem';
 import {focusTarget} from 'sentry/components/tokenizedInput/grid/utils';
 import {ComboBox} from 'sentry/components/tokenizedInput/token/comboBox';
-import {IconAdd} from 'sentry/icons/iconAdd';
-import {IconClose} from 'sentry/icons/iconClose';
-import {IconDivide} from 'sentry/icons/iconDivide';
-import {IconParenthesis} from 'sentry/icons/iconParenthesis';
-import {IconSubtract} from 'sentry/icons/iconSubtract';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import {defined} from 'sentry/utils/defined';
+
+import {Row} from './styles';
 
 interface ArithmeticTokenFreeTextProps {
   item: Node<Token>;
@@ -52,11 +56,9 @@ export function ArithmeticTokenFreeText({
   nextAllowedTokenKinds,
 }: ArithmeticTokenFreeTextProps) {
   const ref = useRef<HTMLDivElement>(null);
-  const {rowProps, gridCellProps} = useGridListItem({
-    item,
-    ref,
-    state,
-  });
+  const {rowProps, gridCellProps} = useGridListItem({item, ref, state, focusable: true});
+
+  const isCollapsed = !token.text.trim();
 
   return (
     <Row
@@ -65,8 +67,14 @@ export function ArithmeticTokenFreeText({
       tabIndex={-1}
       aria-label={token.text}
       aria-invalid={false}
+      collapsed={isCollapsed}
     >
-      <GridCell {...gridCellProps} onClick={stopPropagation}>
+      <GridCell
+        {...gridCellProps}
+        onClick={stopPropagation}
+        collapsed={isCollapsed}
+        showPlaceholder={showPlaceholder}
+      >
         <InternalInput
           showPlaceholder={showPlaceholder}
           nextAllowedTokenKinds={nextAllowedTokenKinds}
@@ -79,6 +87,12 @@ export function ArithmeticTokenFreeText({
     </Row>
   );
 }
+
+type FocusTokenFunction = {func: string; kind: TokenKind.FUNCTION};
+
+type FocusTokenLiteral = {kind: TokenKind.LITERAL};
+
+type FocusToken = FocusTokenFunction | FocusTokenLiteral;
 
 interface InternalInputProps extends ArithmeticTokenFreeTextProps {
   rowRef: RefObject<HTMLDivElement | null>;
@@ -116,11 +130,44 @@ function InternalInput({
     updateSelectionIndex();
   }, [trimmedTokenValue, updateSelectionIndex]);
 
-  const {dispatch, aggregateFunctions} = useArithmeticBuilder();
+  const {dispatch, aggregations, getFieldDefinition, references} = useArithmeticBuilder();
 
-  const items: Array<SelectSectionWithKey<string>> = useSuggestionItems({
+  const getNextFocusOverride = useCallback(
+    (focusToken?: FocusToken): string => {
+      if (defined(focusToken)) {
+        if (focusToken.kind === TokenKind.FUNCTION) {
+          const definition = getFieldDefinition(focusToken.func);
+          const parameterDefinitions = definition?.parameters ?? [];
+          if (parameterDefinitions.length > 0) {
+            // if they selected a function with arguments, move focus into the function argument
+            return nextTokenKeyOfKind(state, token, TokenKind.FUNCTION);
+          }
+        } else if (focusToken.kind === TokenKind.LITERAL) {
+          return nextTokenKeyOfKind(state, token, TokenKind.LITERAL);
+        }
+      }
+
+      // if they selected a function without arguments/parenthesis/operator, move focus into next free text
+      return nextSimilarTokenKey(token.key);
+    },
+    [getFieldDefinition, state, token]
+  );
+
+  const getFunctionDefault = useCallback(
+    (func: string): string => {
+      const definition = getFieldDefinition(func);
+      const parameterDefinitions = definition?.parameters ?? [];
+      const parameters: string[] = parameterDefinitions.map(
+        parameterDefinition => parameterDefinition.defaultValue ?? ''
+      );
+      return `${func}(${parameters.join(',')})`;
+    },
+    [getFieldDefinition]
+  );
+
+  const items = useSuggestionItems({
     nextAllowedTokenKinds,
-    allowedFunctions: aggregateFunctions,
+    allowedFunctions: aggregations,
     filterValue,
   });
 
@@ -134,11 +181,7 @@ function InternalInput({
   }, [updateSelectionIndex]);
 
   const onInputBlur = useCallback(() => {
-    dispatch({
-      type: 'REPLACE_TOKEN',
-      token,
-      text: inputValue.trim(),
-    });
+    dispatch({type: 'REPLACE_TOKEN', token, text: inputValue.trim()});
     resetInputValue();
   }, [dispatch, inputValue, token, resetInputValue]);
 
@@ -146,15 +189,53 @@ function InternalInput({
     (evt: ChangeEvent<HTMLInputElement>) => {
       const text = evt.target.value;
 
-      const tokens = tokenizeExpression(text);
+      const tokens = tokenizeExpression(text, references);
 
       for (const tok of tokens) {
-        if (isTokenParenthesis(tok) || isTokenOperator(tok) || isTokenFunction(tok)) {
+        if (isTokenParenthesis(tok) || isTokenOperator(tok)) {
           dispatch({
             type: 'REPLACE_TOKEN',
             token,
             text,
-            focusOverride: {itemKey: nextSimilarTokenKey(token.key)},
+            focusOverride: {itemKey: getNextFocusOverride()},
+          });
+          resetInputValue();
+          return;
+        }
+
+        if (isTokenReference(tok)) {
+          dispatch({
+            type: 'REPLACE_TOKEN',
+            token,
+            text,
+            focusOverride: {itemKey: getNextFocusOverride()},
+          });
+          resetInputValue();
+          return;
+        }
+
+        if (isTokenFunction(tok)) {
+          dispatch({
+            type: 'REPLACE_TOKEN',
+            token,
+            text,
+            focusOverride: {
+              itemKey: getNextFocusOverride({
+                kind: TokenKind.FUNCTION,
+                func: tok.function,
+              }),
+            },
+          });
+          resetInputValue();
+          return;
+        }
+
+        if (isTokenLiteral(tok)) {
+          dispatch({
+            type: 'REPLACE_TOKEN',
+            token,
+            text,
+            focusOverride: {itemKey: getNextFocusOverride({kind: TokenKind.LITERAL})},
           });
           resetInputValue();
           return;
@@ -165,13 +246,16 @@ function InternalInput({
           if (input.endsWith('(')) {
             const pos = input.lastIndexOf(' ');
             const maybeFunc = input.substring(pos + 1, input.length - 1);
-            if (aggregateFunctions.find(func => func.name === maybeFunc)) {
+            if (aggregations.includes(maybeFunc)) {
               dispatch({
                 type: 'REPLACE_TOKEN',
                 token,
-                text: `${input.substring(0, pos + 1)}${getInitialText(maybeFunc, true)}`,
+                text: `${input.substring(0, pos + 1)}${getFunctionDefault(maybeFunc)}`,
                 focusOverride: {
-                  itemKey: nextTokenKeyOfKind(state, token, TokenKind.FUNCTION),
+                  itemKey: getNextFocusOverride({
+                    kind: TokenKind.FUNCTION,
+                    func: maybeFunc,
+                  }),
                 },
               });
               resetInputValue();
@@ -184,7 +268,15 @@ function InternalInput({
       setInputValue(evt.target.value);
       setSelectionIndex(evt.target.selectionStart ?? 0);
     },
-    [aggregateFunctions, dispatch, resetInputValue, setInputValue, state, token]
+    [
+      aggregations,
+      dispatch,
+      getNextFocusOverride,
+      getFunctionDefault,
+      references,
+      resetInputValue,
+      token,
+    ]
   );
 
   const onInputCommit = useCallback(() => {
@@ -192,16 +284,13 @@ function InternalInput({
       type: 'REPLACE_TOKEN',
       token,
       text: inputValue.trim(),
+      focusOverride: {itemKey: getNextFocusOverride()},
     });
     resetInputValue();
-  }, [dispatch, inputValue, token, resetInputValue]);
+  }, [dispatch, inputValue, token, resetInputValue, getNextFocusOverride]);
 
   const onInputEscape = useCallback(() => {
-    dispatch({
-      type: 'REPLACE_TOKEN',
-      token,
-      text: inputValue,
-    });
+    dispatch({type: 'REPLACE_TOKEN', token, text: inputValue});
     resetInputValue();
   }, [dispatch, token, inputValue, resetInputValue]);
 
@@ -266,21 +355,19 @@ function InternalInput({
       const isFunction =
         typeof option.key === 'string' && option.key.startsWith(`${TokenKind.FUNCTION}:`);
 
-      const itemKey = isFunction
-        ? // if they selected a function, move focus into the function argument
-          nextTokenKeyOfKind(state, token, TokenKind.FUNCTION)
-        : // if they selected a parenthesis/operator, move focus into next free text
-          nextSimilarTokenKey(token.key);
-
       dispatch({
         type: 'REPLACE_TOKEN',
         token,
-        text: getInitialText(option.value, isFunction),
-        focusOverride: {itemKey},
+        text: isFunction ? getFunctionDefault(option.value) : option.value,
+        focusOverride: {
+          itemKey: getNextFocusOverride(
+            isFunction ? {kind: TokenKind.FUNCTION, func: option.value} : undefined
+          ),
+        },
       });
       resetInputValue();
     },
-    [dispatch, state, token, resetInputValue]
+    [dispatch, getNextFocusOverride, getFunctionDefault, token, resetInputValue]
   );
 
   const onPaste = useCallback((_evt: React.ClipboardEvent<HTMLInputElement>) => {
@@ -340,25 +427,25 @@ function useSuggestionItems({
   filterValue,
   nextAllowedTokenKinds,
 }: {
-  allowedFunctions: AggregateFunction[];
+  allowedFunctions: string[];
   filterValue: string;
   nextAllowedTokenKinds: TokenKind[];
 }): Array<SelectSectionWithKey<string>> {
-  const parenthesisItems = useParenthesisItems({
-    nextAllowedTokenKinds,
-  });
-  const operatorItems = useOperatorItems({
-    nextAllowedTokenKinds,
-  });
+  const parenthesisItems = useParenthesisItems({nextAllowedTokenKinds});
+  const operatorItems = useOperatorItems({nextAllowedTokenKinds});
   const functionItems = useFunctionItems({
     allowedFunctions,
     filterValue,
     nextAllowedTokenKinds,
   });
+  const referenceItems = useReferenceItems({nextAllowedTokenKinds});
 
   return useMemo(() => {
+    if (referenceItems.length > 0) {
+      return [...parenthesisItems, ...operatorItems, ...referenceItems];
+    }
     return [...parenthesisItems, ...operatorItems, ...functionItems];
-  }, [parenthesisItems, operatorItems, functionItems]);
+  }, [parenthesisItems, operatorItems, functionItems, referenceItems]);
 }
 
 function useParenthesisItems({
@@ -372,7 +459,7 @@ function useParenthesisItems({
     if (nextAllowedTokenKinds.includes(TokenKind.OPEN_PARENTHESIS)) {
       options.push({
         key: `${TokenKind.OPEN_PARENTHESIS}:open`,
-        label: <IconParenthesis side="left" height={26} />,
+        label: <IconParenthesis size="lg" />,
         value: '(',
         textValue: '(',
         hideCheck: true,
@@ -382,7 +469,7 @@ function useParenthesisItems({
     if (nextAllowedTokenKinds.includes(TokenKind.CLOSE_PARENTHESIS)) {
       options.push({
         key: `${TokenKind.CLOSE_PARENTHESIS}:close`,
-        label: <IconParenthesis side="right" height={26} />,
+        label: <IconParenthesis side="right" size="lg" />,
         value: ')',
         textValue: ')',
         hideCheck: true,
@@ -393,13 +480,7 @@ function useParenthesisItems({
       return [];
     }
 
-    return [
-      {
-        key: 'parenthesis',
-        label: t('parenthesis'),
-        options,
-      },
-    ];
+    return [{key: 'parenthesis', label: t('parenthesis'), options}];
   }, [nextAllowedTokenKinds]);
 }
 
@@ -448,13 +529,7 @@ function useOperatorItems({
       return [];
     }
 
-    return [
-      {
-        key: 'operator',
-        label: t('operator'),
-        options,
-      },
-    ];
+    return [{key: 'operator', label: t('operator'), options}];
   }, [nextAllowedTokenKinds]);
 }
 
@@ -463,7 +538,7 @@ function useFunctionItems({
   filterValue,
   nextAllowedTokenKinds,
 }: {
-  allowedFunctions: AggregateFunction[];
+  allowedFunctions: string[];
   filterValue: string;
   nextAllowedTokenKinds: TokenKind[];
 }): Array<SelectSectionWithKey<string>> {
@@ -473,7 +548,7 @@ function useFunctionItems({
     }
 
     const items = filterValue
-      ? allowedFunctions.filter(agg => agg.name.includes(filterValue))
+      ? allowedFunctions.filter(agg => agg.includes(filterValue))
       : allowedFunctions;
 
     return [
@@ -481,10 +556,10 @@ function useFunctionItems({
         key: 'functions',
         label: t('functions'),
         options: items.map(item => ({
-          key: `${TokenKind.FUNCTION}:${item.name}`,
-          label: item.label ?? item.name,
-          value: item.name,
-          textValue: item.name,
+          key: `${TokenKind.FUNCTION}:${item}`,
+          label: item,
+          value: item,
+          textValue: item,
           hideCheck: true,
         })),
       },
@@ -492,55 +567,45 @@ function useFunctionItems({
   }, [allowedFunctions, filterValue, nextAllowedTokenKinds]);
 }
 
+function useReferenceItems({
+  nextAllowedTokenKinds,
+}: {
+  nextAllowedTokenKinds: TokenKind[];
+}): Array<SelectSectionWithKey<string>> {
+  const {references} = useArithmeticBuilder();
+
+  return useMemo(() => {
+    if (
+      !references ||
+      references.size === 0 ||
+      !nextAllowedTokenKinds.includes(TokenKind.REFERENCE)
+    ) {
+      return [];
+    }
+
+    return [
+      {
+        key: 'references',
+        label: t('references'),
+        options: Array.from(references, key => ({
+          key: `${TokenKind.REFERENCE}:${key}`,
+          label: key,
+          value: key,
+          textValue: key,
+          hideCheck: true,
+        })),
+      },
+    ];
+  }, [references, nextAllowedTokenKinds]);
+}
+
 function stopPropagation(evt: MouseEvent<HTMLElement>) {
   evt.stopPropagation();
 }
 
-function getInitialText(key: string, isFunction: boolean) {
-  if (!isFunction) {
-    return key;
-  }
-  // TODO: generate this
-  return `${key}(span.duration)`;
-}
-
-const Row = styled('div')`
-  position: relative;
-  display: flex;
-  align-items: stretch;
-  height: 24px;
-  max-width: 100%;
-
-  &:last-child {
-    flex-grow: 1;
-  }
-
-  &[aria-invalid='true'] {
-    input {
-      color: ${p => p.theme.red400};
-    }
-  }
-
-  &[aria-selected='true'] {
-    [data-hidden-text='true']::before {
-      content: '';
-      position: absolute;
-      left: ${space(0.5)};
-      right: ${space(0.5)};
-      top: 0;
-      bottom: 0;
-      background-color: ${p => p.theme.gray100};
-    }
-  }
-
-  input {
-    &::selection {
-      background-color: ${p => p.theme.gray100};
-    }
-  }
-`;
-
-const GridCell = styled('div')`
+const GridCell = styled('div', {
+  shouldForwardProp: prop => prop !== 'collapsed' && prop !== 'showPlaceholder',
+})<{collapsed?: boolean; showPlaceholder?: boolean}>`
   position: relative;
   display: flex;
   align-items: stretch;
@@ -548,8 +613,14 @@ const GridCell = styled('div')`
   width: 100%;
 
   input {
-    padding: 0 ${space(0.5)};
-    min-width: 9px;
+    /* Collapsed empty spacers stay zero-width/padding so they do not wrap.
+     * Mid-expression hit targets come from the Row collapsed mid-gap width in
+     * styles.tsx. Trailing empty fields with a placeholder keep horizontal
+     * inset so it lines up with the aggregate filter. */
+    padding: 0 ${p => (p.collapsed && !p.showPlaceholder ? 0 : p.theme.space.xs)};
+    min-width: ${p => (p.collapsed && !p.showPlaceholder ? 0 : '9px')};
     width: 100%;
+    height: 100%;
+    min-height: 100%;
   }
 `;

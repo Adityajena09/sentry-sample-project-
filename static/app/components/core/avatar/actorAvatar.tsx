@@ -1,45 +1,46 @@
-import {forwardRef, useMemo} from 'react';
 import * as Sentry from '@sentry/react';
 
-import {BaseAvatar, type BaseAvatarProps} from 'sentry/components/core/avatar/baseAvatar';
-import {TeamAvatar, type TeamAvatarProps} from 'sentry/components/core/avatar/teamAvatar';
-import {UserAvatar, type UserAvatarProps} from 'sentry/components/core/avatar/userAvatar';
-import Placeholder from 'sentry/components/placeholder';
+import {Placeholder} from 'sentry/components/placeholder';
 import type {Actor} from 'sentry/types/core';
-import {useMembers} from 'sentry/utils/useMembers';
+import {useMembers} from 'sentry/utils/members/useMembers';
 import {useTeamsById} from 'sentry/utils/useTeamsById';
 
-export interface ActorAvatarProps extends BaseAvatarProps {
-  actor: Actor;
+import {Avatar, type AvatarProps} from './avatar';
+import {TeamAvatar, type TeamAvatarProps} from './teamAvatar';
+import {UserAvatar, type UserAvatarProps} from './userAvatar';
+
+// Allows us to pass in an actor if we do not have any info aside from the ID
+interface SimpleActor extends Omit<Actor, 'name'> {
+  name?: string;
 }
 
-export const ActorAvatar = forwardRef(
-  (
-    {size = 24, hasTooltip = true, actor, ...props}: ActorAvatarProps,
-    ref: React.Ref<HTMLSpanElement>
-  ) => {
-    const otherProps = {
-      size,
-      hasTooltip,
-      ...props,
-    };
+export interface ActorAvatarProps extends Omit<AvatarProps, 'round'> {
+  actor: SimpleActor;
+}
 
-    if (actor.type === 'user') {
-      return <AsyncMemberAvatar userActor={actor} {...otherProps} ref={ref} />;
-    }
+export function ActorAvatar({
+  size = 24,
+  hasTooltip = true,
+  actor,
+  ...props
+}: ActorAvatarProps) {
+  const otherProps = {size, hasTooltip, ...props};
 
-    if (actor.type === 'team') {
-      return <AsyncTeamAvatar teamId={actor.id} {...otherProps} ref={ref} />;
-    }
-
-    Sentry.withScope(scope => {
-      scope.setExtra('actor', actor);
-      Sentry.captureException(new Error('Unknown avatar type'));
-    });
-
-    return null;
+  if (actor.type === 'user') {
+    return <AsyncMemberAvatar actor={actor} {...otherProps} />;
   }
-);
+
+  if (actor.type === 'team') {
+    return <AsyncTeamAvatar teamId={actor.id} {...otherProps} />;
+  }
+
+  Sentry.withScope(scope => {
+    scope.setExtra('actor', actor);
+    Sentry.captureException(new Error('Unknown avatar type'));
+  });
+
+  return null;
+}
 
 /**
  * Wrapper to assist loading the team from api or store
@@ -49,49 +50,52 @@ interface AsyncTeamAvatarProps extends Omit<TeamAvatarProps, 'team'> {
   teamId: string;
 }
 
-const AsyncTeamAvatar = forwardRef<HTMLSpanElement, AsyncTeamAvatarProps>(
-  ({teamId, ...props}, ref) => {
-    const {teams, isLoading} = useTeamsById({ids: [teamId]});
-    const team = teams.find(t => t.id === teamId);
+function AsyncTeamAvatar({teamId, ...props}: AsyncTeamAvatarProps) {
+  const {teams, isLoading} = useTeamsById({ids: [teamId]});
+  const team = teams.find(t => t.id === teamId);
 
-    if (isLoading) {
-      const size = `${props.size}px`;
-      return <Placeholder width={size} height={size} />;
-    }
-
-    return <TeamAvatar team={team} {...props} ref={ref} />;
+  if (isLoading) {
+    return <Placeholder width={`${props.size}px`} height={`${props.size}px`} />;
   }
-);
+
+  if (!team) {
+    return <Avatar type="letter_avatar" name={teamId} identifier={teamId} {...props} />;
+  }
+
+  return <TeamAvatar team={team} {...props} />;
+}
 
 /**
  * Wrapper to assist loading the user from api or store
  */
-interface AsyncMemberAvatarProps extends Omit<UserAvatarProps, 'user'> {
-  userActor: Actor;
+interface AsyncMemberAvatarProps extends Omit<UserAvatarProps, 'user' | 'round'> {
+  actor: SimpleActor;
 }
 
-const AsyncMemberAvatar = forwardRef<HTMLSpanElement, AsyncMemberAvatarProps>(
-  ({userActor, ...props}, ref) => {
-    const ids = useMemo(() => [userActor.id], [userActor.id]);
-    const {members, fetching} = useMembers({ids});
-    const member = members.find(u => u.id === userActor.id);
+function AsyncMemberAvatar({actor, ...props}: AsyncMemberAvatarProps) {
+  const canRenderActor = Boolean(actor.name || actor.email);
+  const {data: members = [], isLoading} = useMembers({
+    ids: [actor.id],
+    enabled: !canRenderActor,
+  });
+  const member = members.find(u => u.id === actor.id);
 
-    if (fetching) {
-      const size = `${props.size}px`;
-      return <Placeholder shape="circle" width={size} height={size} />;
-    }
-
-    if (!member) {
-      return (
-        <BaseAvatar
-          ref={ref}
-          size={props.size}
-          title={userActor.name ?? userActor.email}
-          round
-        />
-      );
-    }
-
-    return <UserAvatar user={member} {...props} ref={ref} />;
+  if (isLoading && !canRenderActor) {
+    const size = `${props.size}px`;
+    return <Placeholder shape="circle" width={size} height={size} />;
   }
-);
+
+  if (!member) {
+    return (
+      <Avatar
+        {...props}
+        type="letter_avatar"
+        name={actor.name ?? actor.email ?? actor.id}
+        identifier={actor.id}
+        round
+      />
+    );
+  }
+
+  return <UserAvatar user={member} {...props} />;
+}

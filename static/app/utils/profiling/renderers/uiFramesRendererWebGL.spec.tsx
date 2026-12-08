@@ -1,15 +1,15 @@
 import {vec2} from 'gl-matrix';
+import {ThemeFixture} from 'sentry-fixture/theme';
 
 import {makeCanvasMock, makeContextMock} from 'sentry-test/profiling/utils';
 
-import {UIFramesRendererWebGL} from 'sentry/utils/profiling/renderers/uiFramesRendererWebGL';
+import {makeLightFlamegraphTheme} from 'sentry/utils/profiling/flamegraph/flamegraphTheme';
 import {Rect} from 'sentry/utils/profiling/speedscope';
 import {UIFrames} from 'sentry/utils/profiling/uiFrames';
-import {lightTheme} from 'sentry/utils/theme';
 
-import {makeLightFlamegraphTheme} from '../flamegraph/flamegraphTheme';
+import {UIFramesRendererWebGL} from './uiFramesRendererWebGL';
 
-const theme = makeLightFlamegraphTheme(lightTheme);
+const theme = makeLightFlamegraphTheme(ThemeFixture());
 
 describe('UIFramesRenderer', () => {
   const canvas = makeCanvasMock({
@@ -20,31 +20,16 @@ describe('UIFramesRenderer', () => {
       frozen: {
         unit: 'nanoseconds',
         values: [
-          {
-            elapsed: 1,
-            value: 1,
-          },
-          {
-            elapsed: 3,
-            value: 1,
-          },
-          {
-            elapsed: 5.5,
-            value: 1,
-          },
+          {elapsed: 1, value: 1},
+          {elapsed: 3, value: 1},
+          {elapsed: 5.5, value: 1},
         ],
       },
       slow: {
         unit: 'nanoseconds',
         values: [
-          {
-            elapsed: 3,
-            value: 1,
-          },
-          {
-            elapsed: 5,
-            value: 1,
-          },
+          {elapsed: 3, value: 1},
+          {elapsed: 5, value: 1},
         ],
       },
     },

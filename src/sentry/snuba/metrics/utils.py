@@ -43,7 +43,6 @@ __all__ = (
     "get_num_intervals",
     "to_intervals",
     "OP_REGEX",
-    "CUSTOM_MEASUREMENT_DATASETS",
     "DATASET_COLUMNS",
     "NON_RESOLVABLE_TAG_VALUES",
 )
@@ -53,7 +52,6 @@ __all__ = (
 MAX_POINTS = 10000
 GRANULARITY = 24 * 60 * 60
 TS_COL_GROUP = "bucketed_time"
-METRICS_LAYER_GRANULARITIES = [86400, 3600, 60]
 
 TAG_REGEX = re.compile(r"^([\w.]+)$")
 
@@ -75,8 +73,6 @@ MetricOperationType = Literal[
     "histogram",
     "rate",
     "count_web_vitals",
-    "count_transaction_name",
-    "team_key_transaction",
     "sum_if_column",
     "uniq_if_column",
     "min_timestamp",
@@ -99,9 +95,6 @@ MetricType = Literal[
     "distribution",
     "numeric",
     "generic_counter",
-    "generic_set",
-    "generic_distribution",
-    "generic_gauge",
 ]
 
 MetricEntity = Literal[
@@ -109,9 +102,6 @@ MetricEntity = Literal[
     "metrics_sets",
     "metrics_distributions",
     "generic_metrics_counters",
-    "generic_metrics_sets",
-    "generic_metrics_distributions",
-    "generic_metrics_gauges",
 ]
 
 
@@ -121,9 +111,6 @@ def is_metric_entity(s: str) -> TypeIs[MetricEntity]:
         "metrics_sets",
         "metrics_distributions",
         "generic_metrics_counters",
-        "generic_metrics_sets",
-        "generic_metrics_distributions",
-        "generic_metrics_gauges",
     }
 
 
@@ -157,17 +144,6 @@ OP_TO_SNUBA_FUNCTION: dict[MetricEntity, dict[MetricOperationType, str]] = {
 }
 GENERIC_OP_TO_SNUBA_FUNCTION: dict[MetricEntity, dict[MetricOperationType, str]] = {
     "generic_metrics_counters": OP_TO_SNUBA_FUNCTION["metrics_counters"],
-    "generic_metrics_distributions": OP_TO_SNUBA_FUNCTION["metrics_distributions"],
-    "generic_metrics_sets": OP_TO_SNUBA_FUNCTION["metrics_sets"],
-    # Gauges are not supported by non-generic metrics.
-    "generic_metrics_gauges": {
-        "min": "minIf",
-        "max": "maxIf",
-        "sum": "sumIf",
-        "count": "countIf",
-        "last": "lastIf",
-        "avg": "avg",
-    },
 }
 
 USE_CASE_ID_TO_ENTITY_KEYS = {
@@ -176,34 +152,13 @@ USE_CASE_ID_TO_ENTITY_KEYS = {
         EntityKey.MetricsSets,
         EntityKey.MetricsDistributions,
     },
-    UseCaseID.SPANS: {
-        EntityKey.GenericMetricsCounters,
-        EntityKey.GenericMetricsSets,
-        EntityKey.GenericMetricsDistributions,
-        EntityKey.GenericMetricsGauges,
-    },
-    UseCaseID.TRANSACTIONS: {
-        EntityKey.GenericMetricsCounters,
-        EntityKey.GenericMetricsSets,
-        EntityKey.GenericMetricsDistributions,
-    },
     UseCaseID.PROFILES: {
         EntityKey.GenericMetricsCounters,
-        EntityKey.GenericMetricsSets,
-        EntityKey.GenericMetricsDistributions,
     },
     UseCaseID.METRIC_STATS: {
         EntityKey.GenericMetricsCounters,
-        EntityKey.GenericMetricsGauges,
     },
 }
-
-# This set contains all the operations that require the "rhs" condition to be resolved
-# in a "MetricConditionField". This solution is the simplest one and doesn't require any
-# changes in the transformer, however it requires this list to be discovered and updated
-# in case new operations are added, which is not ideal but given the fact that we already
-# define operations in this file, it is not a deal-breaker.
-REQUIRES_RHS_CONDITION_RESOLUTION = {"transform_null_to_unparameterized"}
 
 
 def get_entity_keys_of_use_case_id(use_case_id: UseCaseID) -> set[EntityKey] | None:
@@ -224,14 +179,7 @@ def get_timestamp_column_name() -> str:
     return "timestamp"
 
 
-def require_rhs_condition_resolution(op: MetricOperationType) -> bool:
-    """
-    Checks whether a given operation requires its right operand to be resolved.
-    """
-    return op in REQUIRES_RHS_CONDITION_RESOLUTION
-
-
-def generate_operation_regex():
+def generate_operation_regex() -> str:
     """
     Generates a regex of all supported operations defined in OP_TO_SNUBA_FUNCTION
     """
@@ -261,18 +209,13 @@ METRIC_TYPE_TO_METRIC_ENTITY: dict[MetricType, MetricEntity] = {
     "set": "metrics_sets",
     "distribution": "metrics_distributions",
     "generic_counter": "generic_metrics_counters",
-    "generic_set": "generic_metrics_sets",
-    "generic_distribution": "generic_metrics_distributions",
-    "generic_gauge": "generic_metrics_gauges",
 }
 METRIC_TYPE_TO_ENTITY: Mapping[MetricType, EntityKey] = {
     k: EntityKey(v) for k, v in METRIC_TYPE_TO_METRIC_ENTITY.items()
 }
 
 FIELD_ALIAS_MAPPINGS = {"project": "project_id"}
-NON_RESOLVABLE_TAG_VALUES = (
-    {"team_key_transaction"} | set(FIELD_ALIAS_MAPPINGS.keys()) | set(FIELD_ALIAS_MAPPINGS.values())
-)
+NON_RESOLVABLE_TAG_VALUES = set(FIELD_ALIAS_MAPPINGS.keys()) | set(FIELD_ALIAS_MAPPINGS.values())
 FILTERABLE_TAGS = {
     "tags[environment]",
     "tags[transaction]",
@@ -332,23 +275,10 @@ OPERATIONS_PERCENTILES = (
 DERIVED_OPERATIONS = (
     "histogram",
     "rate",
-    "count_web_vitals",
-    "count_transaction_name",
-    "team_key_transaction",
-    "transform_null_to_unparameterized",
     "sum_if_column",
     "uniq_if_column",
     "min_timestamp",
     "max_timestamp",
-    # Custom operations used for on demand derived metrics.
-    "on_demand_apdex",
-    "on_demand_epm",
-    "on_demand_eps",
-    "on_demand_failure_count",
-    "on_demand_failure_rate",
-    "on_demand_count_unique",
-    "on_demand_count_web_vitals",
-    "on_demand_user_misery",
 )
 OPERATIONS = (
     ("avg", "count_unique", "count", "max", "min", "sum", "last")
@@ -379,15 +309,16 @@ UNIT_TO_TYPE: dict[str, MetricOperationType] = {
 UNALLOWED_TAGS = {"session.status"}
 DATASET_COLUMNS = {"project_id", "metric_id"}
 
-# Custom measurements are always extracted as a distribution
-CUSTOM_MEASUREMENT_DATASETS: frozenset[MetricType] = frozenset(("generic_distribution",))
 
-
-def combine_dictionary_of_list_values(main_dict, other_dict):
+def combine_dictionary_of_list_values[K, V](
+    main_dict: dict[K, list[V]], other_dict: dict[K, list[V]]
+) -> dict[K, list[V]]:
     """
     Function that combines dictionary of lists. For instance, let's say we have
     Dict A -> {"a": [1,2], "b": [3]} and Dict B -> {"a": [6], "c": [4]}
     Calling this function would result in {"a": [1, 2, 6], "b": [3], "c": [4]}
+
+    Note: This mutates and returns ``main_dict``.
     """
     if not isinstance(main_dict, dict) or not isinstance(other_dict, dict):
         raise TypeError()

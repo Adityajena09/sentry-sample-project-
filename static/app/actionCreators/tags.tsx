@@ -1,33 +1,30 @@
 import type {Query} from 'history';
 
-import {addErrorMessage} from 'sentry/actionCreators/indicator';
+import {toast} from '@sentry/scraps/toast';
+
 import type {Client} from 'sentry/api';
-import {normalizeDateTimeParams} from 'sentry/components/organizations/pageFilters/parse';
+import {normalizeDateTimeParams} from 'sentry/components/pageFilters/parse';
 import {t} from 'sentry/locale';
-import AlertStore from 'sentry/stores/alertStore';
-import TagStore from 'sentry/stores/tagStore';
+import {TagStore} from 'sentry/stores/tagStore';
 import type {PageFilters} from 'sentry/types/core';
 import type {Tag, TagValue} from 'sentry/types/group';
 import type {Organization} from 'sentry/types/organization';
-import {
-  type ApiQueryKey,
-  keepPreviousData,
-  useApiQuery,
-  type UseApiQueryOptions,
-} from 'sentry/utils/queryClient';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
 import {Dataset} from 'sentry/views/alerts/rules/metric/types';
+import type {AddAlert} from 'sentry/views/app/globalAlerts';
 
-const MAX_TAGS = 1000;
+export const MAX_ORGANIZATION_TAGS = 1000;
 
-function tagFetchSuccess(tags: Tag[] | undefined) {
+function tagFetchSuccess(tags: Tag[] | undefined, addAlert: AddAlert) {
   // We occasionally get undefined passed in when APIs are having a bad time.
   tags = tags || [];
-  const trimmedTags = tags.slice(0, MAX_TAGS);
+  const trimmedTags = tags.slice(0, MAX_ORGANIZATION_TAGS);
 
-  if (tags.length > MAX_TAGS) {
-    AlertStore.addAlert({
+  if (tags.length > MAX_ORGANIZATION_TAGS) {
+    addAlert({
       message: t('You have too many unique tags and some have been truncated'),
-      type: 'warning',
+      variant: 'warning',
     });
   }
   TagStore.loadTagsSuccess(trimmedTags);
@@ -39,11 +36,12 @@ function tagFetchSuccess(tags: Tag[] | undefined) {
 export function loadOrganizationTags(
   api: Client,
   orgSlug: string,
-  selection: PageFilters
+  selection: PageFilters,
+  addAlert: AddAlert
 ): Promise<void> {
   TagStore.reset();
 
-  const query: Query = selection.datetime
+  const query = selection.datetime
     ? {...normalizeDateTimeParams(selection.datetime)}
     : {};
   query.use_cache = '1';
@@ -53,62 +51,19 @@ export function loadOrganizationTags(
   }
 
   return api
-    .requestPromise(`/organizations/${orgSlug}/tags/`, {
-      method: 'GET',
-      query,
-    })
-    .then(tagFetchSuccess)
+    .requestPromise(
+      getApiUrl('/organizations/$organizationIdOrSlug/tags/', {
+        path: {organizationIdOrSlug: orgSlug},
+      }),
+      {method: 'GET', query}
+    )
+    .then(tags => tagFetchSuccess(tags, addAlert))
     .catch(() => {
-      addErrorMessage(t('Unable to load tags'));
+      toast.error(t('Unable to load tags'));
     });
 }
 
-/**
- * Fetch tags for an organization or a subset or projects.
- */
-export function fetchOrganizationTags(
-  api: Client,
-  orgId: string,
-  projectIds: string[] | null = null
-) {
-  TagStore.reset();
-
-  const url = `/organizations/${orgId}/tags/`;
-  const query: Query = {use_cache: '1'};
-  if (projectIds) {
-    query.project = projectIds;
-  }
-
-  const promise = api.requestPromise(url, {
-    method: 'GET',
-    query,
-  });
-
-  promise.then(tagFetchSuccess);
-
-  return promise;
-}
-
-/**
- * Fetch tag values for an organization.
- * The `projectIds` argument can be used to subset projects.
- */
-export function fetchTagValues({
-  api,
-  orgSlug,
-  tagKey,
-  endpointParams,
-  includeReplays,
-  includeSessions,
-  includeTransactions,
-  projectIds,
-  search,
-  sort,
-  dataset,
-}: {
-  api: Client;
-  orgSlug: string;
-  tagKey: string;
+type TagValuesQueryParameters = {
   dataset?: Dataset;
   endpointParams?: Query;
   includeReplays?: boolean;
@@ -117,9 +72,23 @@ export function fetchTagValues({
   projectIds?: string[];
   search?: string;
   sort?: '-last_seen' | '-count';
-}): Promise<TagValue[]> {
-  const url = `/organizations/${orgSlug}/tags/${tagKey}/values/`;
+};
 
+export type OrganizationTagValuesParameters = TagValuesQueryParameters & {
+  orgSlug: string;
+  tagKey: string;
+};
+
+function getTagValuesQuery({
+  dataset,
+  endpointParams,
+  includeReplays,
+  includeSessions,
+  includeTransactions,
+  projectIds,
+  search,
+  sort,
+}: TagValuesQueryParameters): Query {
   const query: Query = {};
   if (search) {
     query.query = search;
@@ -159,58 +128,41 @@ export function fetchTagValues({
     query.dataset = dataset;
   }
 
-  return api.requestPromise(url, {
+  return query;
+}
+
+/**
+ * Fetch tag values for an organization.
+ * The `projectIds` argument can be used to subset projects.
+ */
+export function fetchTagValues({
+  api,
+  orgSlug,
+  tagKey,
+  ...params
+}: OrganizationTagValuesParameters & {api: Client}): Promise<TagValue[]> {
+  return api.requestPromise(`/organizations/${orgSlug}/tags/${tagKey}/values/`, {
     method: 'GET',
-    query,
+    query: getTagValuesQuery(params),
   });
 }
 
-export function fetchSpanFieldValues({
-  api,
+/**
+ * The same request as `fetchTagValues`, cached by TanStack Query.
+ */
+export function organizationTagValuesApiOptions({
   orgSlug,
-  fieldKey,
-  endpointParams,
-  projectIds,
-  search,
-  dataset,
-}: {
-  api: Client;
-  fieldKey: string;
-  orgSlug: string;
-  dataset?: 'spans' | 'spansIndexed';
-  endpointParams?: Query;
-  projectIds?: string[];
-  search?: string;
-}): Promise<TagValue[]> {
-  const url = `/organizations/${orgSlug}/spans/fields/${fieldKey}/values/`;
-
-  const query: Query = {};
-  if (search) {
-    query.query = search;
-  }
-  if (projectIds) {
-    query.project = projectIds;
-  }
-  if (endpointParams) {
-    if (endpointParams.start) {
-      query.start = endpointParams.start;
+  tagKey,
+  ...params
+}: OrganizationTagValuesParameters) {
+  return apiOptions.as<TagValue[]>()(
+    '/organizations/$organizationIdOrSlug/tags/$key/values/',
+    {
+      path: {organizationIdOrSlug: orgSlug, key: tagKey},
+      query: getTagValuesQuery(params),
+      staleTime: 30_000,
     }
-    if (endpointParams.end) {
-      query.end = endpointParams.end;
-    }
-    if (endpointParams.statsPeriod) {
-      query.statsPeriod = endpointParams.statsPeriod;
-    }
-  }
-  if (dataset === 'spans') {
-    query.dataset = 'spans';
-    query.type = 'string';
-  }
-
-  return api.requestPromise(url, {
-    method: 'GET',
-    query,
-  });
+  );
 }
 
 /**
@@ -236,19 +188,12 @@ export function fetchFeatureFlagValues({
   search?: string;
   sort?: '-last_seen' | '-count';
 }): Promise<TagValue[]> {
-  if (!organization.features.includes('feature-flag-autocomplete')) {
-    return Promise.resolve([]);
-  }
-
   // Search syntax may wrap with flags[] or flags[""], but this endpoint doesn't support it.
-  const strippedKey = tagKey.replace(/^flags\[(?:"?)(.*?)(?:"?)\]$/, '$1');
+  const strippedKey = tagKey.replace(/^flags\["?(.*?)"?\]$/, '$1');
 
   const url = `/organizations/${organization.slug}/tags/${strippedKey}/values/`;
 
-  const query: Query = {
-    dataset: Dataset.ERRORS,
-    useFlagsBackend: '1',
-  };
+  const query: Query = {dataset: Dataset.ERRORS, useFlagsBackend: '1'};
 
   if (search) {
     query.query = search;
@@ -271,18 +216,13 @@ export function fetchFeatureFlagValues({
     query.sort = sort;
   }
 
-  return api.requestPromise(url, {
-    method: 'GET',
-    query,
-  });
+  return api.requestPromise(url, {method: 'GET', query});
 }
 
 export type FetchOrganizationTagsParams = {
   orgSlug: string;
   dataset?: Dataset;
-  enabled?: boolean;
   end?: string;
-  keepPreviousData?: boolean;
   projectIds?: string[];
   start?: string;
   statsPeriod?: string | null;
@@ -290,7 +230,7 @@ export type FetchOrganizationTagsParams = {
   useFlagsBackend?: boolean;
 };
 
-export const makeFetchOrganizationTags = ({
+export const organizationTagsApiOptions = ({
   orgSlug,
   dataset,
   projectIds,
@@ -299,7 +239,7 @@ export const makeFetchOrganizationTags = ({
   statsPeriod,
   start,
   end,
-}: FetchOrganizationTagsParams): ApiQueryKey => {
+}: FetchOrganizationTagsParams) => {
   const query: Query = {};
 
   query.dataset = dataset;
@@ -316,17 +256,9 @@ export const makeFetchOrganizationTags = ({
   if (end) {
     query.end = end;
   }
-  return [`/organizations/${orgSlug}/tags/`, {query}];
-};
-
-export const useFetchOrganizationTags = (
-  params: FetchOrganizationTagsParams,
-  options: Partial<UseApiQueryOptions<Tag[]>>
-) => {
-  return useApiQuery<Tag[]>(makeFetchOrganizationTags(params), {
+  return apiOptions.as<Tag[]>()('/organizations/$organizationIdOrSlug/tags/', {
+    path: {organizationIdOrSlug: orgSlug},
+    query,
     staleTime: Infinity,
-    placeholderData: params.keepPreviousData ? keepPreviousData : undefined,
-    enabled: params.enabled,
-    ...options,
   });
 };

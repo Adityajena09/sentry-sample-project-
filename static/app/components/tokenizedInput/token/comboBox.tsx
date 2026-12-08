@@ -1,28 +1,43 @@
 import type {
   ChangeEventHandler,
+  ClipboardEvent,
+  FocusEvent,
   FocusEventHandler,
-  ForwardedRef,
+  KeyboardEventHandler,
   MouseEventHandler,
+  Ref,
 } from 'react';
-import {forwardRef, useCallback, useEffect, useLayoutEffect, useRef} from 'react';
+import {useCallback, useEffect, useMemo, useRef} from 'react';
+import {createPortal} from 'react-dom';
 import styled from '@emotion/styled';
 import type {AriaComboBoxProps} from '@react-aria/combobox';
-import {useComboBox} from '@react-aria/combobox';
-import {ariaHideOutside} from '@react-aria/overlays';
 import {mergeRefs} from '@react-aria/utils';
 import {useComboBoxState} from '@react-stately/combobox';
 import type {CollectionChildren, Key, KeyboardEvent} from '@react-types/shared';
 
-import {ListBox} from 'sentry/components/core/compactSelect/listBox';
 import type {
   SelectOptionOrSectionWithKey,
   SelectOptionWithKey,
-} from 'sentry/components/core/compactSelect/types';
-import {itemIsSectionWithKey} from 'sentry/components/core/compactSelect/utils';
-import {GrowingInput} from 'sentry/components/growingInput';
-import {Overlay} from 'sentry/components/overlay';
-import {defined} from 'sentry/utils';
-import useOverlay from 'sentry/utils/useOverlay';
+} from '@sentry/scraps/compactSelect';
+import {
+  getDisabledOptions,
+  getHiddenOptions,
+  itemIsSectionWithKey,
+  ListBox,
+} from '@sentry/scraps/compactSelect';
+import {useAutosizeInput} from '@sentry/scraps/input';
+import {Flex} from '@sentry/scraps/layout';
+import {Overlay} from '@sentry/scraps/overlay';
+import {useOverlay} from '@sentry/scraps/useOverlay';
+
+import {useSearchTokenCombobox} from 'sentry/components/searchQueryBuilder/tokens/useSearchTokenCombobox';
+
+import {
+  isQueryBuilderPanelChrome,
+  useComboBoxLayout,
+  withPanelOverlayProps,
+} from './comboBoxLayout';
+import {UnstyledInput} from './unstyledInput';
 
 interface ComboBoxProps {
   children: CollectionChildren<SelectOptionOrSectionWithKey<string>>;
@@ -30,59 +45,153 @@ interface ComboBoxProps {
   inputLabel: string;
   inputValue: string;
   items: Array<SelectOptionOrSectionWithKey<string>>;
-  /**
-   * Function to determine whether the menu should close when interacting with
-   * other elements.
-   */
   ['data-test-id']?: string;
+  /**
+   * Keep the suggestion menu open after selecting an option. Useful when the
+   * user still needs to pick a follow-up value (e.g. filter key → filter value).
+   */
+  keepMenuOpenOnSelect?: boolean | ((option: SelectOptionWithKey<string>) => boolean);
   onClick?: MouseEventHandler<HTMLInputElement>;
-  onInputBlur?: () => void;
+  onInputBlur?: (evt?: FocusEvent<HTMLInputElement>) => void;
   onInputChange?: ChangeEventHandler<HTMLInputElement>;
   onInputCommit?: (value: string) => void;
   onInputEscape?: () => void;
   onInputFocus?: FocusEventHandler<HTMLInputElement>;
+  /**
+   * Native keyup on the input. Callers that need the caret after arrow-key
+   * movement (e.g. equation filter autocomplete) should use this rather than
+   * onKeyDown, which fires before the browser updates selection.
+   */
+  onInputKeyUp?: KeyboardEventHandler<HTMLInputElement>;
   onKeyDown?: (evt: KeyboardEvent) => void;
   onKeyDownCapture?: (evt: React.KeyboardEvent<HTMLInputElement>) => void;
-  onKeyUp?: (e: KeyboardEvent) => void;
   onOpenChange?: (newOpenState: boolean) => void;
   onOptionSelected?: (option: SelectOptionWithKey<string>) => void;
-  onPaste?: (e: React.ClipboardEvent<HTMLInputElement>) => void;
+  onPaste?: (e: ClipboardEvent<HTMLInputElement>) => void;
   placeholder?: string;
+  ref?: Ref<HTMLInputElement>;
+  /**
+   * Function to determine whether the menu should close when interacting with
+   * other elements.
+   */
   shouldCloseOnInteractOutside?: (interactedElement: Element) => boolean;
+  /**
+   * When false, all items from `items` are shown and filtering is left to the caller.
+   */
+  shouldFilterResults?: boolean;
   tabIndex?: number;
 }
 
-function ComboBoxInner(
-  {
-    children,
-    inputLabel,
-    inputValue,
-    items,
-    shouldCloseOnInteractOutside,
-    onClick,
-    onInputBlur,
-    onInputCommit,
-    onInputEscape,
-    onInputFocus,
-    onOpenChange,
-    onOptionSelected,
-    ['data-test-id']: dataTestId,
-    filterValue,
-    onInputChange,
-    onKeyDown,
-    onKeyDownCapture,
-    onKeyUp,
-    onPaste,
-    placeholder,
-    tabIndex,
-  }: ComboBoxProps,
-  ref: ForwardedRef<HTMLInputElement>
-) {
+function useHiddenItems({
+  items,
+  filterValue,
+  maxOptions,
+  shouldFilterResults,
+}: {
+  filterValue: string;
+  items: Array<SelectOptionOrSectionWithKey<string>>;
+  maxOptions?: number;
+  shouldFilterResults?: boolean;
+}) {
+  const hiddenOptions = useMemo(() => {
+    const {hidden} = getHiddenOptions(
+      items,
+      shouldFilterResults ? filterValue : '',
+      maxOptions
+    );
+    return hidden;
+  }, [items, shouldFilterResults, filterValue, maxOptions]);
+
+  const disabledKeys = useMemo(
+    () => [...getDisabledOptions(items), ...hiddenOptions],
+    [hiddenOptions, items]
+  );
+
+  return {hiddenOptions, disabledKeys};
+}
+
+export function ComboBox({
+  children,
+  inputLabel,
+  inputValue,
+  items,
+  shouldCloseOnInteractOutside,
+  onClick,
+  onInputBlur,
+  onInputCommit,
+  onInputEscape,
+  onInputFocus,
+  onOpenChange,
+  onOptionSelected,
+  'data-test-id': dataTestId,
+  filterValue,
+  onInputChange,
+  onKeyDown,
+  onKeyDownCapture,
+  onPaste,
+  placeholder,
+  tabIndex,
+  ref,
+  keepMenuOpenOnSelect,
+  onInputKeyUp,
+  shouldFilterResults = true,
+}: ComboBoxProps) {
+  const {menuPresentation, panelRef, portalTarget} = useComboBoxLayout();
   const inputRef = useRef<HTMLInputElement>(null);
   const listBoxRef = useRef<HTMLUListElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const openMenuRef = useRef<(() => void) | null>(null);
+  const closeMenuRef = useRef<(() => void) | null>(null);
+  const suppressAutoOpenRef = useRef(false);
 
-  const handleSelectionChange = useCallback(
+  const {hiddenOptions, disabledKeys} = useHiddenItems({
+    items,
+    filterValue,
+    maxOptions: 50,
+    shouldFilterResults,
+  });
+
+  const hasVisibleItems = items.some(item => {
+    if (itemIsSectionWithKey(item)) {
+      return item.options.some(option => !hiddenOptions.has(option.key));
+    }
+    return !hiddenOptions.has(item.key);
+  });
+
+  const shouldKeepMenuOpenOnSelect = useCallback(
+    (option: SelectOptionWithKey<string>) => {
+      if (typeof keepMenuOpenOnSelect === 'function') {
+        return keepMenuOpenOnSelect(option);
+      }
+      return keepMenuOpenOnSelect ?? false;
+    },
+    [keepMenuOpenOnSelect]
+  );
+
+  const applyOptionSelection = useCallback(
+    (option: SelectOptionWithKey<string>) => {
+      onOptionSelected?.(option);
+      if (shouldKeepMenuOpenOnSelect(option)) {
+        openMenuRef.current?.();
+        return;
+      }
+      if (keepMenuOpenOnSelect === undefined) {
+        return;
+      }
+      // Selecting closes the menu and briefly suppresses auto-open so focus/click
+      // returning to the input does not immediately reopen it.
+      suppressAutoOpenRef.current = true;
+      requestAnimationFrame(() => {
+        closeMenuRef.current?.();
+        requestAnimationFrame(() => {
+          suppressAutoOpenRef.current = false;
+        });
+      });
+    },
+    [keepMenuOpenOnSelect, onOptionSelected, shouldKeepMenuOpenOnSelect]
+  );
+
+  const handleValueChange = useCallback(
     (key: Key | null) => {
       if (!key) {
         return;
@@ -92,18 +201,16 @@ function ComboBoxInner(
         if (itemIsSectionWithKey(item)) {
           const option = item.options.find(child => child.key === key);
           if (option) {
-            onOptionSelected?.(option);
+            applyOptionSelection(option);
             break;
           }
-        } else {
-          if (item.key === key) {
-            onOptionSelected?.(item);
-            break;
-          }
+        } else if (item.key === key) {
+          applyOptionSelection(item);
+          break;
         }
       }
     },
-    [items, onOptionSelected]
+    [applyOptionSelection, items]
   );
 
   const comboBoxProps: Partial<AriaComboBoxProps<SelectOptionOrSectionWithKey<string>>> =
@@ -111,10 +218,11 @@ function ComboBoxInner(
       items,
       autoFocus: false,
       inputValue: filterValue,
-      onSelectionChange: handleSelectionChange,
+      onChange: handleValueChange,
       allowsCustomValue: true,
-      disabledKeys: [],
+      disabledKeys,
       isDisabled: false,
+      value: null,
     };
 
   const state = useComboBoxState<SelectOptionOrSectionWithKey<string>>({
@@ -125,10 +233,35 @@ function ComboBoxInner(
     shouldCloseOnBlur: false,
     ...comboBoxProps,
   });
+  // oxlint-disable-next-line react/refs
+  openMenuRef.current = () => state.open();
+  // oxlint-disable-next-line react/refs
+  closeMenuRef.current = () => state.close();
+
+  const handleShouldCloseOnInteractOutside = useCallback(
+    (el: Element) => {
+      if (popoverRef.current?.contains(el)) {
+        return false;
+      }
+
+      if (
+        menuPresentation === 'panel' &&
+        isQueryBuilderPanelChrome(el, panelRef.current, portalTarget)
+      ) {
+        return false;
+      }
+
+      return shouldCloseOnInteractOutside?.(el) ?? true;
+    },
+    [menuPresentation, panelRef, portalTarget, shouldCloseOnInteractOutside]
+  );
 
   const handleComboBoxFocus: FocusEventHandler<HTMLInputElement> = useCallback(
     evt => {
       onInputFocus?.(evt);
+      if (suppressAutoOpenRef.current) {
+        return;
+      }
       state.open();
     },
     [onInputFocus, state]
@@ -136,22 +269,28 @@ function ComboBoxInner(
 
   const handleComboBoxBlur: FocusEventHandler<HTMLInputElement> = useCallback(
     evt => {
-      if (evt.relatedTarget && !shouldCloseOnInteractOutside?.(evt.relatedTarget)) {
+      if (
+        evt.relatedTarget instanceof Element &&
+        !handleShouldCloseOnInteractOutside(evt.relatedTarget)
+      ) {
         return;
       }
-      onInputBlur?.();
+      onInputBlur?.(evt);
       state.close();
     },
-    [onInputBlur, shouldCloseOnInteractOutside, state]
+    [handleShouldCloseOnInteractOutside, onInputBlur, state]
   );
 
-  const isOpen = state.isOpen;
+  // Showing the overlay with nothing to select renders as an empty grey bar
+  const isOpen = state.isOpen && hasVisibleItems;
+  const isMenuVisible = isOpen;
 
   const handleComboBoxKeyDown = useCallback(
     (evt: KeyboardEvent) => {
       onKeyDown?.(evt);
       switch (evt.key) {
         case 'Escape':
+          evt.stopPropagation();
           state.close();
           state.setFocused(false);
           onInputEscape?.();
@@ -171,24 +310,19 @@ function ComboBoxInner(
     [inputValue, onInputCommit, onInputEscape, state, isOpen, onKeyDown]
   );
 
-  const handleComboBoxKeyUp = useCallback(
-    (evt: KeyboardEvent) => {
-      onKeyUp?.(evt);
-    },
-    [onKeyUp]
-  );
-
-  const {inputProps, listBoxProps} = useComboBox<SelectOptionOrSectionWithKey<string>>(
+  const {inputProps, listBoxProps} = useSearchTokenCombobox<
+    SelectOptionOrSectionWithKey<string>
+  >(
     {
       ...comboBoxProps,
       'aria-label': inputLabel,
       listBoxRef,
       inputRef,
       popoverRef,
+      shouldFocusWrap: true,
       onFocus: handleComboBoxFocus,
       onBlur: handleComboBoxBlur,
       onKeyDown: handleComboBoxKeyDown,
-      onKeyUp: handleComboBoxKeyUp,
     },
     state
   );
@@ -197,27 +331,12 @@ function ComboBoxInner(
     onOpenChange?.(isOpen);
   }, [onOpenChange, isOpen]);
 
-  const handleShouldCloseOnInteractOutside = useCallback(
-    (el: Element) => {
-      if (popoverRef.current?.contains(el)) {
-        return false;
-      }
-
-      return shouldCloseOnInteractOutside?.(el) ?? true;
-    },
-    [shouldCloseOnInteractOutside]
-  );
-
   const handleOnInteractOutside = useCallback(() => {
     onInputBlur?.();
     state.close();
   }, [onInputBlur, state]);
 
-  const {
-    overlayProps,
-    triggerProps,
-    update: updateOverlayPosition,
-  } = useOverlay({
+  const {overlayProps: positionedOverlayProps, triggerProps} = useOverlay({
     type: 'listbox',
     isOpen,
     position: 'bottom-start',
@@ -239,151 +358,94 @@ function ComboBoxInner(
       evt.stopPropagation();
       inputProps.onClick?.(evt);
       onClick?.(evt);
+      if (suppressAutoOpenRef.current) {
+        return;
+      }
       state.open();
     },
     [inputProps, state, onClick]
   );
 
-  useUpdateOverlayPositionOnContentChange({
-    contentRef: popoverRef,
-    updateOverlayPosition,
-    isOpen,
-  });
+  const handleInputKeyUp: KeyboardEventHandler<HTMLInputElement> = useCallback(
+    evt => {
+      inputProps.onKeyUp?.(evt);
+      onInputKeyUp?.(evt);
+    },
+    [inputProps, onInputKeyUp]
+  );
 
-  // useCombobox will hide outside elements with aria-hidden="true" when it is open [1].
-  // Because we switch elements when a custom menu is displayed, we need to manually
-  // call this function an extra time to ensure the correct elements are hidden.
-  //
-  // [1]: https://github.com/adobe/react-spectrum/blob/main/packages/%40react-aria/combobox/src/useComboBox.ts#L337C3-L341C44
-  useEffect(() => {
-    if (isOpen) {
-      return ariaHideOutside([inputRef.current, popoverRef.current].filter(defined));
-    }
+  const autosizeInputRef = useAutosizeInput({value: inputValue, placeholder});
 
-    return () => {};
-  }, [isOpen]);
+  const overlayProps = withPanelOverlayProps(positionedOverlayProps, menuPresentation);
+
+  const overlay = (
+    <StyledPositionWrapper
+      {...overlayProps}
+      hidden={!isMenuVisible}
+      visible={isMenuVisible}
+      style={{
+        ...overlayProps.style,
+        display: isMenuVisible ? overlayProps.style?.display : 'none',
+      }}
+    >
+      <ListBoxOverlay ref={popoverRef} fullWidth={menuPresentation === 'panel'}>
+        <ListBox
+          {...listBoxProps}
+          ref={listBoxRef}
+          listState={state}
+          hasSearch={!!filterValue}
+          hiddenOptions={hiddenOptions}
+          overlayIsOpen={isMenuVisible}
+          size="sm"
+        />
+      </ListBoxOverlay>
+    </StyledPositionWrapper>
+  );
 
   return (
-    <Wrapper>
+    <Flex align="stretch" width="100%" height="100%" position="relative">
       <UnstyledInput
         {...inputProps}
+        // Reflect the visible popup, not React Aria's open state alone. ComboBox opens
+        // on focus even when there are no options, and callers (e.g. expandable equation
+        // bars) use aria-expanded to decide whether Enter should dismiss.
+        aria-expanded={isMenuVisible}
         size="md"
-        ref={mergeRefs(ref, inputRef, triggerProps.ref)}
+        ref={mergeRefs(
+          ref,
+          inputRef,
+          autosizeInputRef,
+          triggerProps.ref as React.Ref<HTMLInputElement>
+        )}
         type="text"
         placeholder={placeholder}
         onClick={handleInputClick}
         value={inputValue}
-        onChange={onInputChange}
+        onChange={onInputChange ?? (() => {})}
         tabIndex={tabIndex}
         onPaste={onPaste}
         disabled={false}
         onKeyDownCapture={onKeyDownCapture}
+        onKeyUp={handleInputKeyUp}
         data-test-id={dataTestId}
       />
-      <StyledPositionWrapper {...overlayProps} visible={isOpen}>
-        <ListBoxOverlay ref={popoverRef}>
-          <ListBox
-            {...listBoxProps}
-            ref={listBoxRef}
-            listState={state}
-            hasSearch={!!filterValue}
-            hiddenOptions={undefined}
-            keyDownHandler={() => true}
-            overlayIsOpen={isOpen}
-            size="sm"
-          />
-        </ListBoxOverlay>
-      </StyledPositionWrapper>
-    </Wrapper>
+      {isMenuVisible && portalTarget ? createPortal(overlay, portalTarget) : overlay}
+    </Flex>
   );
 }
-
-export const ComboBox = forwardRef(ComboBoxInner);
-
-// The menu size can change from things like loading states, long options,
-// or custom menus like a date picker. This hook ensures that the overlay
-// is updated in response to these changes.
-function useUpdateOverlayPositionOnContentChange({
-  contentRef,
-  updateOverlayPosition,
-  isOpen,
-}: {
-  contentRef: React.RefObject<HTMLDivElement | null>;
-  isOpen: boolean;
-  updateOverlayPosition: (() => void) | null;
-}) {
-  const resizeObserverRef = useRef<ResizeObserver | null>(null);
-
-  // Keep a ref to the updateOverlayPosition function so that we can
-  // access the latest value in the resize observer callback.
-  const updateOverlayPositionRef = useRef(updateOverlayPosition);
-  if (updateOverlayPositionRef.current !== updateOverlayPosition) {
-    updateOverlayPositionRef.current = updateOverlayPosition;
-  }
-
-  useLayoutEffect(() => {
-    resizeObserverRef.current = new ResizeObserver(() => {
-      if (!updateOverlayPositionRef.current) {
-        return;
-      }
-      updateOverlayPositionRef.current?.();
-    });
-
-    return () => {
-      resizeObserverRef.current?.disconnect();
-      resizeObserverRef.current = null;
-    };
-  }, []);
-
-  useLayoutEffect(() => {
-    if (!contentRef.current || !resizeObserverRef.current || !isOpen) {
-      return () => {};
-    }
-
-    resizeObserverRef.current?.observe(contentRef.current);
-
-    return () => {
-      resizeObserverRef.current?.disconnect();
-    };
-  }, [contentRef, isOpen, updateOverlayPosition]);
-}
-
-const Wrapper = styled('div')`
-  position: relative;
-  display: flex;
-  align-items: stretch;
-  height: 100%;
-  width: 100%;
-`;
-
-const UnstyledInput = styled(GrowingInput)`
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  flex-grow: 1;
-  padding: 0;
-  height: auto;
-  min-height: auto;
-  resize: none;
-  min-width: 1px;
-  border-radius: 0;
-
-  &:focus {
-    outline: none;
-    border: none;
-    box-shadow: none;
-  }
-`;
 
 const StyledPositionWrapper = styled('div')<{visible?: boolean}>`
   display: ${p => (p.visible ? 'block' : 'none')};
   z-index: ${p => p.theme.zIndex.tooltip};
 `;
 
-const ListBoxOverlay = styled(Overlay)`
+const ListBoxOverlay = styled(Overlay, {
+  shouldForwardProp: prop => prop !== 'fullWidth',
+})<{fullWidth?: boolean}>`
   max-height: 400px;
-  min-width: 200px;
-  width: 600px;
-  max-width: min-content;
+  min-width: ${p => (p.fullWidth ? 0 : '200px')};
+  width: ${p => (p.fullWidth ? '100%' : '600px')};
+  max-width: ${p => (p.fullWidth ? '100%' : 'min-content')};
   overflow-y: auto;
+  text-align: left;
 `;

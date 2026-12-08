@@ -28,6 +28,7 @@ export function useRefChildrenVisibility({
       setChildrenEls(
         Array.from(scrollContainerRef.current?.children ?? []) as HTMLElement[]
       ),
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies
     [children, scrollContainerRef]
   );
 
@@ -53,10 +54,7 @@ export function useRefChildrenVisibility({
               : entry.intersectionRatio > visibleRatio;
           })
         ),
-      {
-        root: scrollContainerRef.current,
-        threshold: [visibleRatio],
-      }
+      {root: scrollContainerRef.current, threshold: [visibleRatio]}
     );
 
     childrenEls.map(child => observer.observe(child));

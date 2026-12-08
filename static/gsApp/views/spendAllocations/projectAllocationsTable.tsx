@@ -1,43 +1,48 @@
 import {useMemo} from 'react';
-import styled from '@emotion/styled';
 
-import {Tooltip} from 'sentry/components/tooltip';
+import {InfoText} from '@sentry/scraps/info';
+import {Container} from '@sentry/scraps/layout';
+import {Table, type TableColumnConfig} from '@sentry/scraps/table';
+
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import type {DataCategory} from 'sentry/types/core';
 
-import {SINGULAR_DATA_CATEGORY} from 'getsentry/utils/dataCategory';
+import {getCategoryInfoFromPlural} from 'getsentry/utils/dataCategory';
 
-import AllocationRow from './components/allocationRow';
-import {Centered, Divider, HalvedWithDivider} from './components/styles';
+import {AllocationRow} from './components/allocationRow';
 import type {SpendAllocation} from './components/types';
 import type {BigNumUnits} from './utils';
-import {midPeriod} from './utils';
 
 type Props = {
   deleteSpendAllocation: (
-    selectedMetric: string,
+    selectedMetric: DataCategory | null,
     targetId: number,
-    targetType: string,
-    timestamp: number
+    targetType: string
   ) => (e: React.MouseEvent) => void;
   metricUnit: BigNumUnits;
   openForm: (formData?: SpendAllocation) => (e: React.MouseEvent) => void;
-  selectedMetric: string;
+  selectedMetric: DataCategory;
   spendAllocations?: SpendAllocation[];
 };
 
-function ProjectAllocationsTable({
+const COLUMNS: TableColumnConfig[] = [
+  {key: 'project', width: 'minmax(160px, 1fr)'},
+  {key: 'allocated', width: 160},
+  {key: 'consumed', width: 160},
+  {key: 'actions', width: 100},
+];
+
+export function ProjectAllocationsTable({
   deleteSpendAllocation,
   metricUnit,
   openForm,
   selectedMetric,
   spendAllocations = [],
 }: Props) {
-  const filteredMetrics: SpendAllocation[] = useMemo(() => {
+  const filteredMetrics = useMemo(() => {
     const filtered = spendAllocations.filter(
       allocation =>
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-        allocation.billingMetric === SINGULAR_DATA_CATEGORY[selectedMetric] &&
+        allocation.billingMetric === getCategoryInfoFromPlural(selectedMetric)?.name &&
         allocation.targetType === 'Project'
     );
     // NOTE: This will NOT work once we include multiple layers. We'll need to construct a tree
@@ -45,103 +50,47 @@ function ProjectAllocationsTable({
   }, [spendAllocations, selectedMetric]);
 
   return (
-    <Wrapper>
-      <Table data-test-id="allocations-table">
-        <colgroup>
-          <col />
-          <col style={{width: '15%'}} />
-          <col style={{width: '15%'}} />
-          <col style={{width: '15%'}} />
-          <col style={{width: '15%'}} />
-          <col style={{width: '15%'}} />
-        </colgroup>
-        <tbody>
-          <tr>
-            <HeaderCell>{t('Project')}</HeaderCell>
-            <HeaderCell style={{textAlign: 'right'}}>
-              <Tooltip title="Allocated events are guaranteed for your specified projects. If your project goes past its allocated amount, the extra events will consume the root allocation for the organization">
+    <Container margin="xl 0">
+      <Table
+        aria-label={t('Project allocations')}
+        columns={COLUMNS}
+        header={
+          <Table.HeaderRow>
+            <Table.HeaderCell>{t('Project')}</Table.HeaderCell>
+            <Table.HeaderCell>
+              <InfoText
+                variant="inherit"
+                title={t(
+                  'Allocated events are guaranteed for your specified projects. If your project goes past its allocated amount, the extra events will consume the root allocation for the organization'
+                )}
+              >
                 {t('Allocated')}
-              </Tooltip>
-            </HeaderCell>
-            <HeaderCell>
-              <HalvedWithDivider>
-                <Centered>{t('Spend')}</Centered>
-                <Centered>
-                  <Divider />
-                </Centered>
-                <Centered>{t('Events')}</Centered>
-              </HalvedWithDivider>
-            </HeaderCell>
-            <HeaderCell style={{textAlign: 'right'}}>
-              <Tooltip title="Consumed events indicate your usage per allocation">
+              </InfoText>
+            </Table.HeaderCell>
+            <Table.HeaderCell>
+              <InfoText
+                variant="inherit"
+                title={t('Consumed events indicate your usage per allocation')}
+              >
                 {t('Consumed')}
-              </Tooltip>
-            </HeaderCell>
-            <HeaderCell>
-              <HalvedWithDivider>
-                <Centered>Spend</Centered>
-                <Centered>
-                  <Divider />
-                </Centered>
-                <Centered>Events</Centered>
-              </HalvedWithDivider>
-            </HeaderCell>
-            <HeaderCell />
-          </tr>
-          {filteredMetrics.map(a => (
-            <AllocationRow
-              key={a.id}
-              allocation={a}
-              deleteAction={deleteSpendAllocation(
-                // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-                SINGULAR_DATA_CATEGORY[selectedMetric],
-                a.targetId,
-                a.targetType,
-                midPeriod(a.period)
-              )}
-              openForm={openForm(a)}
-              metricUnit={metricUnit}
-            />
-          ))}
-          {!filteredMetrics.length && (
-            <tr>
-              <TableData data-test-id="no-allocations">
-                {t('No allocations set')}
-              </TableData>
-            </tr>
-          )}
-        </tbody>
+              </InfoText>
+            </Table.HeaderCell>
+            <Table.HeaderCell />
+          </Table.HeaderRow>
+        }
+        scrollable
+      >
+        {filteredMetrics.map(a => (
+          <AllocationRow
+            key={a.targetId}
+            allocation={a}
+            deleteAction={deleteSpendAllocation(selectedMetric, a.targetId, a.targetType)}
+            openForm={openForm(a)}
+            metricUnit={metricUnit}
+          />
+        ))}
+        {!filteredMetrics.length && <Table.Empty>{t('No allocations set')}</Table.Empty>}
       </Table>
-    </Wrapper>
+    </Container>
   );
 }
-
-export default ProjectAllocationsTable;
-
-const Wrapper = styled('div')`
-  margin: ${space(2)} 0;
-`;
-
-const Table = styled('table')`
-  background: ${p => p.theme.background};
-  border-radius: ${p => p.theme.borderRadius};
-  border-collapse: separate;
-  border: 1px ${p => 'solid ' + p.theme.border};
-  box-shadow: ${p => p.theme.dropShadowMedium};
-  margin-bottom: ${space(2)};
-  width: 100%;
-`;
-
-const HeaderCell = styled('th')`
-  color: ${p => p.theme.subText};
-  font-size: ${p => p.theme.fontSizeSmall};
-  font-weight: 600;
-  text-transform: uppercase;
-  border-radius: ${p => p.theme.borderRadius} ${p => p.theme.borderRadius} 0 0;
-  background: ${p => p.theme.backgroundSecondary};
-  padding: ${space(1)} ${space(2)};
-`;
-
-const TableData = styled('td')`
-  padding: ${space(2)};
-`;

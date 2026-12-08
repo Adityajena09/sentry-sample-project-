@@ -1,6 +1,6 @@
 import {useMemo} from 'react';
 
-import {iOSDeviceMapping} from 'sentry/constants/ios-device-list';
+import {iOSDeviceMapping} from 'sentry/constants/iosDeviceList';
 
 export function deviceNameMapper(model: string | undefined): string | null {
   // If we have no model, render nothing
@@ -8,15 +8,10 @@ export function deviceNameMapper(model: string | undefined): string | null {
     return null;
   }
 
-  // If module has not loaded yet, render the unparsed model
-  if (module === null) {
-    return model;
-  }
-
   const [identifier, ...rest] = model.split(' ');
 
   const modelName = iOSDeviceMapping[identifier!];
-  return modelName === undefined ? model : `${modelName} ${rest.join(' ')}`;
+  return modelName === undefined ? model : `${modelName} ${rest.join(' ')}`.trim();
 }
 
 interface DeviceNameProps {
@@ -26,7 +21,6 @@ interface DeviceNameProps {
 
 /**
  * This is used to map iOS Device Names to model name.
- * This asynchronously loads the ios-device-list library because of its size
  */
 function DeviceName({value, children}: DeviceNameProps): React.ReactElement | null {
   const deviceName = useMemo(() => deviceNameMapper(value), [value]);

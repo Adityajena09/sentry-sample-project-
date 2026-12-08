@@ -1,28 +1,30 @@
 import {css} from '@emotion/react';
 import styled from '@emotion/styled';
 
-import type {ModalRenderProps} from 'sentry/actionCreators/modal';
-import {closeModal} from 'sentry/actionCreators/modal';
-import HighlightModalContainer from 'sentry/components/highlightModalContainer';
+import type {ModalRenderProps} from '@sentry/scraps/modal';
+import {closeModal} from '@sentry/scraps/modal';
+
+import {HighlightModalContainer} from 'sentry/components/highlightModalContainer';
 import {t, tn} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {Organization} from 'sentry/types/organization';
 
-import withSubscription from 'getsentry/components/withSubscription';
-import type {Subscription} from 'getsentry/types';
-import {getTrialDaysLeft, getTrialLength, hasPerformance} from 'getsentry/utils/billing';
+import {SubscriptionLoadingFallback} from 'getsentry/components/subscriptionLoadingFallback';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
+import {getTrialDaysLeft, getTrialLength, isTrial} from 'getsentry/utils/billing';
 
-import Details from './details';
+import {Details} from './details';
 
-type Props = ModalRenderProps & {
-  organization: Organization;
-  source: string;
-  subscription: Subscription;
-};
+type Props = ModalRenderProps & {organization: Organization; source: string};
 
-function UpsellModal({source, organization, subscription}: Props) {
-  const canTrial = subscription.canTrial && !subscription.isTrial;
-  const headerMessage = subscription.isTrial ? (
+export default function UpsellModal({source, organization}: Props) {
+  const subscription = useSubscription({organization});
+
+  if (!subscription) {
+    return <SubscriptionLoadingFallback organization={organization} />;
+  }
+
+  const canTrial = subscription.canTrial && !isTrial(subscription);
+  const headerMessage = isTrial(subscription) ? (
     <div>
       <Subheader>
         {tn(
@@ -33,7 +35,7 @@ function UpsellModal({source, organization, subscription}: Props) {
       </Subheader>
       <Header>{t('Your trial is currently active')}</Header>
     </div>
-  ) : hasPerformance(subscription.planDetails) ? (
+  ) : (
     <div>
       <Subheader>
         {canTrial
@@ -41,15 +43,6 @@ function UpsellModal({source, organization, subscription}: Props) {
           : t('Next stop - Business Plan')}
       </Subheader>
       <Header>{t('Try the upgrade. Regret less.')}</Header>
-    </div>
-  ) : (
-    <div>
-      <Subheader>
-        {canTrial
-          ? t('%s-day Performance Trial', getTrialLength(organization))
-          : t("But wait there's more")}
-      </Subheader>
-      <Header>{t('Get a Performance Boost')}</Header>
     </div>
   );
 
@@ -69,16 +62,16 @@ function UpsellModal({source, organization, subscription}: Props) {
 }
 
 const Header = styled('div')`
-  font-size: ${p => p.theme.headerFontSize};
+  font-size: ${p => p.theme.font.size.xl};
   font-weight: bold;
-  margin: ${space(1)} 0;
+  margin: ${p => p.theme.space.md} 0;
 `;
 
 const Subheader = styled('div')`
   text-transform: uppercase;
   font-weight: bold;
-  color: ${p => p.theme.purple300};
-  font-size: ${p => p.theme.fontSizeExtraSmall};
+  color: ${p => p.theme.tokens.content.accent};
+  font-size: ${p => p.theme.font.size.xs};
 `;
 
 export const modalCss = css`
@@ -91,5 +84,3 @@ export const modalCss = css`
     overflow: hidden;
   }
 `;
-
-export default withSubscription(UpsellModal);

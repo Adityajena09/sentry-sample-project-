@@ -1,40 +1,28 @@
+import type {ComponentProps} from 'react';
+import {Outlet} from 'react-router';
 import {ConfigFixture} from 'sentry-fixture/config';
+import {OrganizationFixture} from 'sentry-fixture/organization';
 import {UserFixture} from 'sentry-fixture/user';
 
-import {initializeOrg} from 'sentry-test/initializeOrg';
 import {fireEvent, render, screen, userEvent} from 'sentry-test/reactTestingLibrary';
 
 import {TimeRangeSelector} from 'sentry/components/timeRangeSelector';
-import ConfigStore from 'sentry/stores/configStore';
+import {translateSentryRoute} from 'sentry/router/translateSentryRoute';
+import {ConfigStore} from 'sentry/stores/configStore';
+import * as analytics from 'sentry/utils/analytics';
 
-const {organization, router} = initializeOrg({
-  organization: {features: ['global-views', 'open-membership']},
-  projects: [
-    {id: '1', slug: 'project-1', isMember: true},
-    {id: '2', slug: 'project-2', isMember: true},
-    {id: '3', slug: 'project-3', isMember: false},
-  ],
-  router: {
-    location: {
-      pathname: '/organizations/org-slug/issues/',
-      query: {},
-    },
-    params: {},
-  },
-});
+const organization = OrganizationFixture({features: ['open-membership']});
 
-describe('TimeRangeSelector', function () {
+describe('TimeRangeSelector', () => {
   const onChange = jest.fn();
 
-  function getComponent(props = {}) {
+  function ExampleTimeRangeSelector(
+    props: Partial<ComponentProps<typeof TimeRangeSelector>>
+  ) {
     return <TimeRangeSelector showAbsolute showRelative onChange={onChange} {...props} />;
   }
 
-  function renderComponent(props = {}) {
-    return render(getComponent(props), {router});
-  }
-
-  beforeEach(function () {
+  beforeEach(() => {
     ConfigStore.loadInitialData(
       ConfigFixture({
         user: UserFixture({
@@ -45,20 +33,20 @@ describe('TimeRangeSelector', function () {
     onChange.mockReset();
   });
 
-  it('renders when given relative period', async function () {
-    renderComponent({relative: '9d'});
+  it('renders when given relative period', async () => {
+    render(<ExampleTimeRangeSelector relative="9d" />);
     expect(await screen.findByRole('button', {name: '9D'})).toBeInTheDocument();
   });
 
-  it('renders when given an invalid relative period', async function () {
-    render(<TimeRangeSelector relative="1y" />, {router, organization});
+  it('renders when given an invalid relative period', async () => {
+    render(<TimeRangeSelector relative="1y" />, {organization});
     expect(
       await screen.findByRole('button', {name: 'Invalid Period'})
     ).toBeInTheDocument();
   });
 
-  it('hides relative options', async function () {
-    renderComponent({showRelative: false, start: '0', end: '0'});
+  it('hides relative options', async () => {
+    render(<ExampleTimeRangeSelector showRelative={false} start="0" end="0" />);
 
     await userEvent.click(screen.getByRole('button', {expanded: false}));
 
@@ -74,8 +62,8 @@ describe('TimeRangeSelector', function () {
     expect(screen.getByTestId('date-range')).toBeInTheDocument();
   });
 
-  it('hides absolute selector', async function () {
-    renderComponent({showAbsolute: false});
+  it('hides absolute selector', async () => {
+    render(<ExampleTimeRangeSelector showAbsolute={false} />);
 
     await userEvent.click(screen.getByRole('button', {expanded: false}));
 
@@ -84,8 +72,8 @@ describe('TimeRangeSelector', function () {
     expect(screen.queryByTestId('date-range')).not.toBeInTheDocument();
   });
 
-  it('can select an absolute date range', async function () {
-    renderComponent();
+  it('can select an absolute date range', async () => {
+    render(<ExampleTimeRangeSelector />);
 
     await userEvent.click(screen.getByRole('button', {expanded: false}));
     await userEvent.click(screen.getByRole('option', {name: 'Absolute date'}));
@@ -115,8 +103,8 @@ describe('TimeRangeSelector', function () {
     });
   });
 
-  it('can select an absolute range with utc enabled', async function () {
-    renderComponent({utc: true});
+  it('can select an absolute range with utc enabled', async () => {
+    render(<ExampleTimeRangeSelector utc />);
 
     await userEvent.click(screen.getByRole('button', {expanded: false}));
     await userEvent.click(screen.getByRole('option', {name: 'Absolute date'}));
@@ -147,8 +135,26 @@ describe('TimeRangeSelector', function () {
     });
   });
 
-  it('keeps time inputs focused while interacting with them', async function () {
-    renderComponent();
+  it('keeps time inputs focused and tracks changes with the route pattern', async () => {
+    const trackAnalytics = jest.spyOn(analytics, 'trackAnalytics');
+    render(<Outlet />, {
+      initialRouterConfig: {
+        location: {pathname: '/organizations/org-slug/issues/123/events/abc/'},
+        route: '/',
+        children: [
+          translateSentryRoute({
+            path: '/organizations/:orgId/issues/:groupId/',
+            children: [
+              {
+                children: [
+                  {path: 'events/:eventId/', component: ExampleTimeRangeSelector},
+                ],
+              },
+            ],
+          }),
+        ],
+      },
+    });
 
     await userEvent.click(screen.getByRole('button', {expanded: false}));
     await userEvent.click(screen.getByRole('option', {name: 'Absolute date'}));
@@ -160,10 +166,20 @@ describe('TimeRangeSelector', function () {
     await userEvent.click(screen.getByTestId('endTime'));
     fireEvent.change(screen.getByTestId('endTime'), {target: {value: '05:00'}});
     expect(screen.getByTestId('endTime')).toHaveFocus();
+
+    for (const fieldChanged of ['start', 'end']) {
+      expect(trackAnalytics).toHaveBeenCalledWith(
+        'dateselector.time_changed',
+        expect.objectContaining({
+          field_changed: fieldChanged,
+          path: '/organizations/:orgId/issues/:groupId/events/:eventId/',
+        })
+      );
+    }
   });
 
-  it('switches from relative to absolute and then toggling UTC (starting with UTC)', async function () {
-    renderComponent({relative: '7d', utc: true});
+  it('switches from relative to absolute and then toggling UTC (starting with UTC)', async () => {
+    render(<ExampleTimeRangeSelector relative="7d" utc />);
 
     await userEvent.click(screen.getByRole('button', {expanded: false}));
     await userEvent.click(screen.getByRole('option', {name: 'Absolute date'}));
@@ -184,8 +200,8 @@ describe('TimeRangeSelector', function () {
     });
   });
 
-  it('switches from relative to absolute and then toggling UTC (starting with non-UTC)', async function () {
-    renderComponent({relative: '7d', utc: false});
+  it('switches from relative to absolute and then toggling UTC (starting with non-UTC)', async () => {
+    render(<ExampleTimeRangeSelector relative="7d" utc={false} />);
 
     await userEvent.click(screen.getByRole('button', {expanded: false}));
     await userEvent.click(screen.getByRole('option', {name: 'Absolute date'}));
@@ -205,13 +221,15 @@ describe('TimeRangeSelector', function () {
     });
   });
 
-  it('uses the default absolute date', async function () {
-    renderComponent({
-      defaultAbsolute: {
-        start: new Date('2017-10-10T00:00:00.000Z'),
-        end: new Date('2017-10-17T23:59:59.000Z'),
-      },
-    });
+  it('uses the default absolute date', async () => {
+    render(
+      <ExampleTimeRangeSelector
+        defaultAbsolute={{
+          start: new Date('2017-10-10T00:00:00.000Z'),
+          end: new Date('2017-10-17T23:59:59.000Z'),
+        }}
+      />
+    );
 
     await userEvent.click(screen.getByRole('button', {expanded: false}));
     await userEvent.click(screen.getByRole('option', {name: 'Absolute date'}));
@@ -222,11 +240,11 @@ describe('TimeRangeSelector', function () {
   });
 
   it('can select arbitrary relative time ranges', async () => {
-    renderComponent();
+    render(<ExampleTimeRangeSelector />);
 
     await userEvent.click(screen.getByRole('button', {expanded: false}));
 
-    const input = screen.getByRole('textbox');
+    const input = screen.getByRole('searchbox');
     await userEvent.type(input, '5');
 
     // With just the number "5", all unit options should be present
@@ -259,7 +277,7 @@ describe('TimeRangeSelector', function () {
   });
 
   it('respects maxPickableDays for defaults', async () => {
-    renderComponent({maxPickableDays: 30});
+    render(<ExampleTimeRangeSelector maxPickableDays={30} />);
 
     await userEvent.click(screen.getByRole('button', {expanded: false}));
 
@@ -267,11 +285,11 @@ describe('TimeRangeSelector', function () {
   });
 
   it('respects maxPickableDays for arbitrary time ranges', async () => {
-    renderComponent({maxPickableDays: 30});
+    render(<ExampleTimeRangeSelector maxPickableDays={30} />);
 
     await userEvent.click(screen.getByRole('button', {expanded: false}));
 
-    const input = screen.getByRole('textbox');
+    const input = screen.getByRole('searchbox');
     await userEvent.type(input, '3');
 
     // With just the number "3", all unit options should be present
@@ -295,11 +313,11 @@ describe('TimeRangeSelector', function () {
   });
 
   it('cannot select arbitrary relative time ranges with disallowArbitraryRelativeRanges', async () => {
-    renderComponent({disallowArbitraryRelativeRanges: true});
+    render(<ExampleTimeRangeSelector disallowArbitraryRelativeRanges />);
 
     await userEvent.click(screen.getByRole('button', {expanded: false}));
 
-    const input = screen.getByRole('textbox');
+    const input = screen.getByRole('searchbox');
 
     // Search filter still works normally
     await userEvent.type(input, '24');

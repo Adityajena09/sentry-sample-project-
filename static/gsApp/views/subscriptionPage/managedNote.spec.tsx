@@ -4,33 +4,26 @@ import {SubscriptionFixture} from 'getsentry-test/fixtures/subscription';
 import {render, screen} from 'sentry-test/reactTestingLibrary';
 
 import {BillingType} from 'getsentry/types';
-import ManagedNote from 'getsentry/views/subscriptionPage/managedNote';
+import {ManagedNote} from 'getsentry/views/subscriptionPage/managedNote';
 
-describe('ManagedNote', function () {
+describe('ManagedNote', () => {
   const organization = OrganizationFixture();
 
-  it('renders nothing when subscription can self-serve', function () {
-    const subscription = SubscriptionFixture({
-      organization,
-      canSelfServe: true,
-    });
+  it('renders nothing when subscription can self-serve', () => {
+    const subscription = SubscriptionFixture({organization, canSelfServe: true});
 
     const {container} = render(<ManagedNote subscription={subscription} />);
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('renders nothing for VC partner', function () {
+  it('renders nothing for VC partner', () => {
     const subscription = SubscriptionFixture({
       organization,
       canSelfServe: false,
       partner: {
         externalId: 'x123x',
         name: 'Org',
-        partnership: {
-          id: 'VC',
-          displayName: 'XX',
-          supportNote: '',
-        },
+        partnership: {id: 'VC', displayName: 'XX', supportNote: ''},
         isActive: true,
       },
     });
@@ -39,7 +32,7 @@ describe('ManagedNote', function () {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('renders sales message for invoiced subscriptions', function () {
+  it('renders sales message for invoiced subscriptions', () => {
     const subscription = SubscriptionFixture({
       organization,
       canSelfServe: false,
@@ -53,7 +46,7 @@ describe('ManagedNote', function () {
     );
   });
 
-  it('renders sales message for custom price subscriptions', function () {
+  it('renders sales message for custom price subscriptions', () => {
     const subscription = SubscriptionFixture({
       organization,
       canSelfServe: false,
@@ -67,44 +60,14 @@ describe('ManagedNote', function () {
     );
   });
 
-  it('renders GitHub marketplace message for GitHub partner', function () {
-    const subscription = SubscriptionFixture({
-      organization,
-      canSelfServe: false,
-      partner: {
-        externalId: 'x123x',
-        name: 'GitHub Org',
-        partnership: {
-          id: 'GH',
-          displayName: 'GitHub',
-          supportNote: '',
-        },
-        isActive: true,
-      },
-    });
-
-    render(<ManagedNote subscription={subscription} />);
-    expect(screen.getByRole('link')).toHaveAttribute(
-      'href',
-      'https://github.com/marketplace/sentry'
-    );
-    expect(screen.getByTestId('managed-note')).toHaveTextContent(
-      'Visit the GitHub Marketplace to make changes to your subscription.'
-    );
-  });
-
-  it('renders Heroku dashboard message for Heroku partner', function () {
+  it('renders Heroku dashboard message for Heroku partner', () => {
     const subscription = SubscriptionFixture({
       organization,
       canSelfServe: false,
       partner: {
         externalId: 'x123x',
         name: 'Heroku Org',
-        partnership: {
-          id: 'HK',
-          displayName: 'Heroku',
-          supportNote: '',
-        },
+        partnership: {id: 'HK', displayName: 'Heroku', supportNote: ''},
         isActive: true,
       },
     });
@@ -119,11 +82,8 @@ describe('ManagedNote', function () {
     );
   });
 
-  it('renders default support message for other cases', function () {
-    const subscription = SubscriptionFixture({
-      organization,
-      canSelfServe: false,
-    });
+  it('renders default support message for other cases', () => {
+    const subscription = SubscriptionFixture({organization, canSelfServe: false});
 
     render(<ManagedNote subscription={subscription} />);
     expect(screen.getByRole('link')).toHaveAttribute('href', 'mailto:support@sentry.io');

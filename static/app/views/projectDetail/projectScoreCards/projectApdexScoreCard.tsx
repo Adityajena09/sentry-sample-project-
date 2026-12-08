@@ -1,19 +1,23 @@
+import {useQuery} from '@tanstack/react-query';
+
+import {Button} from '@sentry/scraps/button';
+import {Container} from '@sentry/scraps/layout';
+
 import {shouldFetchPreviousPeriod} from 'sentry/components/charts/utils';
-import {Button} from 'sentry/components/core/button';
-import {normalizeDateTimeParams} from 'sentry/components/organizations/pageFilters/parse';
-import {parseStatsPeriod} from 'sentry/components/timeRangeSelector/utils';
+import {normalizeDateTimeParams} from 'sentry/components/pageFilters/parse';
+import {DEFAULT_STATS_PERIOD} from 'sentry/constants';
 import {t} from 'sentry/locale';
 import type {PageFilters} from 'sentry/types/core';
 import type {Organization} from 'sentry/types/organization';
-import {defined} from 'sentry/utils';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {defined} from 'sentry/utils/defined';
 import type {TableData} from 'sentry/utils/discover/discoverQuery';
+import {DiscoverDatasets} from 'sentry/utils/discover/types';
 import {getPeriod} from 'sentry/utils/duration/getPeriod';
-import {useApiQuery} from 'sentry/utils/queryClient';
 import {BigNumberWidgetVisualization} from 'sentry/views/dashboards/widgets/bigNumberWidget/bigNumberWidgetVisualization';
 import {Widget} from 'sentry/views/dashboards/widgets/widget/widget';
 import {getTermHelp, PerformanceTerm} from 'sentry/views/performance/data';
-
-import MissingPerformanceButtons from '../missingFeatureButtons/missingPerformanceButtons';
+import {MissingPerformanceButtons} from 'sentry/views/projectDetail/missingFeatureButtons/missingPerformanceButtons';
 
 import {ActionWrapper} from './actionWrapper';
 
@@ -28,43 +32,31 @@ type Props = {
 const useApdex = (props: Props) => {
   const {organization, selection, isProjectStabilized, hasTransactions, query} = props;
 
-  const isEnabled = !!(
-    organization.features.includes('performance-view') &&
-    isProjectStabilized &&
-    hasTransactions
-  );
-  const {projects, environments: environments, datetime} = selection;
+  const isEnabled = !!(isProjectStabilized && hasTransactions);
+  const {projects, environments, datetime} = selection;
   const {period} = datetime;
 
-  const {start: previousStart} = parseStatsPeriod(
-    getPeriod({period, start: undefined, end: undefined}, {shouldDoublePeriod: true})
-      .statsPeriod!
-  );
-
-  const {start: previousEnd} = parseStatsPeriod(
-    getPeriod({period, start: undefined, end: undefined}, {shouldDoublePeriod: false})
-      .statsPeriod!
-  );
+  const doubledPeriod = getPeriod(
+    {period, start: undefined, end: undefined},
+    {shouldDoublePeriod: true}
+  ).statsPeriod;
 
   const commonQuery = {
     environment: environments,
-    project: projects.map(proj => String(proj)),
-    field: ['apdex()'],
-    query: ['event.type:transaction count():>0', query].join(' ').trim(),
+    project: projects.map(String),
+    field: ['apdex(span.duration,300)'],
+    query: ['is_transaction:true count():>0', query].join(' ').trim(),
+    dataset: DiscoverDatasets.SPANS,
   };
 
-  const currentQuery = useApiQuery<TableData>(
-    [
-      `/organizations/${organization.slug}/events/`,
-      {
-        query: {
-          ...commonQuery,
-          ...normalizeDateTimeParams(datetime),
-        },
-      },
-    ],
-    {staleTime: Infinity, enabled: isEnabled}
-  );
+  const currentQuery = useQuery({
+    ...apiOptions.as<TableData>()('/organizations/$organizationIdOrSlug/events/', {
+      path: {organizationIdOrSlug: organization.slug},
+      query: {...commonQuery, ...normalizeDateTimeParams(datetime)},
+      staleTime: Infinity,
+    }),
+    enabled: isEnabled,
+  });
 
   const isPreviousPeriodEnabled = shouldFetchPreviousPeriod({
     start: datetime.start,
@@ -72,22 +64,18 @@ const useApdex = (props: Props) => {
     period: datetime.period,
   });
 
-  const previousQuery = useApiQuery<TableData>(
-    [
-      `/organizations/${organization.slug}/events/`,
-      {
-        query: {
-          ...commonQuery,
-          start: previousStart,
-          end: previousEnd,
-        },
+  const previousQuery = useQuery({
+    ...apiOptions.as<TableData>()('/organizations/$organizationIdOrSlug/events/', {
+      path: {organizationIdOrSlug: organization.slug},
+      query: {
+        ...commonQuery,
+        statsPeriodStart: doubledPeriod,
+        statsPeriodEnd: period ?? DEFAULT_STATS_PERIOD,
       },
-    ],
-    {
       staleTime: Infinity,
-      enabled: isEnabled && isPreviousPeriodEnabled,
-    }
-  );
+    }),
+    enabled: isEnabled && isPreviousPeriodEnabled,
+  });
 
   return {
     data: currentQuery.data,
@@ -102,14 +90,15 @@ const useApdex = (props: Props) => {
   };
 };
 
-function ProjectApdexScoreCard(props: Props) {
+export function ProjectApdexScoreCard(props: Props) {
   const {organization, hasTransactions} = props;
 
   const {data, previousData, isLoading, error, refetch} = useApdex(props);
 
-  const apdex = Number(data?.data?.[0]?.['apdex()']) || undefined;
+  const apdex = Number(data?.data?.[0]?.['apdex(span.duration,300)']) || undefined;
 
-  const previousApdex = Number(previousData?.data?.[0]?.['apdex()']) || undefined;
+  const previousApdex =
+    Number(previousData?.data?.[0]?.['apdex(span.duration,300)']) || undefined;
 
   const cardTitle = t('Apdex');
 
@@ -117,7 +106,7 @@ function ProjectApdexScoreCard(props: Props) {
 
   const Title = <Widget.WidgetTitle title={cardTitle} />;
 
-  if (!hasTransactions || !organization.features.includes('performance-view')) {
+  if (!hasTransactions) {
     return (
       <Widget
         Title={Title}
@@ -150,7 +139,11 @@ function ProjectApdexScoreCard(props: Props) {
             </Button>
           </Widget.WidgetToolbar>
         }
-        Visualization={<Widget.WidgetError error={error} />}
+        Visualization={
+          <Container position="absolute" inset={0}>
+            <Widget.WidgetError error={error} />
+          </Container>
+        }
       />
     );
   }
@@ -167,7 +160,7 @@ function ProjectApdexScoreCard(props: Props) {
         <BigNumberWidgetVisualization
           value={apdex}
           previousPeriodValue={previousApdex}
-          field="apdex()"
+          field="apdex(span.duration,300)"
           type="number"
           unit={null}
           preferredPolarity="+"
@@ -176,5 +169,3 @@ function ProjectApdexScoreCard(props: Props) {
     />
   );
 }
-
-export default ProjectApdexScoreCard;

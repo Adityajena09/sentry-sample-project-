@@ -7,14 +7,17 @@ from abc import abstractmethod
 from datetime import datetime
 from typing import Any
 
+from sentry.constants import ObjectStatus
 from sentry.hybridcloud.rpc.pagination import RpcPaginationArgs, RpcPaginationResult
 from sentry.hybridcloud.rpc.service import RpcService, rpc_method
 from sentry.integrations.services.integration import RpcIntegration, RpcOrganizationIntegration
 from sentry.integrations.services.integration.model import (
+    RpcAccessToken,
     RpcIntegrationExternalProject,
     RpcIntegrationIdentityContext,
     RpcOrganizationContext,
     RpcOrganizationContextList,
+    RpcScmRepoSyncState,
 )
 from sentry.silo.base import SiloMode
 
@@ -80,6 +83,7 @@ class IntegrationService(RpcService):
         organization_id: int | None = None,
         organization_integration_id: int | None = None,
         status: int | None = None,
+        using_replica: bool = False,
     ) -> RpcIntegration | None:
         """
         Returns an RpcIntegration using either the id or a combination of the provider and external_id
@@ -99,11 +103,26 @@ class IntegrationService(RpcService):
         has_grace_period: bool | None = None,
         grace_period_expired: bool | None = None,
         limit: int | None = None,
+        name: str | None = None,
+        using_replica: bool = False,
     ) -> list[RpcOrganizationIntegration]:
         """
         Returns all RpcOrganizationIntegrations from the matching kwargs.
         If providers is set, it will also be filtered by the integration providers set in the list.
         If has_grace_period is set, it will filter by whether the grace_period is null or not.
+        """
+
+    @rpc_method
+    @abstractmethod
+    def get_organization_ids_with_providers(
+        self,
+        *,
+        providers: list[str],
+        status: int | None = None,
+    ) -> list[int]:
+        """
+        Returns distinct organization IDs that have an integration with one of the given providers.
+        Lightweight alternative to get_organization_integrations when only org IDs are needed.
         """
 
     @rpc_method
@@ -117,6 +136,31 @@ class IntegrationService(RpcService):
             integration_id=integration_id, organization_id=organization_id, limit=1
         )
         return ois[0] if len(ois) > 0 else None
+
+    @rpc_method
+    @abstractmethod
+    def start_grace_period_for_provider(
+        self,
+        *,
+        organization_id: int,
+        provider: str,
+        grace_period_end: datetime,
+        status: int | None = ObjectStatus.ACTIVE,
+        skip_oldest: bool = False,
+    ) -> list[RpcOrganizationIntegration]:
+        """
+        Start grace period for all OrganizationIntegrations of a given provider for an organization
+
+        Args:
+            organization_id (int): The Organization whose OrganizationIntegrations will be grace perioded
+            provider (str): The provider key - e.g. "github"
+            grace_period_end (datetime): The grace period end date
+            status (int, optional): The status of the OrganizationIntegrations. Defaults to ObjectStatus.ACTIVE. Put None to include all statuses.
+            skip_oldest (bool, optional): Flag for if we want to skip grace period for the oldest OrganizationIntegration per Integration. Defaults to False.
+
+        Returns:
+            list[RpcOrganizationIntegration]: The updated OrganizationIntegrations
+        """
 
     @rpc_method
     @abstractmethod
@@ -270,6 +314,90 @@ class IntegrationService(RpcService):
         identity_provider_external_id: str | None = None,
     ) -> RpcIntegrationIdentityContext:
         pass
+
+    @rpc_method
+    @abstractmethod
+    def refresh_github_access_token(
+        self, *, integration_id: int, organization_id: int
+    ) -> RpcIntegration | None:
+        pass
+
+    @rpc_method
+    @abstractmethod
+    def get_access_token(
+        self, *, integration_id: int, organization_id: int, force_refresh: bool = False
+    ) -> RpcAccessToken | None:
+        """Return an access token for the integration's provider, minted or refreshed in control.
+
+        For callers outside control that hand the token on: they can't mint or refresh one, and
+        can't retry after a 401, so the token has at least five minutes left. A GitLab instance
+        can configure tokens that last under ten minutes; those have at least half their
+        lifetime left instead. For a new token once ``expires_at`` passes, call this again.
+        Supports GitHub, GitHub Enterprise, Cursor Origin, GitLab and Linear.
+        ``force_refresh`` obtains a replacement for a rejected Linear token; other providers
+        do not support forced renewal through this method and return None when requested.
+
+        None when the organization has no active install of an active integration with that id
+        from one of those providers, or when there's no token to give (the provider refused or
+        failed, or a GitLab install has no identity to take one from).
+        """
+
+    @rpc_method
+    @abstractmethod
+    def refresh_github_permissions(
+        self, *, integration_id: int, organization_id: int
+    ) -> RpcIntegration | None:
+        """Re-read what a GitHub App installation grants, from any silo.
+
+        Reads ``GET /app/installations/{id}`` with the app's JWT, without minting
+        or rotating the installation token, and returns the integration with
+        the new ``metadata["permissions"]`` and ``metadata["last_refresh_at"]``.
+
+        Org-scoped like ``refresh_github_access_token``: the caller has to name
+        an organization the install is actually linked to. The read itself is
+        authed with the app's own JWT and would work without one, but reaching
+        an installation through an integration id alone is not a door we want
+        open.
+
+        None when the integration is missing, not GitHub, not active, or not
+        installed on that organization.
+        """
+
+    @rpc_method
+    @abstractmethod
+    def get_scm_repo_sync_state(
+        self,
+        *,
+        organization_id: int,
+        providers: list[str],
+        sync_integration_ids: list[int] | None = None,
+    ) -> RpcScmRepoSyncState:
+        """Whether supported SCM is connected, and sync state for the selected active integrations.
+
+        With no IDs supplied, check syncs for all active integrations from these providers.
+        """
+
+    @rpc_method
+    @abstractmethod
+    def get_gcp_service_account_email(
+        self,
+        *,
+        organization_id: int,
+    ) -> str | None:
+        pass
+
+    @rpc_method
+    @abstractmethod
+    def get_jira_integration_by_client_key(
+        self,
+        *,
+        client_key: str,
+    ) -> RpcIntegration | None:
+        """
+        Returns the Jira integration for a Connect clientKey, including one already
+        rekeyed to its cloud ID. Temporary, for Connect requests while Jira integrations
+        move to cloud ID keys.
+        """
 
 
 integration_service = IntegrationService.create_delegation()

@@ -1,22 +1,14 @@
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
-import type {Organization} from 'sentry/types/organization';
-import withOrganizations from 'sentry/utils/withOrganizations';
+import {useStore} from 'zustand';
 
-import NotificationSettings from './notificationSettings';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {OrganizationsStore} from 'sentry/stores/organizationsStore';
 
-interface NotificationSettingsControllerProps extends RouteComponentProps {
-  organizations: Organization[];
-  organizationsLoading?: boolean;
-}
+import {NotificationSettings} from './notificationSettings';
 
-export function NotificationSettingsController({
-  organizationsLoading,
-}: NotificationSettingsControllerProps) {
-  if (organizationsLoading) {
+export default function NotificationSettingsController() {
+  const loaded = useStore(OrganizationsStore, state => state.loaded);
+  if (!loaded) {
     return <LoadingIndicator />;
   }
   return <NotificationSettings />;
 }
-
-export default withOrganizations(NotificationSettingsController);

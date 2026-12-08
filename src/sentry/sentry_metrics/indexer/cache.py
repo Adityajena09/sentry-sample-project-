@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import random
 from collections.abc import Collection, Iterable, Mapping, MutableMapping, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from django.conf import settings
 from django.core.cache import caches
@@ -75,7 +75,7 @@ class StringIndexerCache:
 
         return f"indexer:{self.partition_key}:{namespace}:org:str:{use_case_id}:{hashed}"
 
-    def _make_cache_val(self, val: int, timestamp: int):
+    def _make_cache_val(self, val: int, timestamp: int) -> str:
         return f"{val}:{timestamp}"
 
     def _format_results(
@@ -84,10 +84,10 @@ class StringIndexerCache:
         """
         Takes in keys formatted like "use_case_id:org_id:string", and results that have the
         internally used hashed key such as:
-            {"indexer:org:str:transactions:b0a0e436f6fa42b9e33e73befbdbb9ba": 2}
+            {"indexer:org:str:sessions:b0a0e436f6fa42b9e33e73befbdbb9ba": 2}
         and returns results that replace the hashed internal key with the externally
         used key:
-            {"transactions:3:a": 2}
+            {"sessions:3:a": 2}
         """
         formatted: MutableMapping[str, int | None] = {}
         for key in keys:
@@ -104,10 +104,10 @@ class StringIndexerCache:
         """
         Takes in keys formatted like "use_case_id:org_id:string", and results that have the
         internally used hashed key such as:
-            {"indexer:org:str:transactions:b0a0e436f6fa42b9e33e73befbdbb9ba": 2}
+            {"indexer:org:str:sessions:b0a0e436f6fa42b9e33e73befbdbb9ba": 2}
         and returns results that replace the hashed internal key with the externally
         used key:
-            {"transactions:3:a": 2}
+            {"sessions:3:a": 2}
         """
         formatted: MutableMapping[str, int | None] = {}
         for key in keys:
@@ -117,7 +117,7 @@ class StringIndexerCache:
         return formatted
 
     def _is_valid_timestamp(self, timestamp: str) -> bool:
-        return int(timestamp) >= int((datetime.utcnow() - timedelta(hours=3)).timestamp())
+        return int(timestamp) >= int((datetime.now(UTC) - timedelta(hours=3)).timestamp())
 
     def _validate_result(self, result: str | None) -> int | None:
         if result is None:
@@ -150,7 +150,7 @@ class StringIndexerCache:
             metrics.incr(_INDEXER_CACHE_DOUBLE_WRITE_METRIC)
             self.cache.set(
                 key=self._make_namespaced_cache_key(namespace, key),
-                value=self._make_cache_val(value, int(datetime.utcnow().timestamp())),
+                value=self._make_cache_val(value, int(datetime.now(UTC).timestamp())),
                 timeout=self.randomized_ttl,
                 version=self.version,
             )
@@ -180,7 +180,7 @@ class StringIndexerCache:
         self.cache.set_many(cache_key_values, timeout=self.randomized_ttl, version=self.version)
         if options.get(NAMESPACED_WRITE_FEAT_FLAG):
             metrics.incr(_INDEXER_CACHE_DOUBLE_WRITE_METRIC)
-            timestamp = int(datetime.utcnow().timestamp())
+            timestamp = int(datetime.now(UTC).timestamp())
             namespaced_cache_key_values = {
                 self._make_namespaced_cache_key(namespace, k): self._make_cache_val(v, timestamp)
                 for k, v in key_values.items()

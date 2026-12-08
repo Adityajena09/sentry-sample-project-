@@ -1,16 +1,17 @@
 // Import to ensure echarts components are loaded.
-import './components/markPoint';
+import 'echarts/lib/component/markPoint';
 
 import {useMemo} from 'react';
-import {useTheme} from '@emotion/react';
 import type {GridComponentOption} from 'echarts';
 import set from 'lodash/set';
 
-import type {BaseChartProps} from 'sentry/components/charts/baseChart';
+import {useResolvedTheme} from '@sentry/scraps/theme';
+
 import type {SeriesDataUnit} from 'sentry/types/echarts';
 import {formatAbbreviatedNumber} from 'sentry/utils/formatters';
 
 import {BarChart, type BarChartProps, type BarChartSeries} from './barChart';
+import type {BaseChartProps} from './baseChart';
 
 function makeBaseChartOptions({
   animateBars,
@@ -24,6 +25,8 @@ function makeBaseChartOptions({
   yAxisOptions,
   showXAxisLine,
   xAxisLineColor,
+  tooltip,
+  yAxisMax,
 }: {
   animateBars: boolean;
   height: number;
@@ -34,22 +37,26 @@ function makeBaseChartOptions({
   hideDelay?: number;
   labelYAxisExtents?: boolean;
   showMarkLineLabel?: boolean;
+  tooltip?: BaseChartProps['tooltip'];
   tooltipFormatter?: (value: number) => string;
+  yAxisMax?: number;
   yAxisOptions?: BarChartProps['yAxis'];
 }): Omit<BarChartProps, 'series' | 'barOpacity'> {
   return {
-    tooltip: {
-      trigger: 'axis',
-      hideDelay,
-      valueFormatter: tooltipFormatter
-        ? (value: number) => tooltipFormatter(value)
-        : undefined,
-    },
+    tooltip:
+      tooltip === null
+        ? null
+        : {
+            trigger: 'axis',
+            hideDelay,
+            valueFormatter: tooltipFormatter
+              ? (value: number) => tooltipFormatter(value)
+              : undefined,
+            ...tooltip,
+          },
     yAxis: {
-      max: getYAxisMaxFn(height),
-      splitLine: {
-        show: false,
-      },
+      max: yAxisMax ?? getYAxisMaxFn(height),
+      splitLine: {show: false},
       ...yAxisOptions,
     },
     grid: grid ?? {
@@ -58,44 +65,24 @@ function makeBaseChartOptions({
       top: labelYAxisExtents || showMarkLineLabel ? 6 : 0,
       bottom: labelYAxisExtents || showMarkLineLabel ? 4 : 0,
       left: markLineLabelSide === 'left' ? (showMarkLineLabel ? 35 : 4) : 0,
-      right: markLineLabelSide === 'right' ? (showMarkLineLabel ? 25 : 4) : 0,
+      right: markLineLabelSide === 'right' ? (showMarkLineLabel ? 35 : 4) : 0,
     },
     xAxis: {
       axisLine: showXAxisLine
         ? {
             show: true,
-            lineStyle: {
-              color: xAxisLineColor,
-            },
+            lineStyle: {color: xAxisLineColor},
             onZero: false, // Enables offset for x-axis line
           }
         : {show: false},
-      axisTick: {
-        show: false,
-        alignWithLabel: true,
-      },
+      axisTick: {show: false, alignWithLabel: true},
       offset: showXAxisLine ? -1 : 0,
-      axisLabel: {
-        show: false,
-      },
-      axisPointer: {
-        type: 'line' as const,
-        label: {
-          show: false,
-        },
-        lineStyle: {
-          width: 0,
-        },
-      },
+      axisLabel: {show: false},
+      axisPointer: {type: 'line' as const, label: {show: false}, lineStyle: {width: 0}},
     },
     options: animateBars
-      ? {
-          animation: true,
-          animationEasing: 'circularOut',
-        }
-      : {
-          animation: false,
-        },
+      ? {animation: true, animationEasing: 'circularOut'}
+      : {animation: false},
   };
 }
 
@@ -115,11 +102,7 @@ function makeLabelYAxisOptions(tooltipFormatter: Props['tooltipFormatter']) {
   };
 }
 
-const noLabelYAxisOptions = {
-  axisLabel: {
-    show: false,
-  },
-};
+const noLabelYAxisOptions = {axisLabel: {show: false}};
 
 interface Props extends Omit<BaseChartProps, 'css' | 'colors' | 'series' | 'height'> {
   /**
@@ -209,9 +192,16 @@ interface Props extends Omit<BaseChartProps, 'css' | 'colors' | 'series' | 'heig
    * Whether timestamps are should be shown in UTC or local timezone.
    */
   utc?: boolean;
+
+  /**
+   * Ceiling of the y-axis. By default the axis scales to the data and rounds a
+   * maximum below ten up to ten, which draws the same value at different heights in
+   * two charts. Set this to draw several charts to one scale.
+   */
+  yAxisMax?: number;
 }
 
-export function getYAxisMaxFn(height: number) {
+function getYAxisMaxFn(height: number) {
   return (value: {max: number; min: number}) => {
     // This keeps small datasets from looking 'scary'
     // by having full bars for < 10 values.
@@ -244,19 +234,14 @@ function updateDataItemBorderRadius(
     const isLastStackedItem = lastNonZeroIndex === serieIndex;
 
     if (allAreZero || isLastStackedItem) {
-      return {
-        ...dataItem,
-        itemStyle: {
-          borderRadius: [1, 1, 0, 0],
-        },
-      };
+      return {...dataItem, itemStyle: {borderRadius: [1, 1, 0, 0]}};
     }
 
     return dataItem;
   });
 }
 
-function MiniBarChart({
+export function MiniBarChart({
   animateBars = false,
   barOpacity = 0.6,
   emphasisColors,
@@ -272,12 +257,14 @@ function MiniBarChart({
   showXAxisLine = false,
   height,
   grid,
+  tooltip,
+  yAxisMax,
   ...props
 }: Props) {
-  const theme = useTheme();
-  const xAxisLineColor: string = theme.gray200;
+  const theme = useResolvedTheme();
+  const xAxisLineColor = theme.tokens.border.transparent.neutral.muted;
 
-  const updatedSeries: BarChartSeries[] = useMemo(() => {
+  const updatedSeries = useMemo(() => {
     if (!series?.length) {
       return [];
     }
@@ -288,19 +275,19 @@ function MiniBarChart({
 
     const colorList = Array.isArray(colors)
       ? colors
-      : [theme.gray200, theme.purple300, theme.purple300];
+      : [
+          theme.tokens.dataviz.semantic.neutral,
+          theme.tokens.dataviz.semantic.accent,
+          theme.tokens.dataviz.semantic.accent,
+        ];
 
     for (let i = 0; i < series.length; i++) {
       const original = series[i]!;
-      const updated: BarChartSeries = {
-        ...original,
-        cursor: 'normal',
-        type: 'bar',
-      };
+      const updated: BarChartSeries = {...original, cursor: 'normal', type: 'bar'};
 
       if (i === 0) {
         updated.barMinHeight = 1;
-        if (stacked === false) {
+        if (!stacked) {
           updated.barGap = '-100%';
         }
       }
@@ -319,7 +306,14 @@ function MiniBarChart({
       chartSeries.push(updated);
     }
     return chartSeries;
-  }, [series, emphasisColors, stacked, colors, theme.gray200, theme.purple300]);
+  }, [
+    series,
+    emphasisColors,
+    stacked,
+    colors,
+    theme.tokens.dataviz.semantic.neutral,
+    theme.tokens.dataviz.semantic.accent,
+  ]);
 
   const chartOptions = useMemo(() => {
     const yAxisOptions = labelYAxisExtents
@@ -338,6 +332,8 @@ function MiniBarChart({
       yAxisOptions,
       showXAxisLine,
       xAxisLineColor,
+      tooltip,
+      yAxisMax,
     });
 
     return options;
@@ -350,8 +346,10 @@ function MiniBarChart({
     markLineLabelSide,
     showMarkLineLabel,
     showXAxisLine,
+    tooltip,
     tooltipFormatter,
     xAxisLineColor,
+    yAxisMax,
   ]);
 
   return (
@@ -365,5 +363,3 @@ function MiniBarChart({
     />
   );
 }
-
-export default MiniBarChart;

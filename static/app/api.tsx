@@ -1,25 +1,33 @@
 import * as Sentry from '@sentry/react';
 import Cookies from 'js-cookie';
-import * as qs from 'query-string';
 
-import {redirectToProject} from 'sentry/actionCreators/redirectToProject';
-import {openSudo} from 'sentry/actionCreators/sudoModal';
-import {EXPERIMENTAL_SPA} from 'sentry/constants';
+import {openSudo} from './actionCreators/sudoModal';
 import {
-  PROJECT_MOVED,
+  PRIMARY_EMAIL_VERIFICATION_REQUIRED,
+  STAFF_REQUIRED,
   SUDO_REQUIRED,
   SUPERUSER_REQUIRED,
-} from 'sentry/constants/apiErrorCodes';
-import controlsilopatterns from 'sentry/data/controlsiloUrlPatterns';
-import {metric} from 'sentry/utils/analytics';
-import {browserHistory} from 'sentry/utils/browserHistory';
-import {isDemoModeActive} from 'sentry/utils/demoMode';
-import getCsrfToken from 'sentry/utils/getCsrfToken';
-import {uniqueId} from 'sentry/utils/guid';
-import RequestError from 'sentry/utils/requestError/requestError';
-import {sanitizePath} from 'sentry/utils/requestError/sanitizePath';
+} from './constants/apiErrorCodes';
+import type {ApiResult, ResponseMeta} from './types/api';
+import {isSimilarOrigin} from './utils/api/isSimilarOrigin';
+import {resolveHostname} from './utils/api/resolveHostname';
+import {isDemoModeActive} from './utils/demoMode';
+import {getCsrfToken} from './utils/getCsrfToken';
+import {uniqueId} from './utils/guid';
+import {RequestError} from './utils/requestError/requestError';
+import {sanitizePath} from './utils/requestError/sanitizePath';
+import {testableWindowLocation} from './utils/testableWindowLocation';
+import * as qs from './utils/url/qs';
+import {EXPERIMENTAL_SPA} from './constants';
 
-import ConfigStore from './stores/configStore';
+type ApiNavigate = (to: string, options: {replace: boolean}) => void;
+
+let apiNavigate: ApiNavigate | null = null;
+
+/** App bootstrap provides navigation for API auth redirects that run outside React. */
+export function setApiNavigate(navigate: ApiNavigate) {
+  apiNavigate = navigate;
+}
 
 export class Request {
   /**
@@ -43,40 +51,15 @@ export class Request {
   }
 
   cancel() {
+    // Cancelled requests stay in `activeRequests`, so `Client.clear()` can
+    // cancel the same request more than once. Only count the first abort.
+    if (this.alive) {
+      Sentry.metrics.count('ui.api-request.abort', 1);
+    }
     this.alive = false;
     this.aborter?.abort();
-    metric('app.api.request-abort', 1);
   }
 }
-
-export type ApiResult<Data = any> = [
-  data: Data,
-  statusText: string | undefined,
-  resp: ResponseMeta | undefined,
-];
-
-export type ResponseMeta<R = any> = {
-  /**
-   * Get a header value from the response
-   */
-  getResponseHeader: (header: string) => string | null;
-  /**
-   * The response body decoded from json
-   */
-  responseJSON: R;
-  /**
-   * The string value of the response
-   */
-  responseText: string;
-  /**
-   * The response status code
-   */
-  status: Response['status'];
-  /**
-   * The response status code text
-   */
-  statusText: Response['statusText'];
-};
 
 /**
  * Check if the requested method does not require CSRF tokens
@@ -87,57 +70,48 @@ function csrfSafeMethod(method?: string): boolean {
 }
 
 /**
- * Check if we a request is going to the same or similar origin.
- * similar origins are those that share an ancestor. Example `sentry.sentry.io` and `us.sentry.io`
- * are similar origins, but sentry.sentry.io and sentry.example.io are not.
+ * The server derives `next` on the SSO login URL from the Referer header. API
+ * requests usually go to a different (region) origin than the page, so
+ * browsers strip the Referer down to the origin and `next` ends up pointing at
+ * `/`. Replace it with the page the user is actually on. The login view still
+ * validates `next` before redirecting. A missing or unparseable login URL is
+ * returned unchanged.
  */
-export function isSimilarOrigin(target: string, origin: string): boolean {
-  const targetUrl = new URL(target, origin);
-  const originUrl = new URL(origin);
-  // If one of the domains is a child of the other.
-  if (
-    originUrl.hostname.endsWith(targetUrl.hostname) ||
-    targetUrl.hostname.endsWith(originUrl.hostname)
-  ) {
-    return true;
+export function withCurrentPageAsNext(loginUrl: string): string {
+  if (!loginUrl) {
+    return loginUrl;
   }
-  // Check if the target and origin are on sibiling subdomains.
-  const targetHost = targetUrl.hostname.split('.');
-  const originHost = originUrl.hostname.split('.');
-
-  // Remove the subdomains. If don't have at least 2 segments we aren't subdomains.
-  targetHost.shift();
-  originHost.shift();
-  if (targetHost.length < 2 || originHost.length < 2) {
-    return false;
+  try {
+    const url = new URL(loginUrl, window.location.origin);
+    url.searchParams.set('next', window.location.href);
+    return url.toString();
+  } catch {
+    return loginUrl;
   }
-  return targetHost.join('.') === originHost.join('.');
 }
-
-// TODO: Need better way of identifying anonymous pages that don't trigger redirect
-const ALLOWED_ANON_PAGES = [
-  /^\/accept\//,
-  /^\/share\//,
-  /^\/auth\/login\//,
-  /^\/join-request\//,
-  /^\/unsubscribe\//,
-];
 
 /**
  * Return true if we should skip calling the normal error handler
  */
-const globalErrorHandlers: Array<
-  (resp: ResponseMeta, options: RequestOptions) => boolean
-> = [];
+export type ApiErrorHandler = (
+  response: ResponseMeta,
+  options: Readonly<RequestOptions>
+) => boolean;
+
+const globalErrorHandlers = new Set<ApiErrorHandler>();
+
+export function registerApiErrorHandler(handler: ApiErrorHandler) {
+  globalErrorHandlers.add(handler);
+
+  return () => {
+    globalErrorHandlers.delete(handler);
+  };
+}
 
 export const initApiClientErrorHandling = () =>
-  globalErrorHandlers.push((resp: ResponseMeta, options: RequestOptions) => {
-    const pageAllowsAnon = ALLOWED_ANON_PAGES.find(regex =>
-      regex.test(window.location.pathname)
-    );
-
+  registerApiErrorHandler((resp: ResponseMeta, options: RequestOptions) => {
     // Ignore error unless it is a 401
-    if (!resp || resp.status !== 401 || pageAllowsAnon) {
+    if (resp?.status !== 401) {
       return false;
     }
     if (resp && options.allowAuthError && resp.status === 401) {
@@ -152,6 +126,7 @@ export const initApiClientErrorHandling = () =>
     if (
       [
         'sudo-required',
+        PRIMARY_EMAIL_VERIFICATION_REQUIRED,
         'ignore',
         '2fa-required',
         'app-connect-authentication-error',
@@ -162,12 +137,12 @@ export const initApiClientErrorHandling = () =>
 
     // If user must login via SSO, redirect to org login page
     if (code === 'sso-required') {
-      window.location.assign(extra.loginUrl);
+      testableWindowLocation.assign(withCurrentPageAsNext(extra.loginUrl));
       return true;
     }
 
     if (code === 'member-disabled-over-limit') {
-      browserHistory.replace(extra.next);
+      apiNavigate?.(extra.next, {replace: true});
       return true;
     }
 
@@ -177,7 +152,7 @@ export const initApiClientErrorHandling = () =>
     }
 
     if (EXPERIMENTAL_SPA) {
-      browserHistory.replace('/auth/login/');
+      apiNavigate?.('/auth/login/', {replace: true});
     } else {
       window.location.reload();
     }
@@ -190,7 +165,7 @@ export const initApiClientErrorHandling = () =>
 function buildRequestUrl(baseUrl: string, path: string, options: RequestOptions) {
   let params: string;
   try {
-    params = qs.stringify(options.query ?? []);
+    params = qs.stringify(options.query);
   } catch (err) {
     Sentry.withScope(scope => {
       scope.setExtra('path', path);
@@ -214,34 +189,9 @@ function buildRequestUrl(baseUrl: string, path: string, options: RequestOptions)
   return fullUrl;
 }
 
-/**
- * Check if the API response says project has been renamed.  If so, redirect
- * user to new project slug
- */
-// TODO(ts): refine this type later
-export function hasProjectBeenRenamed(response: ResponseMeta) {
-  const code = response?.responseJSON?.detail?.code;
-
-  // XXX(billy): This actually will never happen because we can't intercept the 302
-  // jQuery ajax will follow the redirect by default...
-  //
-  // TODO(epurkhiser): We use fetch now, is the above comment still true?
-  if (code !== PROJECT_MOVED) {
-    return false;
-  }
-
-  const slug = response?.responseJSON?.detail?.extra?.slug;
-
-  redirectToProject(slug);
-  return true;
-}
-
-// TODO(ts): move this somewhere
-export type APIRequestMethod = 'POST' | 'GET' | 'DELETE' | 'PUT';
-
 type FunctionCallback<Args extends any[] = any[]> = (...args: Args) => void;
 
-export type RequestCallbacks = {
+type RequestCallbacks = {
   /**
    * Callback for the request completing (success or error)
    */
@@ -278,7 +228,7 @@ export type RequestOptions = RequestCallbacks & {
   /**
    * The HTTP method to use when making the API request
    */
-  method?: APIRequestMethod;
+  method?: 'DELETE' | 'GET' | 'PATCH' | 'POST' | 'PUT';
   /**
    * Because of the async nature of API requests, errors will happen outside of
    * the stack that initated the request. a preservedError can be passed to
@@ -336,6 +286,7 @@ export class Client {
   };
 
   constructor(options: ClientOptions = {}) {
+    // eslint-disable-next-line @sentry/no-relative-api-url -- buildRequestUrl() resolves the host
     this.baseUrl = options.baseUrl ?? '/api/0';
     this.headers = options.headers ?? Client.JSON_HEADERS;
     this.activeRequests = {};
@@ -350,22 +301,14 @@ export class Client {
     return (...args: T) => {
       const req = this.activeRequests[id];
 
-      if (cleanup === true) {
+      if (cleanup) {
         delete this.activeRequests[id];
       }
 
       if (!req?.alive) {
-        return undefined;
+        return;
       }
 
-      // Check if API response is a 302 -- means project slug was renamed and user
-      // needs to be redirected
-      // @ts-expect-error TS(2556): A spread argument must either have a tuple type or... Remove this comment to see the full error message
-      if (hasProjectBeenRenamed(...args)) {
-        return undefined;
-      }
-
-      // Call success callback
       return func?.apply(req, args);
     };
   }
@@ -384,18 +327,31 @@ export class Client {
     errorThrown: string
   ) {
     const code = response?.responseJSON?.detail?.code;
-    const isSudoRequired = code === SUDO_REQUIRED || code === SUPERUSER_REQUIRED;
+    const accessModes: Partial<Record<string, 'sudo' | 'staff' | 'superuser'>> = {
+      [SUDO_REQUIRED]: 'sudo',
+      [STAFF_REQUIRED]: 'staff',
+      [SUPERUSER_REQUIRED]: 'superuser',
+    };
+    const accessMode =
+      code && Object.hasOwn(accessModes, code) ? accessModes[code] : undefined;
 
     let didSuccessfullyRetry = false;
 
-    if (isSudoRequired) {
+    if (accessMode) {
+      const extra = response?.responseJSON?.detail?.extra;
       openSudo({
-        isSuperuser: code === SUPERUSER_REQUIRED,
-        sudo: code === SUDO_REQUIRED,
+        accessMode,
+        orgSlug: extra?.orgSlug,
         retryRequest: async () => {
           try {
-            const data = await this.requestPromise(path, requestOptions);
-            requestOptions.success?.(data);
+            // Forward the retry's own response rather than just its body, so
+            // callers still see the real status code and headers after a sudo
+            // prompt interrupts the original request.
+            const [retryData, retryTextStatus, retryResponse] = await this.requestPromise(
+              path,
+              {...requestOptions, includeAllArgs: true}
+            );
+            requestOptions.success?.(retryData, retryTextStatus, retryResponse);
             didSuccessfullyRetry = true;
           } catch (err) {
             requestOptions.error?.(err);
@@ -419,7 +375,8 @@ export class Client {
   /**
    * Initiate a request to the backend API.
    *
-   * Consider using `requestPromise` for the async Promise version of this method.
+   * @deprecated Use `useQuery` with `apiOptions`, or `useMutation` with `fetchMutation` instead.
+   * See https://develop.sentry.dev/frontend/network-requests/ for more.
    */
   request(path: string, options: Readonly<RequestOptions> = {}): Request {
     const method = options.method || (options.data ? 'POST' : 'GET');
@@ -444,9 +401,20 @@ export class Client {
     }
 
     const id = uniqueId();
-    const startMarker = `api-request-start-${id}`;
+    const startTime = performance.now();
+    const url = sanitizePath(path);
 
-    metric.mark({name: startMarker});
+    const recordRequestMetric = (outcome: 'success' | 'error', status?: number) => {
+      // Skip requests cancelled while in flight (e.g. with `skipAbort`), which
+      // are already counted as aborts
+      if (!this.activeRequests[id]?.alive) {
+        return;
+      }
+      Sentry.metrics.distribution('ui.api-request', performance.now() - startTime, {
+        unit: 'millisecond',
+        attributes: {status, outcome, url, method},
+      });
+    };
 
     /**
      * Called when the request completes with a 2xx status
@@ -456,11 +424,7 @@ export class Client {
       textStatus: string,
       responseData: any
     ) => {
-      metric.measure({
-        name: 'app.api.request-success',
-        start: startMarker,
-        data: {status: resp?.status},
-      });
+      recordRequestMetric('success', resp?.status);
       if (options.success !== undefined) {
         this.wrapCallback<[any, string, ResponseMeta]>(id, options.success)(
           responseData,
@@ -478,12 +442,6 @@ export class Client {
       textStatus: string,
       errorThrown: string
     ) => {
-      metric.measure({
-        name: 'app.api.request-error',
-        start: startMarker,
-        data: {status: resp?.status},
-      });
-
       this.handleRequestError(
         {id, path, requestOptions: options},
         resp,
@@ -532,6 +490,11 @@ export class Client {
     fetchRequest
       .then(
         async response => {
+          if (response === undefined) {
+            // For some reason, response is undefined? Throw to the error path.
+            throw new Error('Response is undefined');
+          }
+
           // The Response's body can only be resolved/used at most once.
           // So we clone the response so we can resolve the body content as text content.
           // Response objects need to be cloned before its body can be used.
@@ -546,7 +509,7 @@ export class Client {
           // Try to get text out of the response no matter the status
           try {
             responseText = await response.text();
-          } catch (error) {
+          } catch (error: any) {
             twoHundredErrorReason = 'Failed awaiting response.text()';
             ok = false;
             if (error.name === 'AbortError') {
@@ -565,7 +528,7 @@ export class Client {
           if (status !== 204 && !isStatus3XX) {
             try {
               responseJSON = JSON.parse(responseText);
-            } catch (error) {
+            } catch (error: any) {
               twoHundredErrorReason = 'Failed trying to parse responseText';
               if (error.name === 'AbortError') {
                 ok = false;
@@ -628,10 +591,13 @@ export class Client {
               });
             }
 
-            const shouldSkipErrorHandler =
-              globalErrorHandlers
-                .map(handler => handler(responseMeta, options))
-                .filter(Boolean).length > 0;
+            // Record before the global handlers, which may skip `errorHandler`
+            // (e.g. 401 redirects)
+            recordRequestMetric('error', status);
+
+            const shouldSkipErrorHandler = Array.from(globalErrorHandlers, handler =>
+              handler(responseMeta, options)
+            ).some(Boolean);
 
             if (!shouldSkipErrorHandler) {
               errorHandler(responseMeta, statusText, errorReason);
@@ -645,10 +611,13 @@ export class Client {
           // Not related to errors in responses
         }
       )
-      .catch(error => {
+      .catch((error: Error) => {
         // eslint-disable-next-line no-console
         console.error(error);
-        Sentry.captureException(error);
+
+        if (error?.name !== 'AbortError' && error?.message !== 'Response is undefined') {
+          Sentry.captureException(error);
+        }
       });
 
     const request = new Request(fetchRequest, aborter);
@@ -657,6 +626,12 @@ export class Client {
     return request;
   }
 
+  /**
+   * Initiate a request to the backend API.
+   *
+   * @deprecated Use `useQuery` with `apiOptions`, or `useMutation` with `fetchMutation` instead.
+   * See https://develop.sentry.dev/frontend/network-requests/ for more.
+   */
   requestPromise<IncludeAllArgsType extends boolean>(
     path: string,
     {
@@ -672,8 +647,8 @@ export class Client {
     // or handle with a user friendly error message
     const preservedError = new Error('API Request Error');
 
-    return new Promise((resolve, reject) =>
-      this.request(path, {
+    return new Promise((resolve, reject) => {
+      const request = this.request(path, {
         ...options,
         preservedError,
         success: (data, textStatus, resp) => {
@@ -695,70 +670,17 @@ export class Client {
           // potentially be logged by Sentry's unhandled rejection handler
           reject(errorObjectToUse);
         },
-      })
-    );
-  }
-}
+      });
 
-export function resolveHostname(path: string, hostname?: string): string {
-  const configLinks = ConfigStore.get('links');
-  const systemFeatures = ConfigStore.get('features');
-
-  hostname = hostname ?? '';
-  if (!hostname && systemFeatures.has('system:multi-region')) {
-    // /_admin/ is special: since it doesn't update OrganizationStore, it's
-    // commonly the case that requests will be made for data which does not
-    // exist in the same region as the one in configLinks.regionUrl. Because of
-    // this we want to explicitly default those requests to be proxied through
-    // the control silo which can handle region resolution in exchange for a
-    // bit of latency.
-    const isAdmin = window.location.pathname.startsWith('/_admin/');
-    const isControlSilo = detectControlSiloPath(path);
-    if (!isAdmin && !isControlSilo && configLinks.regionUrl) {
-      hostname = configLinks.regionUrl;
-    }
-    if (isControlSilo && configLinks.sentryUrl) {
-      hostname = configLinks.sentryUrl;
-    }
+      // `request` runs neither callback when the fetch itself rejects (a blocked
+      // request, a network failure), which would leave this promise pending
+      // forever. A cancelled request rejects the same way, but it was abandoned
+      // on purpose, so it stays unsettled rather than surfacing as an error.
+      request.requestPromise.catch(() => {
+        if (request.alive) {
+          reject(new RequestError(options.method, path, preservedError));
+        }
+      });
+    });
   }
-
-  // If we're making a request to the applications' root
-  // domain, we can drop the domain as webpack devserver will add one.
-  // TODO(hybridcloud) This can likely be removed when sentry.types.region.Region.to_url()
-  // loses the monolith mode condition.
-  if (window.__SENTRY_DEV_UI && hostname === configLinks.sentryUrl) {
-    hostname = '';
-  }
-
-  // When running as yarn dev-ui we can't spread requests across domains because
-  // of CORS. Instead we extract the subdomain from the hostname
-  // and prepend the URL with `/region/$name` so that webpack-devserver proxy
-  // can route requests to the regions.
-  if (hostname && window.__SENTRY_DEV_UI) {
-    const domainpattern = /https?\:\/\/([^.]*)\.sentry\.io/;
-    const domainmatch = hostname.match(domainpattern);
-    if (domainmatch) {
-      hostname = '';
-      path = `/region/${domainmatch[1]}${path}`;
-    }
-  }
-  if (hostname) {
-    path = `${hostname}${path}`;
-  }
-
-  return path;
-}
-
-function detectControlSiloPath(path: string): boolean {
-  // We sometimes include querystrings in paths.
-  // Using URL() to avoid handrolling URL parsing
-  const url = new URL(path, 'https://sentry.io');
-  path = url.pathname;
-  path = path.startsWith('/') ? path.substring(1) : path;
-  for (const pattern of controlsilopatterns) {
-    if (pattern.test(path)) {
-      return true;
-    }
-  }
-  return false;
 }

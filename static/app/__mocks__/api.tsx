@@ -1,12 +1,12 @@
 import isEqual from 'lodash/isEqual';
 
 import type * as ApiNamespace from 'sentry/api';
-import RequestError from 'sentry/utils/requestError/requestError';
+import type {ResponseMeta} from 'sentry/types/api';
+import {RequestError} from 'sentry/utils/requestError/requestError';
 
-const RealApi: typeof ApiNamespace = jest.requireActual('sentry/api');
+const RealApi = jest.requireActual<typeof ApiNamespace>('sentry/api');
 
 export const initApiClientErrorHandling = RealApi.initApiClientErrorHandling;
-export const hasProjectBeenRenamed = RealApi.hasProjectBeenRenamed;
 
 const respond = (
   asyncDelay: AsyncDelay,
@@ -14,6 +14,11 @@ const respond = (
   ...args: any[]
 ): void => {
   if (!fn) {
+    return;
+  }
+
+  if (asyncDelay instanceof Promise) {
+    asyncDelay.then(() => fn(...args));
     return;
   }
 
@@ -32,8 +37,8 @@ type FunctionCallback<Args extends any[] = any[]> = (...args: Args) => void;
  */
 type MatchCallable = (url: string, options: ApiNamespace.RequestOptions) => boolean;
 
-type AsyncDelay = undefined | number;
-interface ResponseType extends ApiNamespace.ResponseMeta {
+type AsyncDelay = undefined | number | Promise<unknown>;
+interface ResponseType extends ResponseMeta {
   body: any;
   callCount: 0;
   headers: Record<string, string>;
@@ -43,11 +48,9 @@ interface ResponseType extends ApiNamespace.ResponseMeta {
   statusCode: number;
   url: string;
   /**
-   * Whether to return mocked api responses directly, or with a setTimeout delay.
+   * Whether to return mocked API responses directly or after an asynchronous delay.
    *
-   * Set to `null` to disable the async delay
-   * Set to a `number` which will be the amount of time (ms) for the delay
-   *
+   * Set to a `number` for a millisecond delay, or a `Promise` to delay until it resolves.
    * This will override `MockApiClient.asyncDelay` for this request.
    */
   asyncDelay?: AsyncDelay;
@@ -97,11 +100,9 @@ class Client implements ApiNamespace.Client {
   static mockResponses: MockResponse[] = [];
 
   /**
-   * Whether to return mocked api responses directly, or with a setTimeout delay.
+   * Whether to return mocked API responses directly or after an asynchronous delay.
    *
-   * Set to `null` to disable the async delay
-   * Set to a `number` which will be the amount of time (ms) for the delay
-   *
+   * Set to a `number` for a millisecond delay, or a `Promise` to delay until it resolves.
    * This is the global/default value. `addMockResponse` can override per request.
    */
   static asyncDelay: AsyncDelay = undefined;
@@ -199,9 +200,6 @@ class Client implements ApiNamespace.Client {
     const asyncDelay = Client.asyncDelay;
 
     return (...args: T) => {
-      if ((RealApi.hasProjectBeenRenamed as any)(...args)) {
-        return;
-      }
       respond(asyncDelay, func, ...args);
     };
   }
@@ -217,9 +215,18 @@ class Client implements ApiNamespace.Client {
       this.request(path, {
         ...options,
         success: (data, ...args) => {
+          // Specs pass a promise as `body` to keep a request pending until they
+          // resolve it. resolve(data) already waits for that promise, but
+          // resolve([data, ...args]) would return the pending promise itself as
+          // the body, so wait for it before building the includeAllArgs tuple.
+          if (includeAllArgs && typeof data?.then === 'function') {
+            data.then((settled: unknown) => resolve([settled, ...args]), reject);
+            return;
+          }
           resolve(includeAllArgs ? [data, ...args] : data);
         },
         error: (error, ..._args) => {
+          // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
           reject(error);
         },
       });
@@ -270,21 +277,11 @@ class Client implements ApiNamespace.Client {
             responseText: JSON.stringify(body),
             responseJSON: body,
           },
-          {
-            overrideMimeType: () => {},
-            abort: () => {},
-            then: () => {},
-            error: () => {},
-          },
-          new XMLHttpRequest()
+          {overrideMimeType: () => {}, abort: () => {}, then: () => {}, error: () => {}}
         );
 
         this.handleRequestError(
-          {
-            id: '1234',
-            path: url,
-            requestOptions: options,
-          },
+          {id: '1234', path: url, requestOptions: options},
           errorResponse as any,
           'error',
           'error'

@@ -1,59 +1,68 @@
-import {
-  addErrorMessage,
-  addLoadingMessage,
-  addSuccessMessage,
-  clearIndicators,
-} from 'sentry/actionCreators/indicator';
-import {openModal} from 'sentry/actionCreators/modal';
-import {SentryAppAvatar} from 'sentry/components/core/avatar/sentryAppAvatar';
-import {Tag} from 'sentry/components/core/badge/tag';
-import Link from 'sentry/components/links/link';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import {
-  setApiQueryData,
-  useApiQuery,
-  useMutation,
-  useQueryClient,
-} from 'sentry/utils/queryClient';
-import useApi from 'sentry/utils/useApi';
+import {useMutation, useQueryClient, useQuery} from '@tanstack/react-query';
+
+import {SentryAppAvatar} from '@sentry/scraps/avatar';
+import {Tag} from '@sentry/scraps/badge';
+import {DescriptionList} from '@sentry/scraps/descriptionList';
+import {Link} from '@sentry/scraps/link';
+import {useModal} from '@sentry/scraps/modal';
+import {toast} from '@sentry/scraps/toast';
+
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import type {SentryApp} from 'sentry/types/integrations';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {useApi} from 'sentry/utils/useApi';
 import {useParams} from 'sentry/utils/useParams';
 
-import DetailLabel from 'admin/components/detailLabel';
-import DetailList from 'admin/components/detailList';
-import DetailsContainer from 'admin/components/detailsContainer';
-import type {ActionItem} from 'admin/components/detailsPage';
-import DetailsPage from 'admin/components/detailsPage';
-import SentryAppUpdateModal from 'admin/components/sentryAppUpdateModal';
+import {DetailLabel} from 'admin/components/detailLabel';
+import {DetailsContainer} from 'admin/components/detailsContainer';
+import type {ActionItem, BadgeItem} from 'admin/components/detailsPage';
+import {DetailsPage} from 'admin/components/detailsPage';
+import {SentryAppUpdateModal} from 'admin/components/sentryAppUpdateModal';
 
-export default function SentryAppDetails() {
+export function SentryAppDetails() {
+  const {openModal} = useModal();
+
   const {sentryAppSlug} = useParams<{sentryAppSlug: string}>();
-  const ENDPOINT = `/sentry-apps/${sentryAppSlug}/`;
+  const ENDPOINT = getApiUrl('/sentry-apps/$sentryAppIdOrSlug/', {
+    path: {sentryAppIdOrSlug: sentryAppSlug},
+  });
   const api = useApi();
   const queryClient = useQueryClient();
 
-  const {data, isPending, isError, refetch} = useApiQuery<any>([ENDPOINT], {
+  const queryOptions = apiOptions.as<
+    SentryApp & {isDisabled: boolean; owner: NonNullable<SentryApp['owner']>}
+  >()('/sentry-apps/$sentryAppIdOrSlug/', {
+    path: {sentryAppIdOrSlug: sentryAppSlug},
     staleTime: 0,
   });
 
+  const {data, isPending, isError, refetch} = useQuery(queryOptions);
+
   const onUpdateMutation = useMutation({
-    mutationFn: (updatedData: Record<string, any>) => {
-      return api.requestPromise(ENDPOINT, {
-        method: 'PUT',
-        data: updatedData,
-      });
+    mutationFn: (
+      updatedData: Record<string, unknown>
+    ): Promise<
+      SentryApp & {isDisabled: boolean; owner: NonNullable<SentryApp['owner']>}
+    > => {
+      return api.requestPromise(ENDPOINT, {method: 'PUT', data: updatedData});
     },
     onMutate: () => {
-      addLoadingMessage('Saving Changes...');
+      toast.loading('Saving Changes...');
     },
     onSuccess: updatedData => {
-      addSuccessMessage(`Resource has been updated with ${JSON.stringify(updatedData)}.`);
-      clearIndicators();
-      setApiQueryData<any>(queryClient, [ENDPOINT], updatedData);
+      toast.success(`Resource has been updated with ${JSON.stringify(updatedData)}.`);
+      toast.dismiss();
+      queryClient.setQueryData(queryOptions.queryKey, previous =>
+        updatedData === undefined
+          ? previous
+          : {...previous, headers: previous?.headers ?? {}, json: updatedData}
+      );
     },
     onError: () => {
-      addErrorMessage('There was an internal error with updating the resource.');
-      clearIndicators();
+      toast.error('There was an internal error with updating the resource.');
+      toast.dismiss();
     },
   });
 
@@ -89,29 +98,41 @@ export default function SentryAppDetails() {
       publishingAction = undefined;
   }
 
+  const disableAction: ActionItem = data.isDisabled
+    ? {
+        key: 'enable',
+        name: 'Enable App',
+        help: 'Re-enables this Sentry App',
+        onAction: () => onUpdateMutation.mutate({isDisabled: false}),
+      }
+    : {
+        key: 'disable',
+        name: 'Disable App',
+        help: 'Disables this Sentry App, blocking all API access and webhook delivery',
+        onAction: () => onUpdateMutation.mutate({isDisabled: true}),
+      };
+
   const updateDetailsAction = {
     key: 'update-details',
     name: 'Update Details',
     help: 'Update the details of this Sentry App (e.g. popularity)',
     skipConfirmModal: true,
     onAction: () =>
-      openModal(deps => (
-        <SentryAppUpdateModal
-          {...deps}
-          sentryAppData={data}
-          onAction={onUpdateMutation.mutate}
-        />
-      )),
+      openModal(deps => <SentryAppUpdateModal {...deps} sentryAppData={data} />),
   };
 
   const actions =
     publishingAction === undefined
-      ? [updateDetailsAction]
-      : [updateDetailsAction, publishingAction];
+      ? [updateDetailsAction, disableAction]
+      : [updateDetailsAction, publishingAction, disableAction];
+  const sentryAppBadgeLevel: Partial<Record<string, NonNullable<BadgeItem['level']>>> = {
+    unpublished: 'danger',
+    internal: 'warning',
+  };
 
   const overview = (
     <DetailsContainer>
-      <DetailList>
+      <DescriptionList gap="md">
         <DetailLabel title="Name">{data.name}</DetailLabel>
         <DetailLabel title="Slug">{data.slug}</DetailLabel>
         <DetailLabel title="Status">{data.status}</DetailLabel>
@@ -119,33 +140,34 @@ export default function SentryAppDetails() {
           <Link to={`/_admin/customers/${data.owner.slug}/`}>{data.owner.slug}</Link>
         </DetailLabel>
         <DetailLabel title="isAlertable" yesNo={data.isAlertable} />
+        <DetailLabel title="Enabled" yesNo={!data.isDisabled} />
         <DetailLabel title="Popularity">{data.popularity}</DetailLabel>
         <DetailLabel title="Scopes">
-          {data.scopes.map((scope: any) => (
+          {data.scopes.map(scope => (
             <div key={scope}>
               <code>{scope}</code>
             </div>
           ))}
         </DetailLabel>
         <DetailLabel title="Features">
-          {data.featureData?.map((feature: any) => (
+          {data.featureData?.map(feature => (
             <div key={feature.featureGate}>
               {
-                <Tag type="warning">
+                <Tag variant="warning">
                   {feature.featureGate.replace(/(^integrations-)/, '')}
                 </Tag>
               }
             </div>
           ))}
         </DetailLabel>
-      </DetailList>
-      <DetailList>
+      </DescriptionList>
+      <DescriptionList gap="md">
         <DetailLabel title="Directory Logo" />
         <SentryAppAvatar sentryApp={data} size={100} />
         <br />
         <DetailLabel title="UI Component Icon" />
         <SentryAppAvatar sentryApp={data} size={30} isColor={false} />
-      </DetailList>
+      </DescriptionList>
     </DetailsContainer>
   );
 
@@ -154,11 +176,8 @@ export default function SentryAppDetails() {
       rootName="Sentry Apps"
       name={data.name}
       badges={[
-        {
-          name: data.status,
-          // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-          level: {unpublished: 'error', internal: 'warning'}[data.status] ?? 'success',
-        },
+        {name: data.status, level: sentryAppBadgeLevel[data.status] ?? 'success'},
+        ...(data.isDisabled ? [{name: 'disabled', level: 'danger' as const}] : []),
       ]}
       actions={actions}
       sections={[{content: overview}]}

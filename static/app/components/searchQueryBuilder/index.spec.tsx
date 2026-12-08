@@ -1,144 +1,578 @@
-import type {ComponentProps} from 'react';
-import {destroyAnnouncer} from '@react-aria/live-announcer';
+/**
+ * SearchQueryBuilder tests for the component shell: rendering, portals,
+ * callbacks, the actions menu, the disabled and plain text modes, the filter
+ * key menu, mouse interactions, and filter key suggestions.
+ *
+ * Tests for typing and keyboard editing are in index.editing.spec.tsx, tests
+ * for individual filter types and operators are in index.filterTypes.spec.tsx,
+ * and tests for optional props are in index.props.spec.tsx.
+ */
+
+import {Fragment, useLayoutEffect, useState} from 'react';
 
 import {
   act,
+  fireEvent,
   render,
   screen,
   userEvent,
   waitFor,
   within,
 } from 'sentry-test/reactTestingLibrary';
-import {textWithMarkupMatcher} from 'sentry-test/utils';
 
+import {GlobalModal} from '@sentry/scraps/modal';
+
+import {CommandPaletteHotkeys} from 'sentry/components/commandPalette/ui/commandPaletteStateContext';
 import {
   SearchQueryBuilder,
   type SearchQueryBuilderProps,
 } from 'sentry/components/searchQueryBuilder';
-import {
-  type FieldDefinitionGetter,
-  type FilterKeySection,
-  QueryInterfaceType,
-} from 'sentry/components/searchQueryBuilder/types';
-import {INTERFACE_TYPE_LOCALSTORAGE_KEY} from 'sentry/components/searchQueryBuilder/utils';
-import {InvalidReason} from 'sentry/components/searchSyntax/parser';
 import {SavedSearchType, type TagCollection} from 'sentry/types/group';
+import {FieldKind, getFieldDefinition} from 'sentry/utils/fields';
+
+import {SearchQueryBuilderProvider} from './context';
 import {
-  FieldKey,
-  FieldKind,
-  FieldValueType,
-  getFieldDefinition,
-} from 'sentry/utils/fields';
-import localStorageWrapper from 'sentry/utils/localStorage';
+  defaultProps,
+  FILTER_KEYS,
+  getLastInput,
+  prepareSearchQueryBuilderTest,
+} from './testUtils';
+import {QueryInterfaceType, type FieldDefinitionGetter} from './types';
 
-const FILTER_KEYS: TagCollection = {
-  [FieldKey.AGE]: {key: FieldKey.AGE, name: 'Age', kind: FieldKind.FIELD},
-  [FieldKey.ASSIGNED]: {
-    key: FieldKey.ASSIGNED,
-    name: 'Assigned To',
-    kind: FieldKind.FIELD,
-    predefined: true,
-    values: [
-      {
-        title: 'Suggested',
-        type: 'header',
-        icon: null,
-        children: [{value: 'me'}, {value: 'unassigned'}],
-      },
-      {
-        title: 'All',
-        type: 'header',
-        icon: null,
-        children: [{value: 'person1@sentry.io'}, {value: 'person2@sentry.io'}],
-      },
-    ],
-  },
-  [FieldKey.BROWSER_NAME]: {
-    key: FieldKey.BROWSER_NAME,
-    name: 'Browser Name',
-    kind: FieldKind.FIELD,
-    predefined: true,
-    values: ['Chrome', 'Firefox', 'Safari', 'Edge'],
-  },
-  [FieldKey.IS]: {
-    key: FieldKey.IS,
-    name: 'is',
-    predefined: true,
-    values: ['resolved', 'unresolved', 'ignored'],
-  },
-  [FieldKey.TIMES_SEEN]: {
-    key: FieldKey.TIMES_SEEN,
-    name: 'timesSeen',
-    kind: FieldKind.FIELD,
-  },
-  custom_tag_name: {
-    key: 'custom_tag_name',
-    name: 'Custom_Tag_Name',
-  },
-  uncategorized_tag: {
-    key: 'uncategorized_tag',
-    name: 'uncategorized_tag',
-  },
-};
+jest.mock('@tanstack/react-pacer', () => ({
+  ...jest.requireActual('@tanstack/react-pacer'),
+  useDebouncedValue: <T,>(value: T) => [value] as const,
+}));
 
-const FITLER_KEY_SECTIONS: FilterKeySection[] = [
-  {
-    value: FieldKind.FIELD,
-    label: 'Category 1',
-    children: [
-      FieldKey.AGE,
-      FieldKey.ASSIGNED,
-      FieldKey.BROWSER_NAME,
-      FieldKey.IS,
-      FieldKey.TIMES_SEEN,
-    ],
-  },
-  {
-    value: FieldKind.TAG,
-    label: 'Category 2',
-    children: ['custom_tag_name'],
-  },
-];
-
-function getLastInput() {
-  const input = screen.getAllByRole('combobox', {name: 'Add a search term'}).at(-1);
-
-  expect(input).toBeInTheDocument();
-
-  return input!;
-}
-
-describe('SearchQueryBuilder', function () {
+describe('SearchQueryBuilder', () => {
   beforeEach(() => {
-    // `useDimensions` is used to hide things when the component is too small, so we need to mock a large width
-    Object.defineProperty(Element.prototype, 'clientWidth', {value: 1000});
-
-    // Combobox announcements will pollute the test output if we don't clear them
-    destroyAnnouncer();
-
-    MockApiClient.clearMockResponses();
+    prepareSearchQueryBuilderTest();
   });
 
-  afterEach(function () {
+  afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  const defaultProps: ComponentProps<typeof SearchQueryBuilder> = {
-    getTagValues: jest.fn(() => Promise.resolve([])),
-    initialQuery: '',
-    filterKeySections: FITLER_KEY_SECTIONS,
-    filterKeys: FILTER_KEYS,
-    label: 'Query Builder',
-    searchSource: '',
-  };
+  it.each([
+    ['Ctrl+K', '{Control>}k{/Control}'],
+    ['Ctrl+Shift+P', '{Control>}{Shift>}p{/Shift}{/Control}'],
+  ])(
+    'opens the command palette from an open suggestions menu with %s',
+    async (_label, keys) => {
+      render(
+        <Fragment>
+          <CommandPaletteHotkeys />
+          <GlobalModal />
+          <SearchQueryBuilder {...defaultProps} />
+        </Fragment>
+      );
 
-  it('displays a placeholder when empty', async function () {
+      await userEvent.click(getLastInput());
+      await screen.findByRole('listbox');
+
+      await userEvent.keyboard(keys);
+
+      expect(
+        await screen.findByRole('searchbox', {name: 'Search commands'})
+      ).toHaveFocus();
+    }
+  );
+
+  it('displays a placeholder when empty', async () => {
     render(<SearchQueryBuilder {...defaultProps} placeholder="foo" />);
     expect(await screen.findByPlaceholderText('foo')).toBeInTheDocument();
   });
 
-  describe('callbacks', function () {
-    it('calls onChange, onBlur, and onSearch with the query string', async function () {
+  it('hides the leading search icon when showSearchIcon is false', async () => {
+    const {rerender} = render(
+      <SearchQueryBuilder {...defaultProps} showSearchIcon={false} />
+    );
+
+    await screen.findByTestId('search-query-builder');
+    expect(screen.queryByTestId('search-query-builder-icon')).not.toBeInTheDocument();
+
+    rerender(<SearchQueryBuilder {...defaultProps} />);
+    expect(screen.getByTestId('search-query-builder-icon')).toBeInTheDocument();
+  });
+
+  describe('portalTarget', () => {
+    function expectMenusPortaled() {
+      const builder = screen.getByTestId('search-query-builder');
+      for (const menu of screen.getAllByRole('listbox')) {
+        expect(builder).not.toContainElement(menu);
+      }
+    }
+
+    it('anchors the full width filter key menu inside the search bar', async () => {
+      render(<SearchQueryBuilder {...defaultProps} portalTarget={document.body} />);
+
+      await userEvent.click(getLastInput());
+
+      // The full width menu sizes itself against the search bar, so it opts out of
+      // `portalTarget` and stays inside the wrapper.
+      const builder = screen.getByTestId('search-query-builder');
+      expect(builder).toContainElement(await screen.findByRole('listbox'));
+    });
+
+    it('portals the filter key menu when the full width menu is disabled', async () => {
+      render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          portalTarget={document.body}
+          disableFullWidthFilterKeyMenu
+        />
+      );
+
+      await userEvent.click(getLastInput());
+
+      expect(
+        await screen.findByRole('option', {name: 'browser.name'})
+      ).toBeInTheDocument();
+      expectMenusPortaled();
+    });
+
+    it('portals the filter value menu', async () => {
+      render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          portalTarget={document.body}
+          disableFullWidthFilterKeyMenu
+        />
+      );
+
+      await userEvent.click(getLastInput());
+      await userEvent.click(await screen.findByRole('option', {name: 'browser.name'}));
+
+      expect(await screen.findByRole('option', {name: 'Chrome'})).toBeInTheDocument();
+      expectMenusPortaled();
+    });
+
+    it('applies a filter key and value clicked in a portaled menu', async () => {
+      render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          portalTarget={document.body}
+          disableFullWidthFilterKeyMenu
+        />
+      );
+
+      await userEvent.click(getLastInput());
+      await userEvent.click(await screen.findByRole('option', {name: 'browser.name'}));
+      await userEvent.click(await screen.findByRole('option', {name: 'Chrome'}));
+
+      expect(
+        await screen.findByRole('row', {name: 'browser.name:Chrome'})
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('keeps key and value suggestions in the same panel as the input', async () => {
+    render(
+      <SearchQueryBuilder
+        {...defaultProps}
+        menuPresentation="panel"
+        portalTarget={document.body}
+      />
+    );
+
+    const panel = screen.getByTestId('search-query-builder-panel');
+    await userEvent.click(getLastInput());
+    expect(panel).toContainElement(await screen.findByRole('listbox'));
+    expect(panel).toContainElement(getLastInput());
+
+    await userEvent.type(getLastInput(), 'browser');
+    expect(panel).toContainElement(
+      await screen.findByRole('option', {name: 'browser.name'})
+    );
+
+    await userEvent.click(screen.getByRole('option', {name: 'browser.name'}));
+    expect(panel).toContainElement(await screen.findByRole('option', {name: 'Chrome'}));
+    expect(within(panel).getByRole('listbox')).toHaveStyle({maxWidth: '100%'});
+    await userEvent.click(screen.getByRole('option', {name: 'Chrome'}));
+
+    expect(within(panel).getByRole('listbox')).toBeInTheDocument();
+
+    await userEvent.click(getLastInput());
+    expect(within(panel).getByRole('listbox')).toBeInTheDocument();
+
+    await userEvent.click(document.body);
+    expect(within(panel).queryByRole('listbox')).not.toBeInTheDocument();
+    expect(screen.getByRole('row', {name: 'browser.name:Chrome'})).toBeInTheDocument();
+  });
+
+  it.each(['padding', 'gap'])(
+    'preserves value editing when clicking panel %s',
+    async target => {
+      const onChange = jest.fn();
+      render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          menuPresentation="panel"
+          initialQuery="browser.name:Chrome"
+          onChange={onChange}
+        />
+      );
+
+      await userEvent.click(
+        screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
+      );
+      const input = await screen.findByRole('combobox', {name: 'Edit filter value'});
+      await userEvent.clear(input);
+      await userEvent.type(input, 'Fire');
+      const option = await screen.findByRole('option', {name: 'Firefox'});
+      onChange.mockClear();
+
+      const panel = screen.getByTestId('search-query-builder-panel');
+      const chrome =
+        target === 'gap' ? panel.querySelector('[data-query-builder-menu]')! : panel;
+      await userEvent.click(chrome);
+
+      expect(input).toHaveFocus();
+      expect(input).toHaveValue('Fire');
+      expect(option).toBeInTheDocument();
+      expect(onChange).not.toHaveBeenCalled();
+
+      await userEvent.click(option);
+      await userEvent.click(document.body);
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+      expect(
+        screen.getByRole('row', {name: 'browser.name:[Chrome,Firefox]'})
+      ).toBeInTheDocument();
+    }
+  );
+
+  it('closes the previous value editor when focusing another filter in panel mode', async () => {
+    render(
+      <SearchQueryBuilder
+        {...defaultProps}
+        menuPresentation="panel"
+        initialQuery="browser.name:Chrome assigned:me"
+      />
+    );
+
+    await userEvent.click(
+      screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
+    );
+    expect(
+      await screen.findByRole('combobox', {name: 'Edit filter value'})
+    ).toBeInTheDocument();
+
+    // Other tokens are aria-hidden while the value combobox is open.
+    await userEvent.click(
+      screen.getByRole('button', {name: 'Edit value for filter: assigned', hidden: true})
+    );
+
+    expect(screen.getAllByRole('combobox', {name: 'Edit filter value'})).toHaveLength(1);
+    expect(
+      screen.getByRole('button', {
+        name: 'Edit value for filter: browser.name',
+        hidden: true,
+      })
+    ).toBeInTheDocument();
+  });
+
+  it('keeps the date picker below the input in panel mode', async () => {
+    const onChange = jest.fn();
+    render(
+      <SearchQueryBuilder
+        {...defaultProps}
+        menuPresentation="panel"
+        initialQuery="age:-24h"
+        onChange={onChange}
+      />
+    );
+
+    await userEvent.click(
+      screen.getByRole('button', {name: 'Edit value for filter: age'})
+    );
+    await userEvent.click(await screen.findByRole('option', {name: 'Absolute date'}));
+
+    const datePicker = await screen.findByTestId('specific-date-picker');
+    expect(screen.getByTestId('search-query-builder-panel')).toContainElement(datePicker);
+    expect(screen.getByTestId('search-query-builder')).not.toContainElement(datePicker);
+
+    await userEvent.type(await screen.findByTestId('date-picker'), '2017-10-17');
+    const panel = screen.getByTestId('search-query-builder-panel');
+    await userEvent.click(panel);
+    expect(datePicker).toBeInTheDocument();
+    await userEvent.click(panel.querySelector('[data-query-builder-menu]')!);
+    expect(datePicker).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', {name: 'Save'}));
+    await waitFor(() => {
+      expect(onChange).toHaveBeenCalledWith('age:>2017-10-17', expect.anything());
+    });
+  });
+
+  it('syncs external initial query changes while disabled', async () => {
+    function ExternalProviderSearchQueryBuilder({
+      disabled,
+      initialQuery,
+    }: {
+      disabled: boolean;
+      initialQuery: string;
+    }) {
+      return (
+        <SearchQueryBuilderProvider
+          {...defaultProps}
+          disabled={disabled}
+          initialQuery={initialQuery}
+        >
+          <SearchQueryBuilder
+            {...defaultProps}
+            disabled={disabled}
+            initialQuery={initialQuery}
+          />
+        </SearchQueryBuilderProvider>
+      );
+    }
+
+    const {rerender} = render(
+      <ExternalProviderSearchQueryBuilder disabled initialQuery="" />
+    );
+
+    rerender(
+      <ExternalProviderSearchQueryBuilder disabled initialQuery="browser.name:Firefox" />
+    );
+    rerender(
+      <ExternalProviderSearchQueryBuilder
+        disabled={false}
+        initialQuery="browser.name:Firefox"
+      />
+    );
+
+    expect(
+      await screen.findByRole('row', {name: 'browser.name:Firefox'})
+    ).toBeInTheDocument();
+  });
+
+  describe('severity value indicators', () => {
+    const severityFilterKeys: TagCollection = {
+      ...FILTER_KEYS,
+      severity: {
+        key: 'severity',
+        name: 'Severity',
+        kind: FieldKind.FIELD,
+        predefined: true,
+        values: ['error', 'warn', 'info'],
+      },
+    };
+
+    it('renders a severity indicator next to each severity value option', async () => {
+      render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          filterKeys={severityFilterKeys}
+          initialQuery="severity:error"
+        />
+      );
+
+      await userEvent.click(
+        screen.getByRole('button', {name: 'Edit value for filter: severity'})
+      );
+
+      const errorOption = await screen.findByRole('option', {name: 'error'});
+      expect(within(errorOption).getByTestId('severity-indicator')).toBeInTheDocument();
+      expect(
+        within(screen.getByRole('option', {name: 'warn'})).getByTestId(
+          'severity-indicator'
+        )
+      ).toBeInTheDocument();
+    });
+
+    it('renders a severity indicator next to each level value option', async () => {
+      const levelFilterKeys: TagCollection = {
+        ...FILTER_KEYS,
+        level: {
+          key: 'level',
+          name: 'Level',
+          kind: FieldKind.FIELD,
+          predefined: true,
+          values: ['fatal', 'error', 'warning', 'info', 'sample'],
+        },
+      };
+
+      render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          filterKeys={levelFilterKeys}
+          initialQuery="level:error"
+        />
+      );
+
+      await userEvent.click(
+        screen.getByRole('button', {name: 'Edit value for filter: level'})
+      );
+
+      const errorOption = await screen.findByRole('option', {name: 'error'});
+      expect(within(errorOption).getByTestId('severity-indicator')).toBeInTheDocument();
+      expect(
+        within(screen.getByRole('option', {name: 'warning'})).getByTestId(
+          'severity-indicator'
+        )
+      ).toBeInTheDocument();
+    });
+
+    it('does not render a severity indicator for non-severity value options', async () => {
+      render(
+        <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:Firefox" />
+      );
+
+      await userEvent.click(
+        screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
+      );
+
+      const option = await screen.findByRole('option', {name: 'Firefox'});
+      expect(within(option).queryByTestId('severity-indicator')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('rendering search query builder', () => {
+    it('does not show the size-limit prompt after the user searches filter keys', async () => {
+      const manyMatchingFilterKeys = Object.fromEntries(
+        Array.from({length: 20}, (_, index) => [
+          `matching_key_${index}`,
+          {
+            key: `matching_key_${index}`,
+            name: `matching_key_${index}`,
+            kind: FieldKind.TAG,
+          },
+        ])
+      ) as TagCollection;
+
+      render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          filterKeys={manyMatchingFilterKeys}
+          filterKeySections={[]}
+        />
+      );
+
+      await userEvent.click(getLastInput());
+      await userEvent.keyboard('matching');
+
+      expect(
+        await screen.findByRole('option', {name: 'matching_key_0'})
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText('Use search to find more options…')
+      ).not.toBeInTheDocument();
+    });
+
+    describe('footer', () => {
+      it('displays wildcard footer when canUseWildcard is true', async () => {
+        render(
+          <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:Firefox" />
+        );
+
+        await userEvent.click(
+          screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
+        );
+
+        expect(
+          await screen.findByText('Wildcard (*) matching allowed')
+        ).toBeInTheDocument();
+      });
+
+      it('does not display footer when disallowWildcard is true', async () => {
+        render(
+          <SearchQueryBuilder
+            {...defaultProps}
+            disallowWildcard
+            initialQuery="browser.name:Firefox"
+          />
+        );
+
+        await userEvent.click(
+          screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
+        );
+
+        expect(await screen.findByRole('option', {name: 'Firefox'})).toBeInTheDocument();
+
+        expect(
+          screen.queryByText('Wildcard (*) matching allowed')
+        ).not.toBeInTheDocument();
+      });
+
+      it('does not display footer when canUseWildcard is false', async () => {
+        render(<SearchQueryBuilder {...defaultProps} initialQuery="assigned:me" />);
+
+        await userEvent.click(
+          screen.getByRole('button', {name: 'Edit value for filter: assigned'})
+        );
+
+        expect(await screen.findByRole('option', {name: 'me'})).toBeInTheDocument();
+
+        expect(
+          screen.queryByText('Wildcard (*) matching allowed')
+        ).not.toBeInTheDocument();
+      });
+
+      it('displays wildcard footer for fields with null valueType', async () => {
+        const getNullableStringFieldDefinition: FieldDefinitionGetter = key => {
+          if (key !== 'nullable_string') {
+            return getFieldDefinition(key);
+          }
+
+          return {kind: FieldKind.FIELD, valueType: null};
+        };
+
+        render(
+          <SearchQueryBuilder
+            {...defaultProps}
+            fieldDefinitionGetter={getNullableStringFieldDefinition}
+            filterKeys={{
+              ...defaultProps.filterKeys,
+              nullable_string: {
+                key: 'nullable_string',
+                name: 'Nullable String',
+                kind: FieldKind.FIELD,
+              },
+            }}
+            initialQuery="nullable_string:hello"
+          />
+        );
+
+        await userEvent.click(
+          screen.getByRole('button', {name: 'Edit value for filter: nullable_string'})
+        );
+
+        expect(
+          await screen.findByText('Wildcard (*) matching allowed')
+        ).toBeInTheDocument();
+      });
+
+      it('renders swap to is for * when using a wildcard operator', async () => {
+        render(
+          <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:Firefox" />
+        );
+
+        await userEvent.click(
+          screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
+        );
+
+        expect(
+          await screen.findByText('Wildcard (*) matching allowed')
+        ).toBeInTheDocument();
+        await userEvent.keyboard('{escape}');
+
+        await userEvent.click(
+          screen.getByRole('button', {name: 'Edit operator for filter: browser.name'})
+        );
+
+        await userEvent.click(screen.getByRole('option', {name: 'contains'}));
+
+        await userEvent.click(
+          screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
+        );
+        expect(
+          screen.getByText('Switch to "is" operator to use wildcard (*) matching')
+        ).toBeInTheDocument();
+      });
+    });
+  });
+
+  describe('callbacks', () => {
+    it('calls onChange, onBlur, and onSearch with the query string', async () => {
       const mockOnChange = jest.fn();
       const mockOnBlur = jest.fn();
       const mockOnSearch = jest.fn();
@@ -153,6 +587,10 @@ describe('SearchQueryBuilder', function () {
       );
 
       await userEvent.click(getLastInput());
+
+      expect(mockOnChange).not.toHaveBeenCalled();
+      expect(mockOnSearch).not.toHaveBeenCalled();
+
       await userEvent.keyboard('b{enter}');
 
       const expectedQueryState = expect.objectContaining({
@@ -176,10 +614,362 @@ describe('SearchQueryBuilder', function () {
       });
       expect(mockOnBlur).toHaveBeenCalledWith('ab', expectedQueryState);
     });
+
+    it('does not call onChange or onSearch when initialQuery changes', async () => {
+      const mockOnChange = jest.fn();
+      const mockOnSearch = jest.fn();
+      const {rerender} = render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          initialQuery="a"
+          onChange={mockOnChange}
+          onSearch={mockOnSearch}
+        />
+      );
+
+      rerender(
+        <SearchQueryBuilder
+          {...defaultProps}
+          initialQuery="browser.name:firefox"
+          onChange={mockOnChange}
+          onSearch={mockOnSearch}
+        />
+      );
+      await screen.findByRole('row', {name: 'browser.name:firefox'});
+      rerender(
+        <SearchQueryBuilder
+          {...defaultProps}
+          initialQuery=""
+          onChange={mockOnChange}
+          onSearch={mockOnSearch}
+        />
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByRole('row', {name: 'browser.name:firefox'})
+        ).not.toBeInTheDocument();
+      });
+
+      expect(mockOnChange).not.toHaveBeenCalled();
+      expect(mockOnSearch).not.toHaveBeenCalled();
+    });
+
+    it('calls onChange and onSearch once when the user commits after initialQuery changes', async () => {
+      const mockOnChange = jest.fn();
+      const mockOnSearch = jest.fn();
+      const {rerender} = render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          initialQuery=""
+          onChange={mockOnChange}
+          onSearch={mockOnSearch}
+        />
+      );
+      rerender(
+        <SearchQueryBuilder
+          {...defaultProps}
+          initialQuery="a"
+          onChange={mockOnChange}
+          onSearch={mockOnSearch}
+        />
+      );
+      await screen.findByRole('row', {name: 'a'});
+
+      await userEvent.click(getLastInput());
+      await userEvent.keyboard('b{enter}');
+
+      await waitFor(() => {
+        expect(mockOnSearch).toHaveBeenCalledTimes(1);
+      });
+      expect(mockOnSearch).toHaveBeenCalledWith('ab', expect.anything());
+      expect(mockOnChange).toHaveBeenCalledTimes(1);
+      expect(mockOnChange).toHaveBeenCalledWith('ab', expect.anything());
+    });
+
+    it('does not call onChange or onSearch when initialQuery changes to the displayed uncommitted query', async () => {
+      const mockOnChange = jest.fn();
+      const mockOnSearch = jest.fn();
+      const {rerender} = render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          initialQuery="browser.name:firefox"
+          onChange={mockOnChange}
+          onSearch={mockOnSearch}
+        />
+      );
+      await userEvent.click(getLastInput());
+      await userEvent.keyboard('foo{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}');
+      await screen.findByRole('row', {name: 'foo'});
+
+      rerender(
+        <SearchQueryBuilder
+          {...defaultProps}
+          initialQuery="browser.name:firefox foo"
+          onChange={mockOnChange}
+          onSearch={mockOnSearch}
+        />
+      );
+      await userEvent.click(document.body);
+
+      expect(mockOnChange).not.toHaveBeenCalled();
+      expect(mockOnSearch).not.toHaveBeenCalled();
+    });
+
+    it('calls onSearch when it remounts inside a provider holding a different query', async () => {
+      const mockOnSearch = jest.fn();
+      const {rerender} = render(
+        <SearchQueryBuilderProvider {...defaultProps} onSearch={mockOnSearch}>
+          <SearchQueryBuilder {...defaultProps} onSearch={mockOnSearch} />
+        </SearchQueryBuilderProvider>
+      );
+      rerender(
+        <SearchQueryBuilderProvider {...defaultProps} onSearch={mockOnSearch}>
+          {null}
+        </SearchQueryBuilderProvider>
+      );
+      rerender(
+        <SearchQueryBuilderProvider {...defaultProps} onSearch={mockOnSearch}>
+          <SearchQueryBuilder
+            {...defaultProps}
+            initialQuery="browser.name:firefox"
+            onSearch={mockOnSearch}
+          />
+        </SearchQueryBuilderProvider>
+      );
+
+      await waitFor(() => {
+        expect(mockOnSearch).toHaveBeenCalledTimes(1);
+      });
+      expect(mockOnSearch).toHaveBeenCalledWith(
+        'browser.name:firefox',
+        expect.anything()
+      );
+    });
+
+    it('calls onChange when the user types back to the initialQuery', async () => {
+      const mockOnChange = jest.fn();
+      render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          initialQuery="a"
+          onChange={mockOnChange}
+          queryInterface={QueryInterfaceType.TEXT}
+        />
+      );
+
+      await userEvent.type(screen.getByRole('textbox'), '{backspace}a');
+
+      await waitFor(() => {
+        expect(mockOnChange).toHaveBeenCalledTimes(2);
+      });
+      expect(mockOnChange).toHaveBeenNthCalledWith(1, '', expect.anything());
+      expect(mockOnChange).toHaveBeenNthCalledWith(2, 'a', expect.anything());
+    });
+
+    describe('with a parent that feeds onSearch back into initialQuery', () => {
+      function ParentControlledSearchQueryBuilder({
+        onChange,
+        onSearch,
+      }: Pick<SearchQueryBuilderProps, 'onChange' | 'onSearch'>) {
+        const [query, setQuery] = useState('browser.name:firefox');
+
+        return (
+          <Fragment>
+            <button type="button" onClick={() => setQuery('a')}>
+              Change query externally
+            </button>
+            <SearchQueryBuilder
+              {...defaultProps}
+              initialQuery={query}
+              onChange={onChange}
+              onSearch={(newQuery, state) => {
+                onSearch?.(newQuery, state);
+                setQuery(newQuery);
+              }}
+            />
+          </Fragment>
+        );
+      }
+
+      it('calls onChange once when the user clears the query', async () => {
+        const mockOnChange = jest.fn();
+        const mockOnSearch = jest.fn();
+        render(
+          <ParentControlledSearchQueryBuilder
+            onChange={mockOnChange}
+            onSearch={mockOnSearch}
+          />
+        );
+
+        await userEvent.click(screen.getByRole('button', {name: 'Clear search query'}));
+
+        await waitFor(() => {
+          expect(mockOnChange).toHaveBeenCalledTimes(1);
+        });
+        expect(mockOnChange).toHaveBeenCalledWith('', expect.anything());
+        expect(mockOnSearch).toHaveBeenLastCalledWith('', expect.anything());
+      });
+
+      it('calls onChange when the user presses enter on uncommitted free text', async () => {
+        const mockOnChange = jest.fn();
+        const mockOnSearch = jest.fn();
+        render(
+          <ParentControlledSearchQueryBuilder
+            onChange={mockOnChange}
+            onSearch={mockOnSearch}
+          />
+        );
+        const getInputs = () =>
+          screen.getAllByRole<HTMLInputElement>('combobox', {name: 'Add a search term'});
+
+        await userEvent.click(getInputs().at(-1)!);
+        await userEvent.keyboard('foo{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}');
+        await screen.findByRole('row', {name: 'foo'});
+        await userEvent.click(getInputs().find(input => input.value === 'foo')!);
+        await userEvent.keyboard('{enter}');
+
+        await waitFor(() => {
+          expect(mockOnChange).toHaveBeenCalledTimes(1);
+        });
+        expect(mockOnChange).toHaveBeenCalledWith(
+          'browser.name:firefox foo',
+          expect.anything()
+        );
+        expect(mockOnSearch).toHaveBeenLastCalledWith(
+          'browser.name:firefox foo',
+          expect.anything()
+        );
+      });
+
+      it('calls onChange and onSearch once when the user commits after an external change', async () => {
+        const mockOnChange = jest.fn();
+        const mockOnSearch = jest.fn();
+        render(
+          <ParentControlledSearchQueryBuilder
+            onChange={mockOnChange}
+            onSearch={mockOnSearch}
+          />
+        );
+
+        await userEvent.click(
+          screen.getByRole('button', {name: 'Change query externally'})
+        );
+        await screen.findByRole('row', {name: 'a'});
+        await userEvent.click(getLastInput());
+        await userEvent.keyboard('b{enter}');
+
+        await waitFor(() => {
+          expect(mockOnSearch).toHaveBeenCalledTimes(1);
+        });
+        expect(mockOnSearch).toHaveBeenCalledWith('ab', expect.anything());
+        expect(mockOnChange).toHaveBeenCalledTimes(1);
+        expect(mockOnChange).toHaveBeenCalledWith('ab', expect.anything());
+      });
+    });
+
+    describe('with a parent that replaces a cleared query', () => {
+      function ParentReplacingSearchQueryBuilder({
+        onChange,
+        onSearch,
+      }: Pick<SearchQueryBuilderProps, 'onChange' | 'onSearch'>) {
+        const [query, setQuery] = useState('browser.name:firefox');
+
+        return (
+          <SearchQueryBuilder
+            {...defaultProps}
+            initialQuery={query}
+            onChange={onChange}
+            onSearch={(newQuery, state) => {
+              onSearch?.(newQuery, state);
+              setQuery(newQuery || 'browser.name:chrome');
+            }}
+          />
+        );
+      }
+
+      it('does not call onChange or onSearch for the replacement when the user clears the query', async () => {
+        const mockOnChange = jest.fn();
+        const mockOnSearch = jest.fn();
+        render(
+          <ParentReplacingSearchQueryBuilder
+            onChange={mockOnChange}
+            onSearch={mockOnSearch}
+          />
+        );
+
+        await userEvent.click(screen.getByRole('button', {name: 'Clear search query'}));
+        await screen.findByRole('row', {name: 'browser.name:chrome'});
+
+        expect(mockOnChange.mock.calls.map(([query]) => query)).toEqual(['']);
+        expect(mockOnSearch).not.toHaveBeenCalledWith(
+          'browser.name:chrome',
+          expect.anything()
+        );
+      });
+    });
+
+    describe('with a parent that remaps initialQuery in a layout effect', () => {
+      function QueryRemapper({
+        query,
+        onRemap,
+      }: {
+        onRemap: (query: string) => void;
+        query: string;
+      }) {
+        useLayoutEffect(() => {
+          if (query === 'browser.name:safari') {
+            onRemap('browser.name:chrome');
+          }
+        }, [onRemap, query]);
+
+        return null;
+      }
+
+      function ParentRemappingSearchQueryBuilder({
+        onChange,
+        onSearch,
+      }: Pick<SearchQueryBuilderProps, 'onChange' | 'onSearch'>) {
+        const [query, setQuery] = useState('browser.name:firefox');
+
+        return (
+          <Fragment>
+            <QueryRemapper query={query} onRemap={setQuery} />
+            <button type="button" onClick={() => setQuery('browser.name:safari')}>
+              Change query externally
+            </button>
+            <SearchQueryBuilder
+              {...defaultProps}
+              initialQuery={query}
+              onChange={onChange}
+              onSearch={onSearch}
+            />
+          </Fragment>
+        );
+      }
+
+      it('does not call onChange or onSearch when initialQuery changes in consecutive commits', async () => {
+        const mockOnChange = jest.fn();
+        const mockOnSearch = jest.fn();
+        render(
+          <ParentRemappingSearchQueryBuilder
+            onChange={mockOnChange}
+            onSearch={mockOnSearch}
+          />
+        );
+
+        await userEvent.click(
+          screen.getByRole('button', {name: 'Change query externally'})
+        );
+        await screen.findByRole('row', {name: 'browser.name:chrome'});
+
+        expect(mockOnChange).not.toHaveBeenCalled();
+        expect(mockOnSearch).not.toHaveBeenCalled();
+      });
+    });
   });
 
-  describe('actions', function () {
-    it('can clear the query', async function () {
+  describe('actions', () => {
+    it('can clear the query', async () => {
       const mockOnChange = jest.fn();
       const mockOnSearch = jest.fn();
       render(
@@ -195,6 +985,8 @@ describe('SearchQueryBuilder', function () {
       await waitFor(() => {
         expect(mockOnChange).toHaveBeenCalledWith('', expect.anything());
       });
+      expect(mockOnChange).toHaveBeenCalledTimes(1);
+      expect(mockOnSearch).toHaveBeenCalledTimes(1);
       expect(mockOnSearch).toHaveBeenCalledWith('', expect.anything());
 
       expect(
@@ -204,7 +996,162 @@ describe('SearchQueryBuilder', function () {
       expect(screen.getByRole('combobox')).toHaveFocus();
     });
 
-    it('is hidden at small sizes', async function () {
+    it('keeps a cleared query when the initial query changes in the same render', async () => {
+      const mockOnSearch = jest.fn();
+      function UrlBackedSearch() {
+        const [query, setQuery] = useState('browser.name:firefox');
+        return (
+          <Fragment>
+            <button onClick={() => setQuery('browser.name:chrome')}>Navigate</button>
+            <SearchQueryBuilder
+              {...defaultProps}
+              initialQuery={query}
+              onSearch={newQuery => {
+                mockOnSearch(newQuery);
+                setQuery(newQuery);
+              }}
+            />
+          </Fragment>
+        );
+      }
+      render(<UrlBackedSearch />);
+      const clearButton = await screen.findByRole('button', {name: 'Clear search query'});
+
+      act(() => {
+        fireEvent.click(screen.getByRole('button', {name: 'Navigate'}));
+        fireEvent.click(clearButton);
+      });
+
+      expect(mockOnSearch.mock.calls).toEqual([['']]);
+      expect(screen.queryByRole('row', {name: /browser\.name/})).not.toBeInTheDocument();
+    });
+
+    it('searches once when clearing a filter that was never committed', async () => {
+      const mockOnChange = jest.fn();
+      const mockOnSearch = jest.fn();
+      render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          initialQuery=""
+          onChange={mockOnChange}
+          onSearch={mockOnSearch}
+        />
+      );
+
+      await userEvent.type(
+        screen.getByRole('combobox', {name: 'Add a search term'}),
+        'browser.name:'
+      );
+      expect(await screen.findByRole('option', {name: 'Firefox'})).toBeInTheDocument();
+      await userEvent.keyboard('{Control>}{Backspace}{/Control}');
+
+      await waitFor(() => {
+        expect(
+          screen.queryByRole('row', {name: /browser\.name/})
+        ).not.toBeInTheDocument();
+      });
+      expect(mockOnSearch).toHaveBeenCalledTimes(1);
+      expect(mockOnSearch).toHaveBeenCalledWith('', expect.anything());
+      expect(mockOnChange).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['Backspace', '{Control>}{Backspace}{/Control}'],
+      ['Delete', '{Control>}{Delete}{/Control}'],
+    ])(
+      'clears the query and reopens suggestions with Cmd+%s from an open token dropdown',
+      async (_key, keyboardInput) => {
+        const mockOnChange = jest.fn();
+        const mockOnSearch = jest.fn();
+        render(
+          <SearchQueryBuilder
+            {...defaultProps}
+            initialQuery="browser.name:Firefox"
+            onChange={mockOnChange}
+            onSearch={mockOnSearch}
+          />
+        );
+
+        await userEvent.click(
+          screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
+        );
+        expect(await screen.findByRole('option', {name: 'Firefox'})).toBeInTheDocument();
+
+        await userEvent.keyboard(keyboardInput);
+
+        await waitFor(() => {
+          expect(
+            screen.queryByRole('row', {name: 'browser.name:Firefox'})
+          ).not.toBeInTheDocument();
+        });
+
+        const input = screen.getByRole('combobox', {name: 'Add a search term'});
+        expect(input).toHaveFocus();
+        expect(await screen.findByRole('option', {name: 'age'})).toBeInTheDocument();
+
+        await waitFor(() => {
+          expect(mockOnChange).toHaveBeenCalledWith('', expect.anything());
+        });
+        expect(mockOnChange).toHaveBeenCalledTimes(1);
+        expect(mockOnSearch).toHaveBeenCalledTimes(1);
+        expect(mockOnSearch).toHaveBeenCalledWith('', expect.anything());
+      }
+    );
+
+    it('deletes everything before the cursor with Ctrl+Backspace, keeping what is after', async () => {
+      render(
+        <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
+      );
+
+      await userEvent.type(getLastInput(), 'abcdef');
+      await userEvent.keyboard('{ArrowLeft}{ArrowLeft}{ArrowLeft}');
+      await userEvent.keyboard('{Control>}{Backspace}{/Control}');
+
+      await waitFor(() => {
+        expect(getLastInput()).toHaveValue('def');
+      });
+      expect(
+        screen.queryByRole('row', {name: 'browser.name:firefox'})
+      ).not.toBeInTheDocument();
+    });
+
+    it('deletes everything after the cursor with Ctrl+Delete, keeping what is before', async () => {
+      render(
+        <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
+      );
+
+      await userEvent.type(getLastInput(), 'abcdef');
+      await userEvent.keyboard('{ArrowLeft}{ArrowLeft}{ArrowLeft}');
+      await userEvent.keyboard('{Control>}{Delete}{/Control}');
+
+      await waitFor(() => {
+        expect(getLastInput()).toHaveValue('abc');
+      });
+      expect(screen.getByRole('row', {name: 'browser.name:firefox'})).toBeInTheDocument();
+    });
+
+    it('clears the query with Ctrl+Backspace from an empty trailing input', async () => {
+      const mockOnSearch = jest.fn();
+      render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          initialQuery="browser.name:firefox"
+          onSearch={mockOnSearch}
+        />
+      );
+
+      await userEvent.click(getLastInput());
+      await userEvent.keyboard('{Control>}{Backspace}{/Control}');
+
+      await waitFor(() => {
+        expect(
+          screen.queryByRole('row', {name: 'browser.name:firefox'})
+        ).not.toBeInTheDocument();
+      });
+      expect(mockOnSearch).toHaveBeenCalledWith('', expect.anything());
+    });
+
+    it('is hidden at small sizes', async () => {
       Object.defineProperty(Element.prototype, 'clientWidth', {value: 100});
       const mockOnChange = jest.fn();
       render(
@@ -222,7 +1169,7 @@ describe('SearchQueryBuilder', function () {
       ).not.toBeInTheDocument();
     });
 
-    it('is hidden if the prop is specified and text is empty', async function () {
+    it('is hidden if the prop is specified and text is empty', async () => {
       const mockOnChange = jest.fn();
       render(<SearchQueryBuilder {...defaultProps} onChange={mockOnChange} />);
       await screen.findByRole('combobox', {name: 'Add a search term'});
@@ -232,7 +1179,7 @@ describe('SearchQueryBuilder', function () {
       ).not.toBeInTheDocument();
       await userEvent.type(
         screen.getByRole('combobox', {name: 'Add a search term'}),
-        'foo a:b{enter}'
+        'foo a:{enter}b{enter}'
       );
 
       await waitFor(() => expect(mockOnChange).toHaveBeenCalled());
@@ -243,8 +1190,8 @@ describe('SearchQueryBuilder', function () {
     });
   });
 
-  describe('disabled', function () {
-    it('disables all interactable elements', async function () {
+  describe('disabled', () => {
+    it('disables all interactable elements', async () => {
       const mockOnChange = jest.fn();
       render(
         <SearchQueryBuilder
@@ -273,15 +1220,8 @@ describe('SearchQueryBuilder', function () {
     });
   });
 
-  describe('plain text interface', function () {
-    beforeEach(() => {
-      localStorageWrapper.setItem(
-        INTERFACE_TYPE_LOCALSTORAGE_KEY,
-        JSON.stringify(QueryInterfaceType.TEXT)
-      );
-    });
-
-    it('can change the query by typing', async function () {
+  describe('plain text interface', () => {
+    it('can change the query by typing', async () => {
       const mockOnChange = jest.fn();
       render(
         <SearchQueryBuilder
@@ -306,8 +1246,8 @@ describe('SearchQueryBuilder', function () {
     });
   });
 
-  describe('filter key menu', function () {
-    it('breaks keys into sections', async function () {
+  describe('filter key menu', () => {
+    it('breaks keys into sections', async () => {
       render(<SearchQueryBuilder {...defaultProps} />);
       await userEvent.click(screen.getByRole('combobox', {name: 'Add a search term'}));
 
@@ -315,6 +1255,7 @@ describe('SearchQueryBuilder', function () {
       expect(await screen.findByRole('button', {name: 'All'})).toBeInTheDocument();
       expect(screen.getByRole('button', {name: 'Category 1'})).toBeInTheDocument();
       expect(screen.getByRole('button', {name: 'Category 2'})).toBeInTheDocument();
+      expect(screen.getByRole('button', {name: 'Logic'})).toBeInTheDocument();
 
       const menu = screen.getByRole('listbox');
       const groups = within(menu).getAllByRole('group');
@@ -348,7 +1289,7 @@ describe('SearchQueryBuilder', function () {
       expect(screen.getByRole('option', {name: 'custom_tag_name'})).toBeInTheDocument();
     });
 
-    it('can navigate between sections with arrow keys', async function () {
+    it('can navigate between sections with arrow keys', async () => {
       render(<SearchQueryBuilder {...defaultProps} />);
 
       await userEvent.click(getLastInput());
@@ -372,7 +1313,85 @@ describe('SearchQueryBuilder', function () {
       );
     });
 
-    describe('recent filter keys', function () {
+    it('can add a new filter key by clicking an option in the menu', async () => {
+      render(<SearchQueryBuilder {...defaultProps} />);
+
+      await userEvent.click(getLastInput());
+      await userEvent.click(screen.getByRole('option', {name: 'age'}));
+
+      expect(await screen.findByRole('row', {name: 'age:-24h'})).toBeInTheDocument();
+    });
+
+    it('does not close menu when clicking inside menu overlay', async () => {
+      render(<SearchQueryBuilder {...defaultProps} />);
+
+      const input = getLastInput();
+      await userEvent.click(input);
+
+      // Menu should be open
+      const listbox = await screen.findByRole('listbox');
+      expect(listbox).toBeInTheDocument();
+      expect(input).toHaveAttribute('aria-expanded', 'true');
+
+      // Get the overlay element that wraps the menu
+      // This simulates clicking on the overlay (like near a scrollbar)
+      const overlay = listbox.parentElement;
+      expect(overlay).toBeInTheDocument();
+
+      // Create a mousedown event with cancelable: true so preventDefault works
+      const mouseDownEvent = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+
+      // Dispatch the mousedown event
+      // With our fix, preventDefault is called, preventing the blur
+      // Without our fix, the input would blur and the menu would close
+      overlay?.dispatchEvent(mouseDownEvent);
+
+      // The key part: the mousedown should have had preventDefault called on it
+      // This prevents the default behavior of shifting focus away from the input
+      expect(mouseDownEvent.defaultPrevented).toBe(true);
+
+      // Because preventDefault was called, the input should still be focused
+      // and the menu should still be open
+      expect(input).toHaveFocus();
+      expect(screen.getByRole('listbox')).toBeInTheDocument();
+      expect(input).toHaveAttribute('aria-expanded', 'true');
+    });
+
+    it('prevents blur when interacting with menu sections', async () => {
+      render(<SearchQueryBuilder {...defaultProps} />);
+
+      const input = getLastInput();
+      await userEvent.click(input);
+
+      // Wait for menu to be open with sections
+      const allButton = await screen.findByRole('button', {name: 'All'});
+      expect(allButton).toBeInTheDocument();
+      expect(input).toHaveAttribute('aria-expanded', 'true');
+
+      // Get the section button's parent (which is part of the overlay)
+      const sectionPane = allButton.parentElement;
+      expect(sectionPane).toBeInTheDocument();
+
+      // Simulate mousedown on the section pane
+      const mouseDownEvent = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+
+      sectionPane?.dispatchEvent(mouseDownEvent);
+
+      // The mousedown should have preventDefault called
+      expect(mouseDownEvent.defaultPrevented).toBe(true);
+
+      // Menu should still be open
+      expect(screen.getByRole('listbox')).toBeInTheDocument();
+      expect(input).toHaveAttribute('aria-expanded', 'true');
+    });
+
+    describe('recent filter keys', () => {
       beforeEach(() => {
         MockApiClient.addMockResponse({
           url: '/organizations/org-slug/recent-searches/',
@@ -384,7 +1403,7 @@ describe('SearchQueryBuilder', function () {
         });
       });
 
-      it('can select from recently-used filter keys', async function () {
+      it('can select from recently-used filter keys', async () => {
         render(
           <SearchQueryBuilder {...defaultProps} recentSearches={SavedSearchType.ISSUE} />
         );
@@ -398,12 +1417,13 @@ describe('SearchQueryBuilder', function () {
         expect(recentFilterKeys[1]).toHaveTextContent('browser');
         expect(recentFilterKeys[2]).toHaveTextContent('is');
 
-        await userEvent.click(recentFilterKeys[0]!);
+        await userEvent.hover(recentFilterKeys[0]!);
+        await userEvent.keyboard('{enter}{enter}');
 
         expect(await screen.findByRole('row', {name: 'assigned:""'})).toBeInTheDocument();
       });
 
-      it('does not display filters present in the query', async function () {
+      it('does not display filters present in the query', async () => {
         render(
           <SearchQueryBuilder
             {...defaultProps}
@@ -421,12 +1441,14 @@ describe('SearchQueryBuilder', function () {
         expect(recentFilterKeys[1]).toHaveTextContent('is');
       });
 
-      it('does not display recent filters that are not valid filter keys', async function () {
+      it('does not display recent filters that are not valid filter keys', async () => {
         MockApiClient.addMockResponse({
           url: '/organizations/org-slug/recent-searches/',
           body: [
             // Level is not a valid filter key
             {query: 'assigned:me level:error'},
+            // Prototype keys should be treated as invalid filter keys
+            {query: '__proto__:a'},
           ],
         });
 
@@ -442,7 +1464,7 @@ describe('SearchQueryBuilder', function () {
         expect(recentFilterKeys[0]).toHaveTextContent('assigned');
       });
 
-      it('can navigate up/down from recent filter gutter to other search keys', async function () {
+      it('can navigate up/down from recent filter gutter to other search keys', async () => {
         render(
           <SearchQueryBuilder
             {...defaultProps}
@@ -493,7 +1515,7 @@ describe('SearchQueryBuilder', function () {
       });
     });
 
-    describe('recent searches', function () {
+    describe('recent searches', () => {
       beforeEach(() => {
         MockApiClient.addMockResponse({
           url: '/organizations/org-slug/recent-searches/',
@@ -501,7 +1523,11 @@ describe('SearchQueryBuilder', function () {
         });
       });
 
-      it('displays recent search queries when query is empty', async function () {
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it('displays recent search queries when query is empty', async () => {
         render(
           <SearchQueryBuilder
             {...defaultProps}
@@ -520,7 +1546,7 @@ describe('SearchQueryBuilder', function () {
         ).toBeInTheDocument();
       });
 
-      it('switches to keys menu when recent searches no longer exist', async function () {
+      it('switches to keys menu when recent searches no longer exist', async () => {
         const {rerender} = render(
           <SearchQueryBuilder
             {...defaultProps}
@@ -549,7 +1575,7 @@ describe('SearchQueryBuilder', function () {
         );
       });
 
-      it('when selecting a recent search, should reset query and call onSearch', async function () {
+      it('when selecting a recent search, should reset query and call onSearch', async () => {
         const mockOnSearch = jest.fn();
         const mockCreateRecentSearch = MockApiClient.addMockResponse({
           url: '/organizations/org-slug/recent-searches/',
@@ -567,7 +1593,16 @@ describe('SearchQueryBuilder', function () {
 
         await userEvent.click(getLastInput());
 
-        await userEvent.click(await screen.findByRole('option', {name: 'assigned:me'}));
+        const recentSearchOption = await screen.findByRole('option', {
+          name: 'assigned:me',
+        });
+        jest.useFakeTimers();
+        await userEvent.click(recentSearchOption, {delay: null});
+
+        expect(mockCreateRecentSearch).not.toHaveBeenCalled();
+
+        await act(() => jest.advanceTimersByTimeAsync(3000));
+        jest.useRealTimers();
         await waitFor(() => {
           expect(mockOnSearch).toHaveBeenCalledWith('assigned:me', expect.anything());
         });
@@ -584,15 +1619,116 @@ describe('SearchQueryBuilder', function () {
             data: {query: 'assigned:me', type: SavedSearchType.ISSUE},
           })
         );
+        expect(mockCreateRecentSearch).toHaveBeenCalledTimes(1);
+      });
+
+      it('saves a selected recent search when unmounted during the debounce', async () => {
+        const mockCreateRecentSearch = MockApiClient.addMockResponse({
+          url: '/organizations/org-slug/recent-searches/',
+          method: 'POST',
+        });
+        const {unmount} = render(
+          <SearchQueryBuilder
+            {...defaultProps}
+            recentSearches={SavedSearchType.ISSUE}
+            initialQuery=""
+          />
+        );
+
+        await userEvent.click(getLastInput());
+        const recentSearchOption = await screen.findByRole('option', {
+          name: 'assigned:me',
+        });
+        jest.useFakeTimers();
+        await userEvent.click(recentSearchOption, {delay: null});
+
+        expect(mockCreateRecentSearch).not.toHaveBeenCalled();
+
+        act(() => unmount());
+
+        expect(mockCreateRecentSearch).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            data: {query: 'assigned:me', type: SavedSearchType.ISSUE},
+          })
+        );
+        expect(mockCreateRecentSearch).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('logic category', () => {
+      it('renders conditional and parenthetical filters', async () => {
+        render(<SearchQueryBuilder {...defaultProps} initialQuery="" />);
+        await userEvent.click(getLastInput());
+
+        // Should show conditionals button
+        expect(await screen.findByRole('button', {name: 'Logic'})).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', {name: 'Logic'}));
+        expect(await screen.findByRole('option', {name: '('})).toBeInTheDocument();
+        expect(screen.getByRole('option', {name: ')'})).toBeInTheDocument();
+        expect(screen.getByRole('option', {name: 'AND'})).toBeInTheDocument();
+        expect(screen.getByRole('option', {name: 'OR'})).toBeInTheDocument();
       });
     });
   });
 
-  describe('mouse interactions', function () {
-    it('can remove a token by clicking the delete button', async function () {
+  describe('mouse interactions', () => {
+    it('shows attribute details when hovering over a filter key that Sentry defines', async () => {
+      render(<SearchQueryBuilder {...defaultProps} initialQuery="message:foo" />);
+
+      await userEvent.hover(
+        screen.getByRole('button', {name: 'Edit key for filter: message'})
+      );
+
+      expect(
+        await screen.findByText('Error message or transaction name')
+      ).toBeInTheDocument();
+      expect(screen.getByText('Added by Sentry')).toBeInTheDocument();
+    });
+
+    it('shows attribute details when hovering over a filter key for a tag', async () => {
+      render(
+        <SearchQueryBuilder {...defaultProps} initialQuery="tags[foo,string]:abc" />
+      );
+
+      await userEvent.hover(
+        screen.getByRole('button', {name: 'Edit key for filter: tags[foo,string]'})
+      );
+
+      expect(
+        await screen.findByText('A tag sent with one or more events')
+      ).toBeInTheDocument();
+      expect(screen.queryByText('Added by Sentry')).not.toBeInTheDocument();
+    });
+
+    it('shows the tag details when hovering over an explicit tag key that shares a field name', async () => {
       render(
         <SearchQueryBuilder
           {...defaultProps}
+          filterKeys={{
+            ...defaultProps.filterKeys,
+            'tags[message]': {key: 'tags[message]', name: 'message', kind: FieldKind.TAG},
+          }}
+          initialQuery="tags[message]:foo"
+        />
+      );
+
+      await userEvent.hover(
+        screen.getByRole('button', {name: 'Edit key for filter: message'})
+      );
+
+      expect(
+        await screen.findByText('A tag sent with one or more events')
+      ).toBeInTheDocument();
+      expect(screen.queryByText('Added by Sentry')).not.toBeInTheDocument();
+    });
+
+    it('can remove a token by clicking the delete button', async () => {
+      const mockOnChange = jest.fn();
+      render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          onChange={mockOnChange}
           initialQuery="browser.name:firefox custom_tag_name:123"
         />
       );
@@ -619,9 +1755,12 @@ describe('SearchQueryBuilder', function () {
 
       // Custom tag token should still be present
       expect(screen.getByRole('row', {name: 'custom_tag_name:123'})).toBeInTheDocument();
+
+      // onChange should have been called with the updated query
+      expect(mockOnChange).toHaveBeenCalledWith('custom_tag_name:123', expect.anything());
     });
 
-    it('can modify the operator by clicking into it', async function () {
+    it('can modify the operator by clicking into it', async () => {
       render(
         <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
       );
@@ -651,13 +1790,12 @@ describe('SearchQueryBuilder', function () {
       ).toBeInTheDocument();
     });
 
-    it('escapes values with spaces and reserved characters', async function () {
+    it('escapes values with spaces and reserved characters', async () => {
       render(<SearchQueryBuilder {...defaultProps} initialQuery="" />);
       await userEvent.click(screen.getByRole('combobox', {name: 'Add a search term'}));
-      await userEvent.type(
-        screen.getByRole('combobox', {name: 'Add a search term'}),
-        'assigned:some" value{enter}'
-      );
+
+      await userEvent.keyboard('assigned:some" value{enter}');
+
       // Value should be surrounded by quotes and escaped
       expect(
         screen.getByRole('row', {name: 'assigned:"some\\" value"'})
@@ -670,7 +1808,7 @@ describe('SearchQueryBuilder', function () {
       ).toBeInTheDocument();
     });
 
-    it('can remove parens by clicking the delete button', async function () {
+    it('can remove parens by clicking the delete button', async () => {
       render(<SearchQueryBuilder {...defaultProps} initialQuery="(" />);
 
       expect(screen.getByRole('row', {name: '('})).toBeInTheDocument();
@@ -679,16 +1817,79 @@ describe('SearchQueryBuilder', function () {
       expect(screen.queryByRole('row', {name: '('})).not.toBeInTheDocument();
     });
 
-    it('can remove boolean ops by clicking the delete button', async function () {
-      render(<SearchQueryBuilder {...defaultProps} initialQuery="OR" />);
+    it.each([
+      ['browser.name:firefox (custom_tag_name:123)', 'browser.name:firefox'],
+      ['browser.name:firefox ( ( custom_tag_name:123 ) )', 'browser.name:firefox'],
+      ['(browser.name:firefox custom_tag_name:123)', '(browser.name:firefox )'],
+    ])(
+      'removes only parens left empty when removing a filter from %s',
+      async (initialQuery, expectedQuery) => {
+        const mockOnChange = jest.fn();
+        render(
+          <SearchQueryBuilder
+            {...defaultProps}
+            onChange={mockOnChange}
+            initialQuery={initialQuery}
+          />
+        );
 
-      expect(screen.getByRole('row', {name: 'OR'})).toBeInTheDocument();
-      await userEvent.click(screen.getByRole('gridcell', {name: 'Delete OR'}));
+        await userEvent.click(
+          screen.getByRole('button', {name: 'Remove filter: custom_tag_name'})
+        );
 
-      expect(screen.queryByRole('row', {name: 'OR'})).not.toBeInTheDocument();
+        expect(mockOnChange).toHaveBeenCalledWith(expectedQuery, expect.anything());
+      }
+    );
+
+    it('focuses where the parens were when removing the only filter inside them', async () => {
+      const mockOnChange = jest.fn();
+      render(
+        <SearchQueryBuilder
+          {...defaultProps}
+          onChange={mockOnChange}
+          initialQuery="browser.name:firefox (custom_tag_name:123) browser.name:chrome"
+        />
+      );
+
+      await userEvent.click(
+        screen.getByRole('button', {name: 'Remove filter: custom_tag_name'})
+      );
+
+      expect(mockOnChange).toHaveBeenCalledWith(
+        'browser.name:firefox browser.name:chrome',
+        expect.anything()
+      );
+      expect(
+        screen.getAllByRole('combobox', {name: 'Add a search term'})[1]
+      ).toHaveFocus();
     });
 
-    it('can click and drag to select tokens', async function () {
+    describe('logic ops', () => {
+      it('can remove logic selector by clicking the delete button', async () => {
+        render(<SearchQueryBuilder {...defaultProps} initialQuery="OR" />);
+
+        expect(screen.getByRole('row', {name: 'OR'})).toBeInTheDocument();
+        await userEvent.click(
+          screen.getByRole('button', {name: 'Remove logic operator: OR'})
+        );
+
+        expect(screen.queryByRole('row', {name: 'OR'})).not.toBeInTheDocument();
+      });
+
+      it('can select a different logic operator', async () => {
+        render(<SearchQueryBuilder {...defaultProps} initialQuery="OR" />);
+
+        expect(screen.getByRole('row', {name: 'OR'})).toBeInTheDocument();
+        await userEvent.click(
+          screen.getByRole('button', {name: 'Edit logic operator: OR'})
+        );
+        await userEvent.click(screen.getByRole('option', {name: 'AND'}));
+
+        expect(screen.getByRole('row', {name: 'AND'})).toBeInTheDocument();
+      });
+    });
+
+    it('can click and drag to select tokens', async () => {
       render(<SearchQueryBuilder {...defaultProps} initialQuery="is:unresolved" />);
 
       const grid = screen.getByRole('grid');
@@ -701,14 +1902,7 @@ describe('SearchQueryBuilder', function () {
 
       // First freeText area is 5px wide
       freeText1!.getBoundingClientRect = () => {
-        return {
-          top: 0,
-          left: 10,
-          bottom: 10,
-          right: 15,
-          width: 5,
-          height: 10,
-        } as DOMRect;
+        return {top: 0, left: 10, bottom: 10, right: 15, width: 5, height: 10} as DOMRect;
       };
       // "is:unresolved" filter is 100px wide
       filter!.getBoundingClientRect = () => {
@@ -775,148 +1969,72 @@ describe('SearchQueryBuilder', function () {
     });
   });
 
-  describe('new search tokens', function () {
-    it('can add an unsupported filter key and value', async function () {
-      render(<SearchQueryBuilder {...defaultProps} />);
+  describe('filter key suggestions', () => {
+    it('highlights typed substrings in filter key suggestions', async () => {
+      render(<SearchQueryBuilder {...defaultProps} initialQuery="" />);
       await userEvent.click(getLastInput());
 
-      // Typing "foo", then " a:b" should add the "foo" text followed by a new token "a:b"
-      await userEvent.type(
-        screen.getByRole('combobox', {name: 'Add a search term'}),
-        'foo a:b{enter}'
-      );
-      expect(screen.getByRole('row', {name: 'foo'})).toBeInTheDocument();
-      expect(screen.getByRole('row', {name: 'a:b'})).toBeInTheDocument();
-    });
+      await userEvent.type(getLastInput(), 'bro');
 
-    it('adds default value for filter when typing <filter>:', async function () {
-      render(<SearchQueryBuilder {...defaultProps} />);
-      await userEvent.click(getLastInput());
-
-      // Typing `is:` and escaping should result in `is:unresolved`
-      await userEvent.type(
-        screen.getByRole('combobox', {name: 'Add a search term'}),
-        'is:{escape}'
-      );
-      expect(await screen.findByRole('row', {name: 'is:unresolved'})).toBeInTheDocument();
-    });
-
-    it('does not automatically create a filter if the user intends to wrap in quotes', async function () {
-      render(<SearchQueryBuilder {...defaultProps} />);
-      await userEvent.click(getLastInput());
-
-      // Starting with an opening quote and typing out Error: should stay as raw text
-      await userEvent.type(
-        screen.getByRole('combobox', {name: 'Add a search term'}),
-        '"Error: foo"'
-      );
-      await waitFor(() => {
-        expect(getLastInput()).toHaveValue('"Error: foo"');
-      });
-    });
-
-    it('can search by key description', async function () {
-      render(<SearchQueryBuilder {...defaultProps} />);
-      await userEvent.click(screen.getByRole('combobox', {name: 'Add a search term'}));
-      await userEvent.keyboard('assignee');
-
-      // "assignee" is in the description of "assigned"
-      expect(await screen.findByRole('option', {name: 'assigned'})).toBeInTheDocument();
-    });
-
-    it('can add a new token by clicking a key suggestion', async function () {
-      render(<SearchQueryBuilder {...defaultProps} />);
-
-      await userEvent.click(screen.getByRole('combobox', {name: 'Add a search term'}));
-      await userEvent.click(screen.getByRole('option', {name: 'browser.name'}));
-
-      // New token should be added with the correct key and default value
-      expect(screen.getByLabelText('browser.name:""')).toBeInTheDocument();
-
-      await userEvent.click(await screen.findByLabelText('Firefox'));
-
-      // New token should have a value
-      expect(screen.getByLabelText('browser.name:Firefox')).toBeInTheDocument();
-    });
-
-    it('can add free text by typing', async function () {
-      const mockOnSearch = jest.fn();
-      render(<SearchQueryBuilder {...defaultProps} onSearch={mockOnSearch} />);
-
-      await userEvent.click(getLastInput());
-      await userEvent.type(screen.getByRole('combobox'), 'some free text{enter}');
-      await waitFor(() => {
-        expect(mockOnSearch).toHaveBeenCalledWith('some free text', expect.anything());
-      });
-      // Should still have text in the input
-      expect(screen.getByRole('combobox')).toHaveValue('some free text');
-      // Should have closed the menu
-      expect(screen.getByRole('combobox')).toHaveAttribute('aria-expanded', 'false');
-    });
-
-    it('can add a filter after some free text', async function () {
-      render(<SearchQueryBuilder {...defaultProps} />);
-
-      await userEvent.click(getLastInput());
-
-      // XXX(malwilley): SearchQueryBuilderInput updates state in the render
-      // function which causes an act warning despite using userEvent.click.
-      // Cannot find a way to avoid this warning.
-      jest.spyOn(console, 'error').mockImplementation(jest.fn());
-      await userEvent.type(screen.getByRole('combobox'), 'some free text brow');
-      await userEvent.click(screen.getByRole('option', {name: 'browser.name'}));
-      jest.restoreAllMocks();
-
-      // Filter value should have focus
-      expect(await screen.findByLabelText('Edit filter value')).toHaveFocus();
-      await userEvent.keyboard('foo{enter}');
-
-      // Should have a free text token "some free text"
+      const browserNameOption = await screen.findByRole('option', {name: 'browser.name'});
       expect(
-        await screen.findByRole('row', {name: /some free text/})
-      ).toBeInTheDocument();
-
-      // Should have a filter token "browser.name:foo"
-      expect(screen.getByLabelText('browser.name:foo')).toBeInTheDocument();
+        within(browserNameOption).getByTestId('sqb-highlighted-match')
+      ).toHaveTextContent('bro');
     });
 
-    it('can add parens by typing', async function () {
-      render(<SearchQueryBuilder {...defaultProps} />);
-
+    it('highlights filter key suggestion matches case-insensitively', async () => {
+      render(<SearchQueryBuilder {...defaultProps} initialQuery="" />);
       await userEvent.click(getLastInput());
-      await userEvent.keyboard('(');
 
-      expect(await screen.findByRole('row', {name: '('})).toBeInTheDocument();
+      await userEvent.type(getLastInput(), 'BRO');
 
-      expect(getLastInput()).toHaveFocus();
+      const browserNameOption = await screen.findByRole('option', {name: 'browser.name'});
+      expect(
+        within(browserNameOption).getByTestId('sqb-highlighted-match')
+      ).toHaveTextContent('bro');
     });
 
-    it('focuses the correct text input after typing boolean operators', async function () {
-      render(<SearchQueryBuilder {...defaultProps} />);
+    it('sorts prioritized filter keys above better scoring matches', async () => {
+      // Options render the key followed by its value type, e.g. "agedate".
+      const keyOrder = () =>
+        screen
+          .getAllByRole('option')
+          .map(option => option.textContent ?? '')
+          .filter(text => text.startsWith('age') || text.startsWith('message'));
 
+      const {rerender} = render(<SearchQueryBuilder {...defaultProps} initialQuery="" />);
       await userEvent.click(getLastInput());
+      await userEvent.type(getLastInput(), 'age');
 
-      // XXX(malwilley): SearchQueryBuilderInput updates state in the render
-      // function which causes an act warning despite using userEvent.click.
-      // Cannot find a way to avoid this warning.
-      jest.spyOn(console, 'error').mockImplementation(jest.fn());
-      await userEvent.keyboard('a or b{enter}');
-      jest.restoreAllMocks();
+      // "age" scores better against the `age` key than against `message`
+      await screen.findByRole('option', {name: 'age'});
+      expect(keyOrder()[0]).toMatch(/^age/);
 
-      const lastInput = (await screen.findAllByTestId('query-builder-input')).at(-1);
-      expect(lastInput).toHaveFocus();
+      rerender(
+        <SearchQueryBuilder
+          {...defaultProps}
+          initialQuery=""
+          prioritizedFilterKeys={['message']}
+        />
+      );
 
-      await userEvent.click(getLastInput());
-
-      // Should have three tokens: a, or, b
-      await screen.findByRole('row', {name: /a/});
-      await screen.findByRole('row', {name: /or/});
-      await screen.findByRole('row', {name: /b/});
+      await screen.findByRole('option', {name: 'message'});
+      expect(keyOrder()[0]).toMatch(/^message/);
     });
-  });
 
-  describe('filter key suggestions', function () {
-    it('will suggest a filter key when typing its value', async function () {
+    it('does not highlight non-contiguous fuzzy filter key matches', async () => {
+      render(<SearchQueryBuilder {...defaultProps} initialQuery="" />);
+      await userEvent.click(getLastInput());
+
+      await userEvent.type(getLastInput(), 'browsr');
+
+      const browserNameOption = await screen.findByRole('option', {name: 'browser.name'});
+      expect(
+        within(browserNameOption).queryByTestId('sqb-highlighted-match')
+      ).not.toBeInTheDocument();
+    });
+
+    it('will suggest a filter key when typing its value', async () => {
       render(<SearchQueryBuilder {...defaultProps} initialQuery="" />);
       await userEvent.click(getLastInput());
 
@@ -931,11 +2049,13 @@ describe('SearchQueryBuilder', function () {
 
       // Clicking it should add the filter and put focus at the end
       await userEvent.click(suggestionItem);
-      expect(screen.getByRole('row', {name: 'browser.name:Firefox'})).toBeInTheDocument();
+      expect(
+        await screen.findByRole('row', {name: 'browser.name:Firefox'})
+      ).toBeInTheDocument();
       expect(getLastInput()).toHaveFocus();
     });
 
-    it('will suggest a raw search when typing with a space', async function () {
+    it('will suggest a raw search when typing with a space', async () => {
       const mockOnSearch = jest.fn();
       render(
         <SearchQueryBuilder {...defaultProps} initialQuery="" onSearch={mockOnSearch} />
@@ -947,9 +2067,7 @@ describe('SearchQueryBuilder', function () {
         screen.getByRole('combobox', {name: 'Add a search term'}),
         'foo bar'
       );
-      const suggestionItem = await screen.findByRole('option', {
-        name: '"foo bar"',
-      });
+      const suggestionItem = await screen.findByRole('option', {name: '"foo bar"'});
 
       // Clicking it should add quotes and fire the search
       await userEvent.click(suggestionItem);
@@ -957,2192 +2075,22 @@ describe('SearchQueryBuilder', function () {
       expect(getLastInput()).toHaveFocus();
       expect(mockOnSearch).toHaveBeenCalledWith('"foo bar"', expect.anything());
     });
-  });
 
-  describe('keyboard interactions', function () {
-    beforeEach(() => {
-      // jsdom does not support clipboard API
-      Object.assign(navigator, {
-        clipboard: {
-          writeText: jest.fn().mockResolvedValue(''),
-        },
-      });
-    });
-
-    it('can remove a previous token by pressing backspace', async function () {
-      render(
-        <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-      );
-
-      // Focus into search (cursor be at end of the query)
-      await userEvent.click(getLastInput());
-
-      // Pressing backspace once should focus the previous token
-      await userEvent.keyboard('{backspace}');
-      expect(screen.queryByRole('row', {name: 'browser.name:firefox'})).toHaveFocus();
-
-      // Pressing backspace again should remove the token
-      await userEvent.keyboard('{backspace}');
-      expect(
-        screen.queryByRole('row', {name: 'browser.name:firefox'})
-      ).not.toBeInTheDocument();
-    });
-
-    it('can remove a subsequent token by pressing delete', async function () {
-      render(
-        <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-      );
-
-      // Put focus into the first input (before the token)
-      await userEvent.click(
-        screen.getAllByRole('combobox', {name: 'Add a search term'})[0]!
-      );
-
-      // Pressing delete once should focus the previous token
-      await userEvent.keyboard('{delete}');
-      expect(screen.queryByRole('row', {name: 'browser.name:firefox'})).toHaveFocus();
-
-      // Pressing delete again should remove the token
-      await userEvent.keyboard('{delete}');
-      expect(
-        screen.queryByRole('row', {name: 'browser.name:firefox'})
-      ).not.toBeInTheDocument();
-    });
-
-    it('can navigate between tokens with arrow keys', async function () {
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          initialQuery="browser.name:firefox abc assigned:me"
-        />
-      );
-
-      await userEvent.click(getLastInput());
-
-      // Focus should be in the last text input
-      expect(
-        screen.getAllByRole('combobox', {name: 'Add a search term'}).at(-1)
-      ).toHaveFocus();
-
-      // Left once focuses the assigned remove button
-      await userEvent.keyboard('{arrowleft}');
-      expect(screen.getByRole('button', {name: 'Remove filter: assigned'})).toHaveFocus();
-
-      // Left again focuses the assigned filter value
-      await userEvent.keyboard('{arrowleft}');
-      expect(
-        screen.getByRole('button', {name: 'Edit value for filter: assigned'})
-      ).toHaveFocus();
-
-      // Left again focuses the assigned operator
-      await userEvent.keyboard('{arrowleft}');
-      expect(
-        screen.getByRole('button', {name: 'Edit operator for filter: assigned'})
-      ).toHaveFocus();
-
-      // Left again focuses the assigned key
-      await userEvent.keyboard('{arrowleft}');
-      expect(
-        screen.getByRole('button', {name: 'Edit key for filter: assigned'})
-      ).toHaveFocus();
-
-      // Left again goes to the next text input between tokens
-      await userEvent.keyboard('{arrowleft}');
-      expect(
-        screen.getAllByRole('combobox', {name: 'Add a search term'}).at(-2)
-      ).toHaveFocus();
-
-      // 4 more lefts go through the input text "abc" and to the next token
-      await userEvent.keyboard('{arrowleft}{arrowleft}{arrowleft}{arrowleft}');
-      expect(
-        screen.getByRole('button', {name: 'Remove filter: browser.name'})
-      ).toHaveFocus();
-
-      // 1 right goes back to the text input
-      await userEvent.keyboard('{arrowright}');
-      expect(
-        screen.getAllByRole('combobox', {name: 'Add a search term'}).at(-2)
-      ).toHaveFocus();
-    });
-
-    it('skips over tokens when navigating with ctrl+arrow keys', async function () {
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          initialQuery="browser.name:firefox assigned:me"
-        />
-      );
-
-      await userEvent.click(getLastInput());
-
-      expect(getLastInput()).toHaveFocus();
-
-      // Ctrl+ArrowLeft should skip to the input to the left of assigned:me
-      await userEvent.keyboard('{Control>}{ArrowLeft}{/Control}');
-      expect(
-        screen.getAllByRole('combobox', {name: 'Add a search term'}).at(-2)
-      ).toHaveFocus();
-
-      // Ctrl+ArrowRight should go back to the last input
-      await userEvent.keyboard('{Control>}{ArrowRight}{/Control}');
-      expect(getLastInput()).toHaveFocus();
-    });
-
-    it('extends selection with shift+arrow keys', async function () {
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          initialQuery="browser.name:firefox assigned:me"
-        />
-      );
-
-      await userEvent.click(getLastInput());
-
-      // Shift+ArrowLeft should select assigned:me
-      await userEvent.keyboard('{Shift>}{ArrowLeft}{/Shift}');
-      await waitFor(() => {
-        expect(screen.getByRole('row', {name: 'assigned:me'})).toHaveAttribute(
-          'aria-selected',
-          'true'
-        );
-      });
-
-      // Shift+ArrowLeft again should select browser.name
-      await userEvent.keyboard('{Shift>}{ArrowLeft}{/Shift}');
-      await waitFor(() => {
-        expect(screen.getByRole('row', {name: 'browser.name:firefox'})).toHaveAttribute(
-          'aria-selected',
-          'true'
-        );
-      });
-      // assigned:me should still be selected
-      expect(screen.getByRole('row', {name: 'assigned:me'})).toHaveAttribute(
-        'aria-selected',
-        'true'
-      );
-
-      // Shift+ArrowRight should unselect browser.name:firefox
-      await userEvent.keyboard('{Shift>}{ArrowRight}{/Shift}');
-      await waitFor(() => {
-        expect(
-          screen.getByRole('row', {name: 'browser.name:firefox'})
-        ).not.toHaveAttribute('aria-selected', 'true');
-      });
-      // assigned:me should still be selected
-      expect(screen.getByRole('row', {name: 'assigned:me'})).toHaveAttribute(
-        'aria-selected',
-        'true'
-      );
-    });
-
-    it('when focus is in a filter segment, backspace first focuses the filter then deletes it', async function () {
-      render(
-        <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-      );
-
-      // Focus the filter operator dropdown
-      const opButton = await screen.findByRole('button', {
-        name: 'Edit operator for filter: browser.name',
-      });
-      await act(() => opButton.focus());
-
-      // Pressing backspace once should focus the token
-      await userEvent.keyboard('{backspace}');
-      expect(screen.queryByRole('row', {name: 'browser.name:firefox'})).toHaveFocus();
-
-      // Pressing backspace again should remove the token
-      await userEvent.keyboard('{backspace}');
-      expect(
-        screen.queryByRole('row', {name: 'browser.name:firefox'})
-      ).not.toBeInTheDocument();
-    });
-
-    it('has a single tab stop', async function () {
-      render(
-        <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-      );
-
-      expect(document.body).toHaveFocus();
-
-      // Tabbing in should focus the last input
-      await userEvent.keyboard('{Tab}');
-      expect(
-        screen.getAllByRole('combobox', {name: 'Add a search term'}).at(-1)
-      ).toHaveFocus();
-
-      // One more tab should go to the clear button
-      await userEvent.keyboard('{Tab}');
-      expect(screen.getByRole('button', {name: 'Clear search query'})).toHaveFocus();
-
-      // Another should exit component
-      await userEvent.keyboard('{Tab}');
-      expect(document.body).toHaveFocus();
-    });
-
-    it('converts pasted text into tokens', async function () {
-      render(<SearchQueryBuilder {...defaultProps} initialQuery="" />);
-
-      await userEvent.click(getLastInput());
-      await userEvent.paste('browser.name:firefox');
-
-      // Should have tokenized the pasted text
-      expect(screen.getByRole('row', {name: 'browser.name:firefox'})).toBeInTheDocument();
-      // Focus should be at the end of the pasted text
-      expect(
-        screen.getAllByRole('combobox', {name: 'Add a search term'}).at(-1)
-      ).toHaveFocus();
-    });
-
-    it('can remove parens with the keyboard', async function () {
-      render(<SearchQueryBuilder {...defaultProps} initialQuery="(" />);
-
-      expect(screen.getByRole('row', {name: '('})).toBeInTheDocument();
-
-      await userEvent.click(getLastInput());
-      await userEvent.keyboard('{backspace}{backspace}');
-
-      expect(screen.queryByRole('row', {name: '('})).not.toBeInTheDocument();
-    });
-
-    it('can remove boolean ops with the keyboard', async function () {
-      render(<SearchQueryBuilder {...defaultProps} initialQuery="and" />);
-
-      expect(screen.getByRole('row', {name: 'and'})).toBeInTheDocument();
-
-      await userEvent.click(getLastInput());
-      await userEvent.keyboard('{backspace}{backspace}');
-
-      expect(screen.queryByRole('row', {name: 'and'})).not.toBeInTheDocument();
-    });
-
-    it('exits filter value when pressing escape', async function () {
-      render(
-        <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:Firefox" />
-      );
-
-      // Click into filter value (button to edit will no longer exist)
-      await userEvent.click(
-        screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
-      );
-      expect(
-        screen.queryByRole('button', {name: 'Edit value for filter: browser.name'})
-      ).not.toBeInTheDocument();
-
-      // Pressing escape will exit the filter value, so edit button will come back
-      await userEvent.keyboard('{Escape}');
-      expect(
-        await screen.findByRole('button', {name: 'Edit value for filter: browser.name'})
-      ).toBeInTheDocument();
-
-      // Focus should now be to the right of the filter
-      expect(
-        screen.getAllByRole('combobox', {name: 'Add a search term'}).at(-1)
-      ).toHaveFocus();
-    });
-
-    it('backspace focuses filter when input is empty', async function () {
-      const mockOnChange = jest.fn();
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          onChange={mockOnChange}
-          initialQuery="age:-24h"
-        />
-      );
-
-      // Click into filter value (button to edit will no longer exist)
-      await userEvent.click(
-        screen.getByRole('button', {name: 'Edit value for filter: age'})
-      );
-
-      await userEvent.keyboard('{Backspace}');
-
-      // Filter should now have focus, and no changes should have been made
-      expect(screen.getByRole('row', {name: 'age:-24h'})).toHaveFocus();
-      expect(mockOnChange).not.toHaveBeenCalled();
-    });
-
-    it('can select all and delete with ctrl+a', async function () {
-      const mockOnChange = jest.fn();
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          onChange={mockOnChange}
-          initialQuery="browser.name:firefox foo"
-        />
-      );
-
-      await userEvent.click(getLastInput());
-      await userEvent.keyboard('{Control>}a{/Control}');
-
-      // Should have selected the entire query
-      for (const token of screen.getAllByRole('row')) {
-        expect(token).toHaveAttribute('aria-selected', 'true');
-      }
-
-      // Focus should be on the selection key handler input
-      expect(screen.getByTestId('selection-key-handler')).toHaveFocus();
-
-      // Pressing delete should remove all selected tokens
-      await userEvent.keyboard('{Backspace}');
-      expect(mockOnChange).toHaveBeenCalledWith('', expect.anything());
-    });
-
-    it('focus goes to first input after ctrl+a and arrow left', async function () {
-      render(
-        <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-      );
-
-      await userEvent.click(getLastInput());
-      await userEvent.keyboard('{Control>}a{/Control}');
-
-      // Pressing arrow left should put focus in first text input
-      await userEvent.keyboard('{ArrowLeft}');
-      expect(
-        screen.getAllByRole('combobox', {name: 'Add a search term'}).at(0)
-      ).toHaveFocus();
-    });
-
-    it('focus goes to last input after ctrl+a and arrow right', async function () {
-      render(
-        <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-      );
-
-      await userEvent.click(getLastInput());
-      await userEvent.keyboard('{Control>}a{/Control}');
-
-      // Pressing arrow right should put focus in last text input
-      await userEvent.keyboard('{ArrowRight}');
-      expect(
-        screen.getAllByRole('combobox', {name: 'Add a search term'}).at(-1)
-      ).toHaveFocus();
-    });
-
-    it('replaces selection when a key is pressed', async function () {
-      const mockOnChange = jest.fn();
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          initialQuery="browser.name:firefox"
-          onChange={mockOnChange}
-        />
-      );
-
-      await userEvent.click(getLastInput());
-      await userEvent.keyboard('{Control>}a{/Control}');
-      await userEvent.keyboard('foo');
-      expect(
-        screen.queryByRole('row', {name: 'browser.name:firefox'})
-      ).not.toBeInTheDocument();
-      expect(getLastInput()).toHaveFocus();
-      expect(getLastInput()).toHaveValue('foo');
-    });
-
-    it('replaces selection with pasted content with ctrl+v', async function () {
-      const mockOnChange = jest.fn();
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          initialQuery="browser.name:firefox"
-          onChange={mockOnChange}
-        />
-      );
-
-      await userEvent.click(getLastInput());
-      await userEvent.keyboard('{Control>}a{/Control}');
-      await userEvent.paste('foo');
-      expect(
-        screen.queryByRole('row', {name: 'browser.name:firefox'})
-      ).not.toBeInTheDocument();
-      expect(getLastInput()).toHaveFocus();
-      expect(getLastInput()).toHaveValue('foo');
-    });
-
-    it('can copy selection with ctrl-c', async function () {
-      render(
-        <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox foo" />
-      );
-
-      await userEvent.click(getLastInput());
-      await userEvent.keyboard('{Control>}a{/Control}');
-      await userEvent.keyboard('{Control>}c{/Control}');
-
-      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-        'browser.name:firefox foo'
-      );
-    });
-
-    it('can cut selection with ctrl-x', async function () {
-      const mockOnChange = jest.fn();
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          initialQuery="browser.name:firefox"
-          onChange={mockOnChange}
-        />
-      );
-
-      await userEvent.click(getLastInput());
-      await userEvent.keyboard('{Control>}a{/Control}');
-      await userEvent.keyboard('{Control>}x{/Control}');
-
-      expect(navigator.clipboard.writeText).toHaveBeenCalledWith('browser.name:firefox');
-      expect(mockOnChange).toHaveBeenCalledWith('', expect.anything());
-    });
-
-    it('can undo last action with ctrl-z', async function () {
-      render(
-        <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-      );
-
-      // Clear search query removes the token
-      await userEvent.click(screen.getByRole('button', {name: 'Clear search query'}));
-      expect(
-        screen.queryByRole('row', {name: 'browser.name:firefox'})
-      ).not.toBeInTheDocument();
-
-      // Ctrl+Z adds it back
-      await userEvent.keyboard('{Control>}z{/Control}');
-      expect(
-        await screen.findByRole('row', {name: 'browser.name:firefox'})
-      ).toBeInTheDocument();
-    });
-
-    it('works with excess undo actions', async function () {
-      render(
-        <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-      );
-
-      // Remove the token
-      await userEvent.click(
-        screen.getByRole('button', {name: 'Remove filter: browser.name'})
-      );
-      await waitFor(() => {
-        expect(
-          screen.queryByRole('row', {name: 'browser.name:firefox'})
-        ).not.toBeInTheDocument();
-      });
-
-      // Ctrl+Z adds it back
-      await userEvent.keyboard('{Control>}z{/Control}');
-      expect(
-        await screen.findByRole('row', {name: 'browser.name:firefox'})
-      ).toBeInTheDocument();
-      // Extra Ctrl-Z should not do anything
-      await userEvent.keyboard('{Control>}z{/Control}');
-
-      // Remove token again
-      await userEvent.click(
-        screen.getByRole('button', {name: 'Remove filter: browser.name'})
-      );
-      await waitFor(() => {
-        expect(
-          screen.queryByRole('row', {name: 'browser.name:firefox'})
-        ).not.toBeInTheDocument();
-      });
-
-      // Ctrl+Z adds it back again
-      await userEvent.keyboard('{Control>}z{/Control}');
-      expect(
-        await screen.findByRole('row', {name: 'browser.name:firefox'})
-      ).toBeInTheDocument();
-    });
-  });
-
-  describe('token values', function () {
-    it('supports grouped token value suggestions', async function () {
-      render(<SearchQueryBuilder {...defaultProps} initialQuery="assigned:me" />);
-      await userEvent.click(
-        screen.getByRole('button', {name: 'Edit value for filter: assigned'})
-      );
-
-      const groups = within(screen.getByRole('listbox')).getAllByRole('group');
-
-      // First group is selected option, second is "Suggested", third is "All"
-      expect(groups).toHaveLength(3);
-      expect(
-        within(screen.getByRole('listbox')).getByText('Suggested')
-      ).toBeInTheDocument();
-      expect(within(screen.getByRole('listbox')).getByText('All')).toBeInTheDocument();
-
-      // First group is the selected "me"
-      expect(within(groups[0]!).getByRole('option', {name: 'me'})).toBeInTheDocument();
-      // Second group is the remaining option in the "Suggested" section
-      expect(
-        within(groups[1]!).getByRole('option', {name: 'unassigned'})
-      ).toBeInTheDocument();
-      // Third group are the options under the "All" section
-      expect(
-        within(groups[2]!).getByRole('option', {name: 'person1@sentry.io'})
-      ).toBeInTheDocument();
-      expect(
-        within(groups[2]!).getByRole('option', {name: 'person2@sentry.io'})
-      ).toBeInTheDocument();
-    });
-
-    it('fetches tag values', async function () {
-      const mockGetTagValues = jest.fn().mockResolvedValue(['tag_value_one']);
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          initialQuery="custom_tag_name:"
-          getTagValues={mockGetTagValues}
-        />
-      );
-
-      await userEvent.click(
-        screen.getByRole('button', {name: 'Edit value for filter: custom_tag_name'})
-      );
-      await screen.findByRole('option', {name: 'tag_value_one'});
-      await userEvent.click(screen.getByRole('option', {name: 'tag_value_one'}));
-
-      expect(
-        await screen.findByRole('row', {name: 'custom_tag_name:tag_value_one'})
-      ).toBeInTheDocument();
-    });
-  });
-
-  describe('filter types', function () {
-    describe('is', function () {
-      it('can modify the value by clicking into it', async function () {
-        // `is` only accepts single values
-        render(<SearchQueryBuilder {...defaultProps} initialQuery="is:unresolved" />);
-
-        // Should display as "unresolved" to start
-        expect(
-          within(
-            screen.getByRole('button', {name: 'Edit value for filter: is'})
-          ).getByText('unresolved')
-        ).toBeInTheDocument();
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: is'})
-        );
-        // Should have placeholder text of previous value
-        expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveAttribute(
-          'placeholder',
-          'unresolved'
-        );
-
-        // Clicking the "resolved" option should update the value
-        await userEvent.click(await screen.findByRole('option', {name: 'resolved'}));
-        expect(screen.getByRole('row', {name: 'is:resolved'})).toBeInTheDocument();
-        expect(
-          within(
-            screen.getByRole('button', {name: 'Edit value for filter: is'})
-          ).getByText('resolved')
-        ).toBeInTheDocument();
-      });
-
-      it('defaults to unresolved when there is no value', async function () {
-        render(<SearchQueryBuilder {...defaultProps} initialQuery="is:" />);
-
-        // Click into value and press enter with no value
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: is'})
-        );
-        await userEvent.keyboard('{enter}');
-
-        // Should be is:unresolved
-        expect(
-          await screen.findByRole('row', {name: 'is:unresolved'})
-        ).toBeInTheDocument();
-      });
-    });
-
-    describe('has', function () {
-      it('display has and does not have as options', async function () {
-        const mockOnChange = jest.fn();
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            onChange={mockOnChange}
-            initialQuery="has:key"
-          />
-        );
-
-        expect(
-          within(
-            screen.getByRole('button', {name: 'Edit value for filter: has'})
-          ).getByText('key')
-        ).toBeInTheDocument();
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit operator for filter: has'})
-        );
-        await userEvent.click(await screen.findByRole('option', {name: 'does not have'}));
-        await waitFor(() => {
-          expect(mockOnChange).toHaveBeenCalledWith('!has:key', expect.anything());
-        });
-        expect(
-          within(
-            screen.getByRole('button', {name: 'Edit operator for filter: has'})
-          ).getByText('does not have')
-        ).toBeInTheDocument();
-      });
-    });
-
-    describe('string', function () {
-      it('defaults to an empty string when no value is provided', async function () {
-        render(
-          <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
-        );
-        await userEvent.clear(
-          await screen.findByRole('combobox', {name: 'Edit filter value'})
-        );
-        await userEvent.keyboard('{enter}');
-
-        // Should have empty quotes `""`
-        expect(
-          await screen.findByRole('row', {name: 'browser.name:""'})
-        ).toBeInTheDocument();
-        expect(
-          within(
-            screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
-          ).getByText('""')
-        ).toBeInTheDocument();
-      });
-
-      it('can modify operator for filter with multiple values', async function () {
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            initialQuery="browser.name:[firefox,chrome]"
-          />
-        );
-
-        // Should display as "is" to start
-        expect(
-          within(
-            screen.getByRole('button', {name: 'Edit operator for filter: browser.name'})
-          ).getByText('is')
-        ).toBeInTheDocument();
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit operator for filter: browser.name'})
-        );
-        await userEvent.click(screen.getByRole('option', {name: 'is not'}));
-
-        // Token should be modified to be negated
-        expect(
-          screen.getByRole('row', {name: '!browser.name:[firefox,chrome]'})
-        ).toBeInTheDocument();
-
-        // Should now have "is not" label
-        expect(
-          within(
-            screen.getByRole('button', {name: 'Edit operator for filter: browser.name'})
-          ).getByText('is not')
-        ).toBeInTheDocument();
-      });
-
-      it('can modify the value by clicking into it (multi-select)', async function () {
-        render(
-          <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-        );
-
-        // Should display as "firefox" to start
-        expect(
-          within(
-            screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
-          ).getByText('firefox')
-        ).toBeInTheDocument();
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
-        );
-        // Should start with previous values and an appended ',' for the next value
-        await waitFor(() => {
-          expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveValue(
-            'firefox,'
-          );
-        });
-
-        // Clicking the "Chrome option should add it to the list and commit changes
-        await userEvent.click(screen.getByRole('option', {name: 'Chrome'}));
-        expect(
-          screen.getByRole('row', {name: 'browser.name:[firefox,Chrome]'})
-        ).toBeInTheDocument();
-        const valueButton = screen.getByRole('button', {
-          name: 'Edit value for filter: browser.name',
-        });
-        expect(within(valueButton).getByText('firefox')).toBeInTheDocument();
-        expect(within(valueButton).getByText('or')).toBeInTheDocument();
-        expect(within(valueButton).getByText('Chrome')).toBeInTheDocument();
-      });
-
-      it('can modify the key by clicking into it', async function () {
-        render(
-          <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit key for filter: browser.name'})
-        );
-        // Should start with an empty input
-        await waitFor(() => {
-          expect(screen.getByRole('combobox', {name: 'Edit filter key'})).toHaveValue('');
-        });
-
-        await userEvent.click(screen.getByRole('option', {name: 'custom_tag_name'}));
-
-        await waitFor(() => {
-          expect(
-            screen.getByRole('row', {name: 'custom_tag_name:firefox'})
-          ).toBeInTheDocument();
-        });
-        expect(getLastInput()).toHaveFocus();
-      });
-
-      it('resets the filter value when changing filter key to a different type', async function () {
-        render(
-          <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit key for filter: browser.name'})
-        );
-        // Should start with an empty input
-        await waitFor(() => {
-          expect(screen.getByRole('combobox', {name: 'Edit filter key'})).toHaveValue('');
-        });
-
-        await userEvent.click(screen.getByRole('option', {name: 'age'}));
-
-        await waitFor(() => {
-          expect(screen.getByRole('row', {name: 'age:-24h'})).toBeInTheDocument();
-        });
-        // Filter value should have focus
-        expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveFocus();
-      });
-
-      it('keeps focus inside value when multi-selecting with checkboxes', async function () {
-        render(
-          <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
-        );
-        // Input value should start with previous value and appended ','
-        await waitFor(() => {
-          expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveValue(
-            'firefox,'
-          );
-        });
-
-        // Toggling off the "firefox" option should:
-        // - Commit an empty string as the filter value
-        // - Input value should be cleared
-        // - Keep focus inside the input
-        await userEvent.click(
-          await screen.findByRole('checkbox', {name: 'Toggle firefox'})
-        );
-        expect(
-          await screen.findByRole('row', {name: 'browser.name:""'})
-        ).toBeInTheDocument();
-        await waitFor(() => {
-          expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveValue(
-            ''
-          );
-        });
-        expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveFocus();
-
-        // Toggling on the "Chrome" option should:
-        // - Commit the value "Chrome" to the filter
-        // - Input value should be "Chrome,"
-        // - Keep focus inside the input
-        await userEvent.click(
-          await screen.findByRole('checkbox', {name: 'Toggle Chrome'})
-        );
-        expect(
-          await screen.findByRole('row', {name: 'browser.name:Chrome'})
-        ).toBeInTheDocument();
-        await waitFor(() => {
-          expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveValue(
-            'Chrome,'
-          );
-        });
-        expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveFocus();
-      });
-
-      it('keeps focus inside value when multi-selecting with ctrl+enter', async function () {
-        render(
-          <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
-        );
-
-        // Arrow down two places to "Chrome" option
-        await userEvent.keyboard('{ArrowDown}{ArrowDown}');
-        // Pressing ctrl+enter should toggle the option and keep focus inside the input
-        await userEvent.keyboard('{Control>}{Enter}');
-        expect(
-          await screen.findByRole('row', {name: 'browser.name:[firefox,Chrome]'})
-        ).toBeInTheDocument();
-        await waitFor(() => {
-          expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveValue(
-            'firefox,Chrome,'
-          );
-        });
-        expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveFocus();
-      });
-
-      it('keeps focus inside value when multi-selecting with ctrl+click', async function () {
-        render(
-          <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:firefox" />
-        );
-
-        const user = userEvent.setup();
-
-        await user.click(
-          screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
-        );
-
-        // Clicking option while holding Ctrl should toggle the option and keep focus inside the input
-        await user.keyboard('{Control>}');
-        await user.click(screen.getByRole('option', {name: 'Chrome'}));
-        expect(
-          await screen.findByRole('row', {name: 'browser.name:[firefox,Chrome]'})
-        ).toBeInTheDocument();
-        await waitFor(() => {
-          expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveValue(
-            'firefox,Chrome,'
-          );
-        });
-        expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveFocus();
-      });
-
-      it('collapses many selected options', async function () {
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            initialQuery="browser.name:[one,two,three,four]"
-          />
-        );
-
-        const valueButton = await screen.findByRole('button', {
-          name: 'Edit value for filter: browser.name',
-        });
-        expect(within(valueButton).getByText('one')).toBeInTheDocument();
-        expect(within(valueButton).getByText('two')).toBeInTheDocument();
-        expect(within(valueButton).getByText('three')).toBeInTheDocument();
-        expect(within(valueButton).getByText('+1')).toBeInTheDocument();
-        expect(within(valueButton).queryByText('four')).not.toBeInTheDocument();
-        expect(within(valueButton).getAllByText('or')).toHaveLength(2);
-      });
-
-      it.each([
-        ['spaces', 'a b', '"a b"'],
-        ['quotes', 'a"b', '"a\\"b"'],
-        ['parens', 'foo()', '"foo()"'],
-        ['commas', '"a,b"', '"a,b"'],
-      ])('typed tag values escape %s', async (_, value, expected) => {
-        const mockOnChange = jest.fn();
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            onChange={mockOnChange}
-            initialQuery="browser.name:"
-          />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
-        );
-        await userEvent.keyboard(`${value}{enter}`);
-
-        // Value should be surrounded by quotes and escaped
-        await waitFor(() => {
-          expect(mockOnChange).toHaveBeenCalledWith(
-            `browser.name:${expected}`,
-            expect.anything()
-          );
-        });
-      });
-
-      it.each([
-        ['spaces', 'a b', '"a b"'],
-        ['quotes', 'a"b', '"a\\"b"'],
-        ['parens', 'foo()', '"foo()"'],
-        ['commas', 'a,b', '"a,b"'],
-      ])('selected tag value suggestions escape %s', async (_, value, expected) => {
-        const mockOnChange = jest.fn();
-        const mockGetTagValues = jest.fn().mockResolvedValue([value]);
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            onChange={mockOnChange}
-            initialQuery="custom_tag_name:"
-            getTagValues={mockGetTagValues}
-          />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: custom_tag_name'})
-        );
-        await userEvent.click(await screen.findByRole('option', {name: value}));
-
-        // Value should be surrounded by quotes and escaped
-        await waitFor(() => {
-          expect(mockOnChange).toHaveBeenCalledWith(
-            `custom_tag_name:${expected}`,
-            expect.anything()
-          );
-        });
-
-        // Open menu again and check to see if value is correct
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: custom_tag_name'})
-        );
-
-        // Input value should have the escaped value (with a trailing comma)
-        expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveValue(
-          expected + ','
-        );
-
-        // The original value should be selected in the dropdown
-        expect(
-          within(await screen.findByRole('option', {name: value})).getByRole('checkbox')
-        ).toBeChecked();
-      });
-
-      it('can replace a value with a new one', async function () {
-        render(
-          <SearchQueryBuilder {...defaultProps} initialQuery="browser.name:[1,c,3]" />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
-        );
-        await waitFor(() => {
-          expect(screen.getByRole('combobox', {name: 'Edit filter value'})).toHaveValue(
-            '1,c,3,'
-          );
-        });
-
-        // Arrow left three times to put cursor inside "c" value
-        await userEvent.keyboard('{ArrowLeft}{ArrowLeft}{ArrowLeft}');
-
-        // When on c value, should show options matching "c"
-        const chromeOption = await screen.findByRole('option', {name: 'Chrome'});
-
-        // Clicking the "Chrome option should replace "c" with "Chrome" and commit chagnes
-        await userEvent.click(chromeOption);
-        expect(
-          await screen.findByRole('row', {name: 'browser.name:[1,Chrome,3]'})
-        ).toBeInTheDocument();
-      });
-
-      it('can enter a custom value', async function () {
-        render(<SearchQueryBuilder {...defaultProps} initialQuery="browser.name:" />);
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: browser.name'})
-        );
-        await userEvent.keyboard('foo,bar{enter}');
-        expect(
-          await screen.findByRole('row', {name: 'browser.name:[foo,bar]'})
-        ).toBeInTheDocument();
-      });
-
-      it('displays comparison operator values with allowAllOperators: true', async function () {
-        const filterKeys = {
-          [FieldKey.RELEASE_VERSION]: {
-            key: FieldKey.RELEASE_VERSION,
-            name: '',
-            allowAllOperators: true,
-          },
-        };
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            filterKeys={filterKeys}
-            filterKeySections={[]}
-            initialQuery="release.version:1.0"
-          />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit operator for filter: release.version'})
-        );
-
-        // Normally text filters only have 'is' and 'is not' as options
-        expect(await screen.findByRole('option', {name: '>'})).toBeInTheDocument();
-        await userEvent.click(screen.getByRole('option', {name: '>'}));
-
-        expect(
-          await screen.findByRole('row', {name: 'release.version:>1.0'})
-        ).toBeInTheDocument();
-      });
-    });
-
-    describe('numeric', function () {
-      it('new numeric filters start with a value', async function () {
-        render(<SearchQueryBuilder {...defaultProps} />);
+    describe('logic items', () => {
+      it('will suggest logic items when typing its value', async () => {
+        render(<SearchQueryBuilder {...defaultProps} initialQuery="" />);
         await userEvent.click(getLastInput());
-        await userEvent.keyboard('time{ArrowDown}{Enter}');
 
-        // Should start with the > operator and a value of 100
-        expect(
-          await screen.findByRole('row', {name: 'timesSeen:>100'})
-        ).toBeInTheDocument();
+        await userEvent.type(getLastInput(), 'and');
+        const andSuggestionItem = await screen.findByRole('option', {name: 'AND'});
+        expect(andSuggestionItem).toBeInTheDocument();
+
+        await userEvent.clear(getLastInput());
+
+        await userEvent.type(getLastInput(), 'or');
+        const orSuggestionItem = await screen.findByRole('option', {name: 'OR'});
+        expect(orSuggestionItem).toBeInTheDocument();
       });
-
-      it('keeps previous value when confirming empty value', async function () {
-        const mockOnChange = jest.fn();
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            onChange={mockOnChange}
-            initialQuery="timesSeen:>5"
-          />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: timesSeen'})
-        );
-        await userEvent.clear(
-          await screen.findByRole('combobox', {name: 'Edit filter value'})
-        );
-        await userEvent.keyboard('{enter}');
-
-        // Should have the same value
-        expect(
-          await screen.findByRole('row', {name: 'timesSeen:>5'})
-        ).toBeInTheDocument();
-        expect(mockOnChange).not.toHaveBeenCalled();
-      });
-
-      it('does not allow invalid values', async function () {
-        render(<SearchQueryBuilder {...defaultProps} initialQuery="timesSeen:>100" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: timesSeen'})
-        );
-        await userEvent.keyboard('a{Enter}');
-
-        // Should have the same value because "a" is not a numeric value
-        expect(screen.getByRole('row', {name: 'timesSeen:>100'})).toBeInTheDocument();
-
-        await userEvent.keyboard('{Backspace}7k{Enter}');
-
-        // Should accept "7k" as a valid value
-        expect(
-          await screen.findByRole('row', {name: 'timesSeen:>7k'})
-        ).toBeInTheDocument();
-      });
-
-      it('can change the operator', async function () {
-        render(<SearchQueryBuilder {...defaultProps} initialQuery="timesSeen:>100k" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit operator for filter: timesSeen'})
-        );
-        await userEvent.click(screen.getByRole('option', {name: '<='}));
-
-        expect(
-          await screen.findByRole('row', {name: 'timesSeen:<=100k'})
-        ).toBeInTheDocument();
-      });
-    });
-
-    describe('duration', function () {
-      const durationFilterKeys: TagCollection = {
-        duration: {
-          key: 'duration',
-          name: 'Duration',
-        },
-      };
-
-      const fieldDefinitionGetter: FieldDefinitionGetter = () => ({
-        valueType: FieldValueType.DURATION,
-        kind: FieldKind.FIELD,
-      });
-
-      const durationProps: SearchQueryBuilderProps = {
-        ...defaultProps,
-        filterKeys: durationFilterKeys,
-        filterKeySections: [],
-        fieldDefinitionGetter,
-      };
-
-      it('new duration filters start with greater than operator and default value', async function () {
-        render(<SearchQueryBuilder {...durationProps} />);
-        await userEvent.click(getLastInput());
-        await userEvent.click(screen.getByRole('option', {name: 'duration'}));
-
-        // Should start with the > operator and a value of 10ms
-        expect(await screen.findByLabelText('duration:>10ms')).toBeInTheDocument();
-      });
-
-      it('duration filters have the correct operator options', async function () {
-        render(<SearchQueryBuilder {...durationProps} initialQuery="duration:>100ms" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit operator for filter: duration'})
-        );
-
-        expect(await screen.findByRole('option', {name: 'is'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: 'is not'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '>'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '<'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '>='})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '<='})).toBeInTheDocument();
-      });
-
-      it('duration filters have the correct value suggestions', async function () {
-        render(<SearchQueryBuilder {...durationProps} initialQuery="duration:>100ms" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: duration'})
-        );
-
-        // Default suggestions
-        expect(await screen.findByRole('option', {name: '100ms'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '100s'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '100m'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '100h'})).toBeInTheDocument();
-
-        // Entering a number will show unit suggestions for that value
-        await userEvent.keyboard('7');
-        expect(await screen.findByRole('option', {name: '7ms'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '7s'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '7m'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '7h'})).toBeInTheDocument();
-      });
-
-      it('duration filters can change operator', async function () {
-        render(<SearchQueryBuilder {...durationProps} initialQuery="duration:>100ms" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit operator for filter: duration'})
-        );
-
-        await userEvent.click(await screen.findByRole('option', {name: '<='}));
-
-        expect(
-          await screen.findByRole('row', {name: 'duration:<=100ms'})
-        ).toBeInTheDocument();
-      });
-
-      it('duration filters do not allow invalid values', async function () {
-        render(<SearchQueryBuilder {...durationProps} initialQuery="duration:>100ms" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: duration'})
-        );
-
-        await userEvent.keyboard('a{Enter}');
-
-        // Should have the same value because "a" is not a numeric value
-        expect(screen.getByRole('row', {name: 'duration:>100ms'})).toBeInTheDocument();
-
-        await userEvent.keyboard('{Backspace}7m{Enter}');
-
-        // Should accept "7m" as a valid value
-        expect(
-          await screen.findByRole('row', {name: 'duration:>7m'})
-        ).toBeInTheDocument();
-      });
-
-      it('duration filters will add a default unit to entered numbers', async function () {
-        render(<SearchQueryBuilder {...durationProps} initialQuery="duration:>100ms" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: duration'})
-        );
-
-        await userEvent.keyboard('7{Enter}');
-
-        // Should accept "7" and add "ms" as the default unit
-        expect(
-          await screen.findByRole('row', {name: 'duration:>7ms'})
-        ).toBeInTheDocument();
-      });
-
-      it('keeps previous value when confirming empty value', async function () {
-        const mockOnChange = jest.fn();
-        render(
-          <SearchQueryBuilder
-            {...durationProps}
-            onChange={mockOnChange}
-            initialQuery="duration:>100ms"
-          />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: duration'})
-        );
-        await userEvent.clear(
-          await screen.findByRole('combobox', {name: 'Edit filter value'})
-        );
-        await userEvent.keyboard('{enter}');
-
-        // Should have the same value
-        expect(
-          await screen.findByRole('row', {name: 'duration:>100ms'})
-        ).toBeInTheDocument();
-        expect(mockOnChange).not.toHaveBeenCalled();
-      });
-    });
-
-    describe('size', function () {
-      const sizeFilterKeys: TagCollection = {
-        size: {
-          key: 'size',
-          name: 'Size',
-        },
-      };
-
-      const fieldDefinitionGetter: FieldDefinitionGetter = () => ({
-        valueType: FieldValueType.SIZE,
-        kind: FieldKind.FIELD,
-      });
-
-      const sizeProps: SearchQueryBuilderProps = {
-        ...defaultProps,
-        filterKeys: sizeFilterKeys,
-        filterKeySections: [],
-        fieldDefinitionGetter,
-      };
-
-      it('new size filters start with greater than operator and default value', async function () {
-        render(<SearchQueryBuilder {...sizeProps} />);
-        await userEvent.click(getLastInput());
-        await userEvent.click(screen.getByRole('option', {name: 'size'}));
-
-        // Should start with the > operator and a value of 10ms
-        expect(await screen.findByLabelText('size:>10bytes')).toBeInTheDocument();
-      });
-
-      it('size filters have the correct operator options', async function () {
-        render(<SearchQueryBuilder {...sizeProps} initialQuery="size:>100bytes" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit operator for filter: size'})
-        );
-
-        expect(await screen.findByRole('option', {name: 'is'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: 'is not'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '>'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '<'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '>='})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '<='})).toBeInTheDocument();
-      });
-
-      it('size filters have the correct value suggestions', async function () {
-        render(<SearchQueryBuilder {...sizeProps} initialQuery="size:>100bytes" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: size'})
-        );
-
-        // Default suggestions
-        expect(await screen.findByRole('option', {name: '10bytes'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '10kib'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '10mib'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '10gib'})).toBeInTheDocument();
-
-        // Entering a number will show unit suggestions for that value
-        await userEvent.keyboard('7');
-        expect(await screen.findByRole('option', {name: '7bytes'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '7kib'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '7mib'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '7gib'})).toBeInTheDocument();
-      });
-
-      it('size filters can change operator', async function () {
-        render(<SearchQueryBuilder {...sizeProps} initialQuery="size:>10bytes" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit operator for filter: size'})
-        );
-
-        await userEvent.click(await screen.findByRole('option', {name: '<='}));
-
-        expect(
-          await screen.findByRole('row', {name: 'size:<=10bytes'})
-        ).toBeInTheDocument();
-      });
-
-      it('size filters do not allow invalid values', async function () {
-        render(<SearchQueryBuilder {...sizeProps} initialQuery="size:>10bytes" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: size'})
-        );
-
-        await userEvent.keyboard('a{Enter}');
-
-        // Should have the same value because "a" is not a numeric value
-        expect(screen.getByRole('row', {name: 'size:>10bytes'})).toBeInTheDocument();
-
-        await userEvent.keyboard('{Backspace}7kib{Enter}');
-
-        // Should accept "7kib" as a valid value
-        expect(await screen.findByRole('row', {name: 'size:>7kib'})).toBeInTheDocument();
-      });
-
-      it('size filters will add a default unit to entered numbers', async function () {
-        render(<SearchQueryBuilder {...sizeProps} initialQuery="size:>10bytes" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: size'})
-        );
-
-        await userEvent.keyboard('7{Enter}');
-
-        // Should accept "7" and add "bytes" as the default unit
-        expect(
-          await screen.findByRole('row', {name: 'size:>7bytes'})
-        ).toBeInTheDocument();
-      });
-
-      it('keeps previous value when confirming empty value', async function () {
-        const mockOnChange = jest.fn();
-        render(
-          <SearchQueryBuilder
-            {...sizeProps}
-            onChange={mockOnChange}
-            initialQuery="size:>10bytes"
-          />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: size'})
-        );
-        await userEvent.clear(
-          await screen.findByRole('combobox', {name: 'Edit filter value'})
-        );
-        await userEvent.keyboard('{enter}');
-
-        // Should have the same value
-        expect(
-          await screen.findByRole('row', {name: 'size:>10bytes'})
-        ).toBeInTheDocument();
-        expect(mockOnChange).not.toHaveBeenCalled();
-      });
-    });
-
-    describe('percentage', function () {
-      const percentageFilterKeys: TagCollection = {
-        rate: {
-          key: 'rate',
-          name: 'rate',
-        },
-      };
-
-      const fieldDefinitionGetter: FieldDefinitionGetter = () => ({
-        valueType: FieldValueType.PERCENTAGE,
-        kind: FieldKind.FIELD,
-      });
-
-      const percentageProps: SearchQueryBuilderProps = {
-        ...defaultProps,
-        filterKeys: percentageFilterKeys,
-        filterKeySections: [],
-        fieldDefinitionGetter,
-      };
-
-      it('new percentage filters start with greater than operator and default value', async function () {
-        render(<SearchQueryBuilder {...percentageProps} />);
-        await userEvent.click(getLastInput());
-        await userEvent.click(screen.getByRole('option', {name: 'rate'}));
-
-        // Should start with the > operator and a value of 50%
-        expect(await screen.findByLabelText('rate:>0.5')).toBeInTheDocument();
-      });
-
-      it('percentage filters have the correct operator options', async function () {
-        render(<SearchQueryBuilder {...percentageProps} initialQuery="rate:>0.5" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit operator for filter: rate'})
-        );
-
-        expect(await screen.findByRole('option', {name: 'is'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: 'is not'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '>'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '<'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '>='})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '<='})).toBeInTheDocument();
-      });
-
-      it('percentage filters can change operator', async function () {
-        render(<SearchQueryBuilder {...percentageProps} initialQuery="rate:>0.5" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit operator for filter: rate'})
-        );
-
-        await userEvent.click(await screen.findByRole('option', {name: '<='}));
-
-        expect(await screen.findByRole('row', {name: 'rate:<=0.5'})).toBeInTheDocument();
-      });
-
-      it('percentage filters do not allow invalid values', async function () {
-        render(<SearchQueryBuilder {...percentageProps} initialQuery="rate:>0.5" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: rate'})
-        );
-
-        await userEvent.keyboard('a{Enter}');
-
-        // Should have the same value because "a" is not a numeric value
-        expect(screen.getByRole('row', {name: 'rate:>0.5'})).toBeInTheDocument();
-
-        await userEvent.keyboard('{Backspace}0.2{Enter}');
-
-        // Should accept "0.2" as a valid value
-        expect(await screen.findByRole('row', {name: 'rate:>0.2'})).toBeInTheDocument();
-      });
-
-      it('percentage filters will convert values with % to ratio', async function () {
-        render(<SearchQueryBuilder {...percentageProps} initialQuery="rate:>0.5" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: rate'})
-        );
-
-        await userEvent.keyboard('70%{Enter}');
-
-        // 70% should be accepted and converted to 0.7
-        expect(await screen.findByRole('row', {name: 'rate:>0.7'})).toBeInTheDocument();
-      });
-
-      it('keeps previous value when confirming empty value', async function () {
-        const mockOnChange = jest.fn();
-        render(
-          <SearchQueryBuilder
-            {...percentageProps}
-            onChange={mockOnChange}
-            initialQuery="rate:>0.5"
-          />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: rate'})
-        );
-        await userEvent.clear(
-          await screen.findByRole('combobox', {name: 'Edit filter value'})
-        );
-        await userEvent.keyboard('{enter}');
-
-        // Should have the same value
-        expect(await screen.findByRole('row', {name: 'rate:>0.5'})).toBeInTheDocument();
-        expect(mockOnChange).not.toHaveBeenCalled();
-      });
-    });
-
-    describe('date', function () {
-      // Transpile the lazy-loaded datepicker up front so tests don't flake
-      beforeAll(async function () {
-        await import('sentry/components/calendar/datePicker');
-      });
-
-      it('new date filters start with a value', async function () {
-        render(<SearchQueryBuilder {...defaultProps} />);
-        await userEvent.click(getLastInput());
-        await userEvent.keyboard('age{ArrowDown}{Enter}');
-
-        // Should start with a relative date value
-        expect(await screen.findByRole('row', {name: 'age:-24h'})).toBeInTheDocument();
-      });
-
-      it('does not allow invalid values', async function () {
-        render(<SearchQueryBuilder {...defaultProps} initialQuery="age:-24h" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: age'})
-        );
-        await userEvent.keyboard('a{Enter}');
-
-        // Should have the same value because "a" is not a date value
-        expect(screen.getByRole('row', {name: 'age:-24h'})).toBeInTheDocument();
-      });
-
-      it('keeps previous value when confirming empty value', async function () {
-        const mockOnChange = jest.fn();
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            onChange={mockOnChange}
-            initialQuery="age:-24h"
-          />
-        );
-
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: age'})
-        );
-        await userEvent.clear(
-          await screen.findByRole('combobox', {name: 'Edit filter value'})
-        );
-        await userEvent.keyboard('{enter}');
-
-        // Should have the same value
-        expect(await screen.findByRole('row', {name: 'age:-24h'})).toBeInTheDocument();
-        expect(mockOnChange).not.toHaveBeenCalled();
-      });
-
-      it('shows default date suggestions', async function () {
-        render(<SearchQueryBuilder {...defaultProps} initialQuery="age:-24h" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: age'})
-        );
-        await userEvent.click(await screen.findByRole('option', {name: '1 hour ago'}));
-        expect(screen.getByRole('row', {name: 'age:-1h'})).toBeInTheDocument();
-      });
-
-      it('shows date suggestions when typing', async function () {
-        render(<SearchQueryBuilder {...defaultProps} initialQuery="age:-24h" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: age'})
-        );
-
-        // Typing "7" should show suggestions for 7 minutes, hours, days, and weeks
-        await userEvent.keyboard('7');
-        await screen.findByRole('option', {name: '7 minutes ago'});
-        expect(screen.getByRole('option', {name: '7 hours ago'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '7 days ago'})).toBeInTheDocument();
-        expect(screen.getByRole('option', {name: '7 weeks ago'})).toBeInTheDocument();
-
-        await userEvent.click(screen.getByRole('option', {name: '7 weeks ago'}));
-        expect(screen.getByRole('row', {name: 'age:-7w'})).toBeInTheDocument();
-      });
-
-      it('can search before a relative date', async function () {
-        render(<SearchQueryBuilder {...defaultProps} initialQuery="age:-24h" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit operator for filter: age'})
-        );
-        await userEvent.click(await screen.findByRole('option', {name: 'is before'}));
-
-        // Should flip from "-" to "+"
-        expect(await screen.findByRole('row', {name: 'age:+24h'})).toBeInTheDocument();
-      });
-
-      it('can type relative date shorthand (7d)', async function () {
-        render(<SearchQueryBuilder {...defaultProps} initialQuery="age:-24h" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: age'})
-        );
-
-        await userEvent.keyboard('7d{Enter}');
-
-        expect(await screen.findByRole('row', {name: 'age:-7d'})).toBeInTheDocument();
-      });
-
-      it('switches to an absolute date when choosing operator with equality', async function () {
-        render(<SearchQueryBuilder {...defaultProps} initialQuery="age:-24h" />);
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit operator for filter: age'})
-        );
-        await userEvent.click(
-          await screen.findByRole('option', {name: 'is on or after'})
-        );
-
-        // Changes operator and fills in the current date (ISO format)
-        expect(
-          await screen.findByRole('row', {name: 'age:>=2017-10-17T02:41:20.000Z'})
-        ).toBeInTheDocument();
-      });
-
-      it('can switch from after an absolute date to a relative one', async function () {
-        const mockOnChange = jest.fn();
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            onChange={mockOnChange}
-            initialQuery="foo age:>=2017-10-17"
-          />
-        );
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: age'})
-        );
-        // Go back to relative date suggestions
-        await userEvent.click(await screen.findByRole('button', {name: 'Back'}));
-        await userEvent.click(await screen.findByRole('option', {name: '1 hour ago'}));
-
-        // Because relative dates only work with ":", should change the operator to "is after"
-        expect(
-          within(
-            screen.getByRole('button', {name: 'Edit operator for filter: age'})
-          ).getByText('is after')
-        ).toBeInTheDocument();
-
-        await waitFor(() => {
-          expect(mockOnChange).toHaveBeenCalledWith('foo age:-1h', expect.anything());
-        });
-      });
-
-      it('can switch from before an absolute date to a relative one', async function () {
-        const mockOnChange = jest.fn();
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            onChange={mockOnChange}
-            initialQuery="foo age:<=2017-10-17"
-          />
-        );
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: age'})
-        );
-        // Go back to relative date suggestions
-        await userEvent.click(await screen.findByRole('button', {name: 'Back'}));
-        await userEvent.click(await screen.findByRole('option', {name: '1 hour ago'}));
-
-        // Because relative dates only work with ":", should change the operator to "is before"
-        expect(
-          within(
-            screen.getByRole('button', {name: 'Edit operator for filter: age'})
-          ).getByText('is before')
-        ).toBeInTheDocument();
-
-        await waitFor(() => {
-          expect(mockOnChange).toHaveBeenCalledWith('foo age:+1h', expect.anything());
-        });
-      });
-
-      it('can set an absolute date', async function () {
-        const mockOnChange = jest.fn();
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            onChange={mockOnChange}
-            initialQuery="age:-24h"
-          />
-        );
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: age'})
-        );
-        await userEvent.click(await screen.findByRole('option', {name: 'Absolute date'}));
-        const dateInput = await screen.findByTestId('date-picker');
-        await userEvent.type(dateInput, '2017-10-17');
-        await userEvent.click(screen.getByRole('button', {name: 'Save'}));
-
-        await waitFor(() => {
-          expect(mockOnChange).toHaveBeenCalledWith('age:>2017-10-17', expect.anything());
-        });
-      });
-
-      it('can set an absolute date with time (UTC)', async function () {
-        const mockOnChange = jest.fn();
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            onChange={mockOnChange}
-            initialQuery="age:>2017-10-17"
-          />
-        );
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: age'})
-        );
-        await userEvent.click(
-          await screen.findByRole('checkbox', {name: 'Include time'})
-        );
-
-        await userEvent.click(await screen.findByRole('button', {name: 'Save'}));
-
-        await waitFor(() => {
-          expect(mockOnChange).toHaveBeenCalledWith(
-            'age:>2017-10-17T00:00:00Z',
-            expect.anything()
-          );
-        });
-      });
-
-      it('can set an absolute date with time (local)', async function () {
-        const mockOnChange = jest.fn();
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            onChange={mockOnChange}
-            initialQuery="age:>2017-10-17"
-          />
-        );
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit value for filter: age'})
-        );
-        await userEvent.click(
-          await screen.findByRole('checkbox', {name: 'Include time'})
-        );
-        await userEvent.click(await screen.findByRole('checkbox', {name: 'UTC'}));
-
-        await userEvent.click(await screen.findByRole('button', {name: 'Save'}));
-
-        await waitFor(() => {
-          expect(mockOnChange).toHaveBeenCalledWith(
-            'age:>2017-10-17T00:00:00+00:00',
-            expect.anything()
-          );
-        });
-      });
-
-      it('displays absolute date value correctly (just date)', async function () {
-        render(<SearchQueryBuilder {...defaultProps} initialQuery="age:>=2017-10-17" />);
-
-        expect(await screen.findByText('is on or after')).toBeInTheDocument();
-        expect(screen.getByText('Oct 17')).toBeInTheDocument();
-      });
-
-      it('displays absolute date value correctly (with local time)', async function () {
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            initialQuery="age:>=2017-10-17T14:00:00-00:00"
-          />
-        );
-
-        expect(await screen.findByText('is on or after')).toBeInTheDocument();
-        expect(screen.getByText('Oct 17, 2:00 PM')).toBeInTheDocument();
-      });
-
-      it('displays absolute date value correctly (with UTC time)', async function () {
-        render(
-          <SearchQueryBuilder
-            {...defaultProps}
-            initialQuery="age:>=2017-10-17T14:00:00Z"
-          />
-        );
-
-        expect(await screen.findByText('is on or after')).toBeInTheDocument();
-        expect(screen.getByText('Oct 17, 2:00 PM UTC')).toBeInTheDocument();
-      });
-    });
-
-    describe('aggregate filters', function () {
-      const aggregateFilterKeys: TagCollection = {
-        count: {
-          key: 'count',
-          name: 'count',
-          kind: FieldKind.FUNCTION,
-        },
-        count_if: {
-          key: 'count_if',
-          name: 'count_if',
-          kind: FieldKind.FUNCTION,
-        },
-        p95: {
-          key: 'p95',
-          name: 'p95',
-          kind: FieldKind.FUNCTION,
-        },
-        'transaction.duration': {
-          key: 'transaction.duration',
-          name: 'transaction.duration',
-          kind: FieldKind.FIELD,
-        },
-        timesSeen: {
-          key: 'timesSeen',
-          name: 'timesSeen',
-          kind: FieldKind.FIELD,
-        },
-        lastSeen: {
-          key: 'lastSeen',
-          name: 'lastSeen',
-          kind: FieldKind.FIELD,
-        },
-      };
-
-      const aggregateGetFieldDefinition: FieldDefinitionGetter = key => {
-        switch (key) {
-          case 'count':
-            return {
-              desc: 'count() description',
-              kind: FieldKind.FUNCTION,
-              valueType: FieldValueType.INTEGER,
-              parameters: [],
-            };
-          case 'count_if':
-            return {
-              desc: 'count_if() description',
-              kind: FieldKind.FUNCTION,
-              valueType: FieldValueType.INTEGER,
-              parameters: [
-                {
-                  name: 'column',
-                  kind: 'column' as const,
-                  columnTypes: [
-                    FieldValueType.STRING,
-                    FieldValueType.NUMBER,
-                    FieldValueType.DURATION,
-                  ],
-                  defaultValue: 'transaction.duration',
-                  required: true,
-                },
-                {
-                  name: 'operator',
-                  kind: 'value' as const,
-                  options: [{value: 'less'}, {value: 'greater'}],
-                  dataType: FieldValueType.STRING,
-                  defaultValue: 'greater',
-                  required: true,
-                },
-                {
-                  name: 'value',
-                  kind: 'value' as const,
-                  dataType: FieldValueType.STRING,
-                  defaultValue: '300ms',
-                  required: false,
-                },
-              ],
-            };
-          case 'p95':
-            return {
-              desc: 'Returns results with the 95th percentile of the selected column.',
-              kind: FieldKind.FUNCTION,
-              defaultValue: '300ms',
-              valueType: null,
-              parameterDependentValueType: parameters => {
-                const column = parameters[0];
-                const fieldDef = column ? getFieldDefinition(column) : null;
-                return fieldDef?.valueType ?? FieldValueType.NUMBER;
-              },
-              parameters: [
-                {
-                  name: 'column',
-                  kind: 'column' as const,
-                  columnTypes: [
-                    FieldValueType.DURATION,
-                    FieldValueType.NUMBER,
-                    FieldValueType.INTEGER,
-                    FieldValueType.PERCENTAGE,
-                  ],
-                  defaultValue: 'transaction.duration',
-                  required: true,
-                },
-              ],
-            };
-          default:
-            return getFieldDefinition(key);
-        }
-      };
-
-      const aggregateDefaultProps: SearchQueryBuilderProps = {
-        ...defaultProps,
-        filterKeys: aggregateFilterKeys,
-        fieldDefinitionGetter: aggregateGetFieldDefinition,
-        filterKeySections: [],
-      };
-
-      it('can add an aggregate filter with default values', async function () {
-        render(<SearchQueryBuilder {...aggregateDefaultProps} />);
-        await userEvent.click(getLastInput());
-        await userEvent.click(screen.getByRole('option', {name: 'count_if(...)'}));
-
-        expect(
-          await screen.findByLabelText(
-            'count_if(transaction.duration,greater,300ms):>100'
-          )
-        ).toBeInTheDocument();
-      });
-
-      it('can modify parameter with predefined options', async function () {
-        render(
-          <SearchQueryBuilder
-            {...aggregateDefaultProps}
-            initialQuery="count_if(transaction.duration,):>100"
-          />
-        );
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit parameters for filter: count_if'})
-        );
-        const input = await screen.findByRole('combobox', {
-          name: 'Edit function parameters',
-        });
-        expect(input).toHaveFocus();
-        expect(input).toHaveAttribute('placeholder', 'transaction.duration,');
-        expect(input).toHaveValue('');
-
-        await userEvent.click(
-          await screen.findByRole('option', {name: 'transaction.duration'})
-        );
-        await waitFor(() => {
-          expect(input).toHaveValue('transaction.duration');
-        });
-
-        await userEvent.keyboard(',');
-
-        await userEvent.click(await screen.findByRole('option', {name: 'less'}));
-        await waitFor(() => {
-          expect(input).toHaveValue('transaction.duration,less');
-        });
-        // Cursor should be at end of `less`
-        expect((input as HTMLInputElement).selectionStart).toBe(25);
-
-        expect(
-          await screen.findByRole('row', {
-            name: 'count_if(transaction.duration,less):>100',
-          })
-        ).toBeInTheDocument();
-      });
-
-      it('can modify parameter with column options', async function () {
-        render(
-          <SearchQueryBuilder {...aggregateDefaultProps} initialQuery="count_if():>100" />
-        );
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit parameters for filter: count_if'})
-        );
-        const input = await screen.findByRole('combobox', {
-          name: 'Edit function parameters',
-        });
-        expect(input).toHaveFocus();
-        expect(input).toHaveValue('');
-
-        await userEvent.click(await screen.findByRole('option', {name: 'timesSeen'}));
-        await waitFor(() => {
-          expect(input).toHaveValue('timesSeen');
-        });
-        // Cursor should be at end of `timesSeen`
-        expect((input as HTMLInputElement).selectionStart).toBe(9);
-
-        expect(
-          await screen.findByRole('row', {
-            name: 'count_if(timesSeen):>100',
-          })
-        ).toBeInTheDocument();
-      });
-
-      it('can modify parameters by typing a manual value', async function () {
-        render(
-          <SearchQueryBuilder
-            {...aggregateDefaultProps}
-            initialQuery="count_if(transaction.duration,greater,300ms):>100"
-          />
-        );
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit parameters for filter: count_if'})
-        );
-        await userEvent.keyboard('a,b,c{enter}');
-
-        expect(
-          await screen.findByRole('row', {
-            name: 'count_if(a,b,c):>100',
-          })
-        ).toBeInTheDocument();
-      });
-
-      it('automatically changes the filter value if the type changes after editing parameters', async function () {
-        render(
-          <SearchQueryBuilder
-            {...aggregateDefaultProps}
-            initialQuery="p95(transaction.duration):>10ms"
-          />
-        );
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit parameters for filter: p95'})
-        );
-        const input = await screen.findByRole('combobox', {
-          name: 'Edit function parameters',
-        });
-
-        await userEvent.clear(input);
-        await userEvent.keyboard('timesSeen{enter}');
-
-        // After selecting timesSeen, the value should change to a number
-        expect(
-          await screen.findByRole('row', {
-            name: 'p95(timesSeen):>100',
-          })
-        ).toBeInTheDocument();
-      });
-
-      it('displays a description of the function and parameters while editing', async function () {
-        render(
-          <SearchQueryBuilder {...aggregateDefaultProps} initialQuery="count_if():>100" />
-        );
-        await userEvent.click(
-          screen.getByRole('button', {name: 'Edit parameters for filter: count_if'})
-        );
-
-        const descriptionTooltip = await screen.findByRole('tooltip');
-        expect(
-          within(descriptionTooltip).getByText('count_if() description')
-        ).toBeInTheDocument();
-        expect(
-          within(descriptionTooltip).getByText(
-            textWithMarkupMatcher(
-              'count_if(column: string, operator: string, value?: string)'
-            )
-          )
-        ).toBeInTheDocument();
-        expect(within(descriptionTooltip).getByTestId('focused-param')).toHaveTextContent(
-          'column: string'
-        );
-
-        // After moving to next parameter, should now highlight 'operator'
-        await userEvent.keyboard('a,');
-        await waitFor(() => {
-          expect(
-            within(descriptionTooltip).getByTestId('focused-param')
-          ).toHaveTextContent('operator: string');
-        });
-      });
-    });
-  });
-
-  describe('disallowLogicalOperators', function () {
-    it('should mark AND invalid', async function () {
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          disallowLogicalOperators
-          initialQuery="and"
-        />
-      );
-
-      expect(screen.getByRole('row', {name: 'and'})).toHaveAttribute(
-        'aria-invalid',
-        'true'
-      );
-
-      await userEvent.click(screen.getByRole('row', {name: 'and'}));
-      expect(
-        await screen.findByText('The AND operator is not allowed in this search')
-      ).toBeInTheDocument();
-    });
-
-    it('should mark OR invalid', async function () {
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          disallowLogicalOperators
-          initialQuery="or"
-        />
-      );
-
-      expect(screen.getByRole('row', {name: 'or'})).toHaveAttribute(
-        'aria-invalid',
-        'true'
-      );
-
-      await userEvent.click(screen.getByRole('row', {name: 'or'}));
-      expect(
-        await screen.findByText('The OR operator is not allowed in this search')
-      ).toBeInTheDocument();
-    });
-
-    it('should mark parens invalid', async function () {
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          disallowLogicalOperators
-          initialQuery="()"
-        />
-      );
-
-      expect(screen.getByRole('row', {name: '('})).toHaveAttribute(
-        'aria-invalid',
-        'true'
-      );
-
-      expect(screen.getByRole('row', {name: ')'})).toHaveAttribute(
-        'aria-invalid',
-        'true'
-      );
-
-      await userEvent.click(screen.getByRole('row', {name: '('}));
-      expect(
-        await screen.findByText('Parentheses are not supported in this search')
-      ).toBeInTheDocument();
-    });
-  });
-
-  describe('disallowWildcard', function () {
-    it('should mark tokens with wildcards invalid', async function () {
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          disallowWildcard
-          initialQuery="browser.name:Firefox*"
-        />
-      );
-
-      expect(screen.getByRole('row', {name: 'browser.name:Firefox*'})).toHaveAttribute(
-        'aria-invalid',
-        'true'
-      );
-
-      // Put focus into token, should show error message
-      await userEvent.click(getLastInput());
-      await userEvent.keyboard('{ArrowLeft}');
-
-      expect(
-        await screen.findByText('Wildcards not supported in search')
-      ).toBeInTheDocument();
-    });
-
-    it('should mark free text with wildcards invalid', async function () {
-      render(
-        <SearchQueryBuilder {...defaultProps} disallowWildcard initialQuery="foo*" />
-      );
-
-      expect(screen.getByRole('row', {name: 'foo*'})).toHaveAttribute(
-        'aria-invalid',
-        'true'
-      );
-
-      await userEvent.click(getLastInput());
-      await userEvent.keyboard('{Escape}'); // Dismiss suggestion menu
-      expect(
-        await screen.findByText('Wildcards not supported in search')
-      ).toBeInTheDocument();
-    });
-  });
-
-  describe('disallowFreeText', function () {
-    it('should mark free text invalid', async function () {
-      render(
-        <SearchQueryBuilder {...defaultProps} disallowFreeText initialQuery="foo" />
-      );
-
-      expect(screen.getByRole('row', {name: 'foo'})).toHaveAttribute(
-        'aria-invalid',
-        'true'
-      );
-
-      await userEvent.click(getLastInput());
-      expect(
-        await screen.findByText('Free text is not supported in this search')
-      ).toBeInTheDocument();
-    });
-  });
-
-  describe('highlightUnsupportedFilters', function () {
-    it('should mark unsupported filters as invalid', async function () {
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          disallowUnsupportedFilters
-          initialQuery="foo:bar"
-        />
-      );
-
-      expect(screen.getByRole('row', {name: 'foo:bar'})).toHaveAttribute(
-        'aria-invalid',
-        'true'
-      );
-
-      await userEvent.click(getLastInput());
-      await userEvent.keyboard('{ArrowLeft}');
-      expect(
-        await screen.findByText('Invalid key. "foo" is not a supported search key.')
-      ).toBeInTheDocument();
-    });
-  });
-
-  describe('invalidMessages', function () {
-    it('should customize invalid messages', async function () {
-      render(
-        <SearchQueryBuilder
-          {...defaultProps}
-          initialQuery="foo:"
-          invalidMessages={{
-            [InvalidReason.FILTER_MUST_HAVE_VALUE]: 'foo bar baz',
-          }}
-        />
-      );
-
-      expect(screen.getByRole('row', {name: 'foo:'})).toHaveAttribute(
-        'aria-invalid',
-        'true'
-      );
-
-      await userEvent.click(getLastInput());
-      await userEvent.keyboard('{ArrowLeft}');
-      expect(await screen.findByText('foo bar baz')).toBeInTheDocument();
     });
   });
 });

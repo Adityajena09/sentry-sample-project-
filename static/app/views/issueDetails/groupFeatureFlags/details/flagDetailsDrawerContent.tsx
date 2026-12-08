@@ -1,0 +1,245 @@
+import {Fragment, useEffect, useState} from 'react';
+import {IconEllipsis} from '@sentry/icons/ellipsis';
+import {useQuery} from '@tanstack/react-query';
+import {parseAsString, useQueryState} from 'nuqs';
+
+import {LinkButton} from '@sentry/scraps/button';
+import {DateTime} from '@sentry/scraps/dateTime';
+import {DropdownMenu} from '@sentry/scraps/dropdownMenu';
+import {Container, Flex, Stack} from '@sentry/scraps/layout';
+import {OverlayTrigger} from '@sentry/scraps/overlayTrigger';
+import {Pagination} from '@sentry/scraps/pagination';
+import {RevealOnHover} from '@sentry/scraps/revealOnHover';
+import {Table, type TableColumnConfig} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
+
+import {useAnalyticsArea} from 'sentry/components/analyticsArea';
+import {makeFeatureFlagSearchKey} from 'sentry/components/events/featureFlags/utils';
+import {organizationFlagLogOptions} from 'sentry/components/featureFlags/hooks/useOrganizationFlagLog';
+import {getFlagActionLabel, type RawFlag} from 'sentry/components/featureFlags/utils';
+import {t} from 'sentry/locale';
+import type {Group} from 'sentry/types/group';
+import {trackAnalytics} from 'sentry/utils/analytics';
+import {selectJsonWithHeaders} from 'sentry/utils/api/apiOptions';
+import {getPaginationProps} from 'sentry/utils/pagination';
+import {useCopyToClipboard} from 'sentry/utils/useCopyToClipboard';
+import {useLocation} from 'sentry/utils/useLocation';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {
+  makeDistributionsDrawerLocation,
+  useDistributionsDrawerTagKey,
+} from 'sentry/views/issueDetails/groupDistributions/distributionsDrawerQuery';
+import {DrawerTab} from 'sentry/views/issueDetails/groupDistributions/types';
+
+const COLUMNS: TableColumnConfig[] = [
+  {key: 'provider', width: 'min-content'},
+  {key: 'flag', width: 'minmax(min-content, 1fr)'},
+  {key: 'action', width: 'min-content'},
+  {key: 'date', width: 'minmax(min-content, 0.4fr)'},
+];
+
+interface Props {
+  group: Group;
+}
+
+export function FlagDetailsDrawerContent({group}: Props) {
+  const organization = useOrganization();
+  const tagKey = useDistributionsDrawerTagKey();
+  const location = useLocation();
+  const [flagDrawerCursor, setFlagDrawerCursor] = useQueryState(
+    'flagDrawerCursor',
+    parseAsString
+  );
+
+  const {
+    data: flagLog,
+    isPending,
+    isError,
+  } = useQuery({
+    ...organizationFlagLogOptions({
+      organization,
+      query: {
+        flag: tagKey,
+        per_page: 50,
+        queryReferrer: 'featureFlagDetailsDrawer',
+        sort: '-created_at',
+        cursor: flagDrawerCursor ?? undefined,
+      },
+    }),
+    select: selectJsonWithHeaders,
+  });
+  const pageLinks = flagLog?.headers.Link ?? null;
+
+  const analyticsArea = useAnalyticsArea();
+  useEffect(() => {
+    if (!isPending && !isError) {
+      trackAnalytics('flags.drawer_details_rendered', {
+        organization,
+        numLogs: flagLog.json.data.length,
+      });
+    }
+  }, [organization, flagLog?.json.data.length, isPending, isError]);
+
+  return (
+    <Fragment>
+      <Container flexShrink={0} minWidth="min-content">
+        <Table
+          aria-label={t('Feature flag audit logs')}
+          columns={COLUMNS}
+          header={
+            <Table.HeaderRow>
+              <Table.HeaderCell>{t('Provider')}</Table.HeaderCell>
+              <Table.HeaderCell>{t('Flag Name')}</Table.HeaderCell>
+              <Table.HeaderCell>{t('Action')}</Table.HeaderCell>
+              <Table.HeaderCell sort="desc">{t('Date')}</Table.HeaderCell>
+            </Table.HeaderRow>
+          }
+        >
+          {isPending ? (
+            <Table.Loading />
+          ) : isError ? (
+            <Table.Error
+              message={t('There was an error loading feature flag details.')}
+            />
+          ) : flagLog.json.data.length ? (
+            flagLog.json.data.map((flag, i) => {
+              const prev = flagLog.json.data[i - 1];
+              const showFirstSeen =
+                group.firstSeen > flag.createdAt &&
+                (i === 0 || (prev && prev.createdAt > group.firstSeen));
+
+              return (
+                <Fragment key={`${flag.id}-${i}`}>
+                  {showFirstSeen ? <GroupFirstSeenRow group={group} /> : null}
+                  <FlagDetailsRow flagValue={flag} />
+                </Fragment>
+              );
+            })
+          ) : (
+            <Table.Empty>
+              <Stack align="center" gap="xl">
+                {t('No audit logs were found for this feature flag.')}
+                <LinkButton
+                  size="sm"
+                  to={makeDistributionsDrawerLocation({
+                    location,
+                    query: {tab: DrawerTab.FEATURE_FLAGS},
+                  })}
+                >
+                  {t('See all flags')}
+                </LinkButton>
+              </Stack>
+            </Table.Empty>
+          )}
+        </Table>
+      </Container>
+      {isPending || isError || !flagLog.json.data.length ? null : (
+        <Pagination
+          {...getPaginationProps(pageLinks)}
+          onCursor={cursor => {
+            trackAnalytics('flags.logs-paginated', {
+              direction: cursor?.endsWith(':1') ? 'prev' : 'next',
+              organization,
+              surface: analyticsArea,
+            });
+            setFlagDrawerCursor(cursor ?? null, {history: 'push'});
+          }}
+          size="xs"
+        />
+      )}
+    </Fragment>
+  );
+}
+
+function FlagDetailsRow({flagValue}: {flagValue: RawFlag}) {
+  return (
+    <RevealOnHover>
+      {props => (
+        <Table.Row {...props}>
+          <Table.RowCell>{flagValue.provider}</Table.RowCell>
+          <Table.RowCell>
+            <Text monospace wordBreak="break-word">
+              {textProps => <code {...textProps}>{flagValue.flag}</code>}
+            </Text>
+          </Table.RowCell>
+          <Table.RowCell>{getFlagActionLabel(flagValue.action)}</Table.RowCell>
+          <Table.RowCell position="relative">
+            <DateTime date={flagValue.createdAt} year="always" showTimezone />
+            <FlagValueActionsMenu flagValue={flagValue} />
+          </Table.RowCell>
+        </Table.Row>
+      )}
+    </RevealOnHover>
+  );
+}
+
+function GroupFirstSeenRow({group}: {group: Group}) {
+  return (
+    <Table.Row>
+      <Table.RowCell column="span 2">{t('Issue First Seen')}</Table.RowCell>
+      <Table.RowCell />
+      <Table.RowCell>
+        <DateTime date={group.firstSeen} year="always" showTimezone />
+      </Table.RowCell>
+    </Table.Row>
+  );
+}
+
+function FlagValueActionsMenu({flagValue}: {flagValue: RawFlag}) {
+  const organization = useOrganization();
+  const {copy} = useCopyToClipboard();
+  const key = flagValue.flag;
+  const [isVisible, setIsVisible] = useState(false);
+
+  return (
+    <RevealOnHover.Action visible={isVisible}>
+      <Flex
+        position="absolute"
+        top="0"
+        bottom="0"
+        right="0"
+        align="center"
+        padding="0 xl"
+      >
+        <DropdownMenu
+          size="xs"
+          strategy="fixed"
+          onOpenChange={isOpen => setIsVisible(isOpen)}
+          trigger={triggerProps => (
+            <OverlayTrigger.IconButton
+              {...triggerProps}
+              aria-label={t('Flag Audit Log Actions Menu')}
+              icon={<IconEllipsis />}
+            />
+          )}
+          items={[
+            {
+              key: 'view-issues-true',
+              label: t('Search issues where this flag value is TRUE'),
+              to: {
+                pathname: `/organizations/${organization.slug}/issues/`,
+                query: {query: `${makeFeatureFlagSearchKey(key)}:"true"`},
+              },
+            },
+            {
+              key: 'view-issues-false',
+              label: t('Search issues where this flag value is FALSE'),
+              to: {
+                pathname: `/organizations/${organization.slug}/issues/`,
+                query: {query: `${makeFeatureFlagSearchKey(key)}:"false"`},
+              },
+            },
+            {
+              key: 'copy-value',
+              label: t('Copy flag value to clipboard'),
+              onAction: () =>
+                copy(flagValue.flag, {
+                  successMessage: t('Copied flag value to clipboard'),
+                }),
+            },
+          ]}
+        />
+      </Flex>
+    </RevealOnHover.Action>
+  );
+}

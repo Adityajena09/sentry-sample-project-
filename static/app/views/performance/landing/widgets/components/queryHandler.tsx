@@ -5,13 +5,12 @@ import {
   getIsMetricsDataFromResults,
   useMEPDataContext,
 } from 'sentry/utils/performance/contexts/metricsEnhancedPerformanceDataContext';
-
 import type {
   QueryDefinitionWithKey,
   QueryHandlerProps,
   WidgetDataConstraint,
-} from '../types';
-import type {PerformanceWidgetSetting} from '../widgetDefinitions';
+} from 'sentry/views/performance/landing/widgets/types';
+import type {PerformanceWidgetSetting} from 'sentry/views/performance/landing/widgets/widgetDefinitions';
 
 /**
  * Component to handle switching component-style queries over to state. This
@@ -39,7 +38,7 @@ export function QueryHandler<T extends WidgetDataConstraint>(
 }
 
 function genericQueryReferrer(setting: PerformanceWidgetSetting) {
-  return `api.performance.generic-widget-chart.${setting.replace(/_/g, '-')}`;
+  return `api.insights.generic-widget-chart.${setting.replace(/_/g, '-')}`;
 }
 
 function SingleQueryHandler<T extends WidgetDataConstraint>(
@@ -60,7 +59,7 @@ function SingleQueryHandler<T extends WidgetDataConstraint>(
       // Destroy previous data on unmount, in case enabled value changes and unmounts the query component.
       props.removeWidgetDataForKey(query.queryKey);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps, react/exhaustive-effect-dependencies
     []
   );
 
@@ -109,6 +108,7 @@ function QueryResultSaver<T extends WidgetDataConstraint>(
       results,
       props.queryProps.fields[0]
     );
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies
     mepContext.setIsMetricsData(isMetricsData);
     props.setWidgetDataForKey(query.queryKey, transformed);
     // eslint-disable-next-line react-hooks/exhaustive-deps

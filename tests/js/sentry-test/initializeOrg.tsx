@@ -1,13 +1,13 @@
 import type {Location} from 'history';
 import {OrganizationFixture} from 'sentry-fixture/organization';
 import {ProjectFixture} from 'sentry-fixture/project';
-import {RouterFixture} from 'sentry-fixture/routerFixture';
+import type {RouteComponentProps} from 'sentry-fixture/routeComponentPropsFixture';
+import {
+  RouterFixture,
+  type InjectedRouter,
+  type PlainRoute,
+} from 'sentry-fixture/routerFixture';
 
-import type {
-  InjectedRouter,
-  PlainRoute,
-  RouteComponentProps,
-} from 'sentry/types/legacyReactRouter';
 import type {Organization} from 'sentry/types/organization';
 import type {Project} from 'sentry/types/project';
 
@@ -15,8 +15,9 @@ interface RouteWithName extends PlainRoute {
   name?: string;
 }
 
-interface PartialInjectedRouter<P>
-  extends Partial<Omit<InjectedRouter<P>, 'location' | 'routes'>> {
+interface PartialInjectedRouter<P> extends Partial<
+  Omit<InjectedRouter<P>, 'location' | 'routes'>
+> {
   location?: Partial<Location>;
   routes?: RouteWithName[];
 }
@@ -25,6 +26,9 @@ interface InitializeOrgOptions<RouterParams> {
   organization?: Partial<Organization>;
   project?: Partial<Project>;
   projects?: Array<Partial<Project>>;
+  /**
+   * @deprecated Use `initialRouterConfig` and the router returned from `render` instead.
+   */
   router?: PartialInjectedRouter<RouterParams>;
 }
 
@@ -66,18 +70,12 @@ export function initializeOrg<RouterParams = {orgId: string; projectId: string}>
    */
   const routerProps: RouteComponentProps<RouterParams> = {
     params: router.params as any,
-    routeParams: router.params as any,
+    routeParams: router.params,
     router,
     route: router.routes[0]!,
     routes: router.routes,
     location: router.location,
   };
 
-  return {
-    organization,
-    project: project!,
-    projects,
-    router,
-    routerProps,
-  };
+  return {organization, project: project!, projects, routerProps};
 }

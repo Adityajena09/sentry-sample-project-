@@ -1,56 +1,35 @@
-import {LocationFixture} from 'sentry-fixture/locationFixture';
 import {OrganizationFixture} from 'sentry-fixture/organization';
 
-import {makeTestQueryClient} from 'sentry-test/queryClient';
-import {renderHook} from 'sentry-test/reactTestingLibrary';
+import {renderHookWithProviders} from 'sentry-test/reactTestingLibrary';
 
-import type {Organization} from 'sentry/types/organization';
-import {DiscoverDatasets} from 'sentry/utils/discover/types';
-import {QueryClientProvider} from 'sentry/utils/queryClient';
-import {useLocation} from 'sentry/utils/useLocation';
-import {PageParamsProvider} from 'sentry/views/explore/contexts/pageParamsContext';
 import {Mode} from 'sentry/views/explore/contexts/pageParamsContext/mode';
-import {SpanTagsProvider} from 'sentry/views/explore/contexts/spanTagsContext';
-import {useSortByFields} from 'sentry/views/explore/hooks/useSortByFields';
-import {OrganizationContext} from 'sentry/views/organizationContext';
+import {TraceItemDataset} from 'sentry/views/explore/types';
 
-jest.mock('sentry/utils/useLocation');
-const mockedUsedLocation = jest.mocked(useLocation);
+import {useSortByFields} from './useSortByFields';
+import type {TraceItemAttributeConfig} from './useTraceItemAttributes';
 
-function createWrapper(organization: Organization) {
-  return function ({children}: {children?: React.ReactNode}) {
-    return (
-      <QueryClientProvider client={makeTestQueryClient()}>
-        <OrganizationContext.Provider value={organization}>
-          <PageParamsProvider>
-            <SpanTagsProvider dataset={DiscoverDatasets.SPANS_EAP} enabled>
-              {children}
-            </SpanTagsProvider>
-          </PageParamsProvider>
-        </OrganizationContext.Provider>
-      </QueryClientProvider>
-    );
-  };
-}
+const spansConfig: TraceItemAttributeConfig = {
+  traceItemType: TraceItemDataset.SPANS,
+  enabled: true,
+};
 
 describe('useSortByFields', () => {
   const organization = OrganizationFixture();
 
-  beforeEach(function () {
+  beforeEach(() => {
     MockApiClient.clearMockResponses();
 
     MockApiClient.addMockResponse({
-      url: `/organizations/org-slug/spans/fields/`,
+      url: '/organizations/org-slug/trace-items/attributes/',
       body: [],
     });
-
-    mockedUsedLocation.mockReturnValue(LocationFixture());
   });
 
   it('returns a valid list of field options in samples mode', () => {
-    const {result} = renderHook(
+    const {result} = renderHookWithProviders(
       () =>
         useSortByFields({
+          config: spansConfig,
           fields: [
             'id',
             'span.op',
@@ -63,9 +42,7 @@ describe('useSortByFields', () => {
           yAxes: ['avg(span.duration)'],
           mode: Mode.SAMPLES,
         }),
-      {
-        wrapper: createWrapper(organization),
-      }
+      {organization}
     );
 
     expect(result.current.map(field => field.value)).toEqual([
@@ -79,17 +56,16 @@ describe('useSortByFields', () => {
   });
 
   it('returns a valid list of field options in aggregate mode', () => {
-    const {result} = renderHook(
+    const {result} = renderHookWithProviders(
       () =>
         useSortByFields({
+          config: spansConfig,
           fields: ['span.op', 'span.description'],
           groupBys: ['span.op'],
           yAxes: ['avg(span.duration)'],
           mode: Mode.AGGREGATE,
         }),
-      {
-        wrapper: createWrapper(organization),
-      }
+      {organization}
     );
 
     expect(result.current.map(field => field.value)).toEqual([

@@ -1,172 +1,102 @@
-import type {Location, Query} from 'history';
-import * as Papa from 'papaparse';
+import type {Location, LocationDescriptor} from 'history';
+
+import type {SelectValue} from '@sentry/scraps/select';
 
 import {openAddToDashboardModal} from 'sentry/actionCreators/modal';
-import {COL_WIDTH_UNDEFINED} from 'sentry/components/gridEditable';
-import {URL_PARAM} from 'sentry/constants/pageFilters';
+import {hasEveryAccess} from 'sentry/components/acl/access';
+import {URL_PARAM} from 'sentry/components/pageFilters/constants';
 import {t} from 'sentry/locale';
-import type {SelectValue} from 'sentry/types/core';
-import type {Event} from 'sentry/types/event';
-import type {InjectedRouter} from 'sentry/types/legacyReactRouter';
-import type {
-  NewQuery,
-  Organization,
-  OrganizationSummary,
-} from 'sentry/types/organization';
+import type {PageFilters} from 'sentry/types/core';
+import type {Event, EventTag} from 'sentry/types/event';
+import type {NewQuery, Organization} from 'sentry/types/organization';
 import type {Project} from 'sentry/types/project';
-import {defined, urlEncode} from 'sentry/utils';
+import {toArray} from 'sentry/utils/array/toArray';
 import {getUtcDateString} from 'sentry/utils/dates';
+import {defined} from 'sentry/utils/defined';
+import {isDemoModeActive} from 'sentry/utils/demoMode';
 import type {TableDataRow} from 'sentry/utils/discover/discoverQuery';
-import type {EventData} from 'sentry/utils/discover/eventView';
-import type EventView from 'sentry/utils/discover/eventView';
-import type {
-  Aggregation,
-  Column,
-  ColumnType,
-  ColumnValueType,
-  Field,
-} from 'sentry/utils/discover/fields';
+import type {EventData, EventView} from 'sentry/utils/discover/eventView';
+import type {Aggregation, Column, ColumnType, Field} from 'sentry/utils/discover/fields';
 import {
-  aggregateFunctionOutputType,
   AGGREGATIONS,
   explodeFieldString,
   getAggregateAlias,
-  getAggregateArg,
   getColumnsAndAggregates,
-  getEquation,
   isAggregateEquation,
   isAggregateFieldOrEquation,
-  isEquation,
   isMeasurement,
-  isSpanOperationBreakdownField,
   measurementType,
   PROFILING_FIELDS,
-  TRACING_FIELDS,
 } from 'sentry/utils/discover/fields';
 import {DisplayModes, SavedQueryDatasets, TOP_N} from 'sentry/utils/discover/types';
-import {getTitle} from 'sentry/utils/events';
+import {downloadFromHref} from 'sentry/utils/downloadFromHref';
 import {DISCOVER_FIELDS, FieldValueType, getFieldDefinition} from 'sentry/utils/fields';
-import localStorage from 'sentry/utils/localStorage';
+import {decodeScalar} from 'sentry/utils/queryString';
 import {MutableSearch} from 'sentry/utils/tokenizeSearch';
-import type {ReactRouter3Navigate} from 'sentry/utils/useNavigate';
-import {convertWidgetToBuilderStateParams} from 'sentry/views/dashboards/widgetBuilder/utils/convertWidgetToBuilderStateParams';
-
+import {unparseCsv} from 'sentry/utils/unparseCsv';
+import type {MetricAlertType} from 'sentry/views/alerts/wizard/options';
 import {
-  type DashboardWidgetSource,
+  AlertWizardRuleTemplates,
+  DEFAULT_WIZARD_TEMPLATE,
+} from 'sentry/views/alerts/wizard/options';
+import {
+  DEFAULT_WIDGET_NAME,
   DisplayType,
+  WidgetType,
+  type DashboardWidgetSource,
   type Widget,
   type WidgetQuery,
-  WidgetType,
-} from '../dashboards/types';
-import {transactionSummaryRouteWithQuery} from '../performance/transactionSummary/utils';
+} from 'sentry/views/dashboards/types';
+import {
+  supportsWidgetTransformations,
+  type QueryTransformations,
+} from 'sentry/views/dashboards/utils/transformations';
+import {convertWidgetToQueryParams} from 'sentry/views/dashboards/widgetBuilder/utils/convertWidgetToBuilderStateParams';
+import {getMetricMonitorUrl} from 'sentry/views/insights/common/utils/getMetricMonitorUrl';
+import {transactionSummaryRouteWithQuery} from 'sentry/views/performance/transactionSummary/utils';
 
+import {getAllViews} from './results/data';
 import {displayModeToDisplayType} from './savedQuery/utils';
-import type {FieldValue, TableColumn} from './table/types';
+import type {FieldValue} from './table/types';
 import {FieldValueKind} from './table/types';
-import {getAllViews, getTransactionViews, getWebVitalsViews} from './data';
 
-export type QueryWithColumnState =
-  | Query
-  | {
-      field: string | string[] | null | undefined;
-      sort: string | string[] | null | undefined;
-    };
-
-const TEMPLATE_TABLE_COLUMN: TableColumn<string> = {
-  key: '',
-  name: '',
-
-  type: 'never',
-  isSortable: false,
-
-  column: Object.freeze({kind: 'field', field: ''}),
-  width: COL_WIDTH_UNDEFINED,
-};
-
-export function decodeColumnOrder(fields: readonly Field[]): Array<TableColumn<string>> {
-  return fields.map((f: Field) => {
-    const column: TableColumn<string> = {...TEMPLATE_TABLE_COLUMN};
-
-    const col = explodeFieldString(f.field, f.alias);
-    const columnName = f.field;
-    if (isEquation(f.field)) {
-      column.key = f.field;
-      column.name = getEquation(columnName);
-      column.type = 'number';
-    } else {
-      column.key = columnName;
-      column.name = columnName;
-    }
-    column.width = f.width || COL_WIDTH_UNDEFINED;
-
-    if (col.kind === 'function') {
-      // Aggregations can have a strict outputType or they can inherit from their field.
-      // Otherwise use the FIELDS data to infer types.
-      const outputType = aggregateFunctionOutputType(col.function[0], col.function[1]);
-      if (outputType !== null) {
-        column.type = outputType;
-      }
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-      const aggregate = AGGREGATIONS[col.function[0]];
-      column.isSortable = aggregate?.isSortable;
-    } else if (col.kind === 'field') {
-      if (getFieldDefinition(col.field) !== null) {
-        column.type = getFieldDefinition(col.field)?.valueType as ColumnValueType;
-      } else if (isMeasurement(col.field)) {
-        column.type = measurementType(col.field);
-      } else if (isSpanOperationBreakdownField(col.field)) {
-        column.type = 'duration';
-      }
-    }
-    column.column = col;
-
-    return column;
-  });
+/**
+ * @returns whether `widgetType` is one that stores a {@link DisplayType} directly
+ * in `eventView.display`, rather than a {@link DisplayModes} value that needs conversion.
+ */
+function widgetTypeUsesDisplayTypeDirectly(widgetType: WidgetType | undefined) {
+  return (
+    widgetType === WidgetType.SPANS ||
+    widgetType === WidgetType.LOGS ||
+    widgetType === WidgetType.TRACEMETRICS
+  );
 }
 
-export function pushEventViewToLocation(props: {
-  location: Location;
-  navigate: ReactRouter3Navigate;
-  nextEventView: EventView;
-  extraQuery?: Query;
-}) {
-  const {navigate, location, nextEventView} = props;
-  const extraQuery = props.extraQuery || {};
-  const queryStringObject = nextEventView.generateQueryStringObject();
-
-  navigate({
-    ...location,
-    query: {
-      ...extraQuery,
-      ...queryStringObject,
-    },
-  });
+function resolveDisplayType(
+  widgetType: WidgetType | undefined,
+  eventViewDisplay: string | undefined
+) {
+  return widgetTypeUsesDisplayTypeDirectly(widgetType)
+    ? (eventViewDisplay as DisplayType)
+    : displayModeToDisplayType(eventViewDisplay as DisplayModes);
 }
 
 export function generateTitle({
   eventView,
-  event,
   isHomepage,
 }: {
   eventView: EventView;
-  event?: Event;
   isHomepage?: boolean;
 }) {
-  const titles = [t('Discover')];
+  const titles = [t('Errors')];
 
   if (isHomepage) {
-    return t('Discover');
+    return t('Errors');
   }
 
   const eventViewName = eventView.name;
   if (typeof eventViewName === 'string' && String(eventViewName).trim().length > 0) {
     titles.push(String(eventViewName).trim());
-  }
-
-  const eventTitle = event ? getTitle(event).title : undefined;
-
-  if (eventTitle) {
-    titles.push(eventTitle);
   }
 
   titles.reverse();
@@ -175,24 +105,7 @@ export function generateTitle({
 }
 
 export function getPrebuiltQueries(organization: Organization) {
-  const views = [...getAllViews(organization)];
-  if (organization.features.includes('performance-view')) {
-    // insert transactions queries at index 2
-    views.splice(2, 0, ...getTransactionViews(organization));
-    views.push(...getWebVitalsViews(organization));
-  }
-
-  return views;
-}
-
-function disableMacros(value: string | null | boolean | number) {
-  const unsafeCharacterRegex = /^[\=\+\-\@]/;
-
-  if (typeof value === 'string' && `${value}`.match(unsafeCharacterRegex)) {
-    return `'${value}`;
-  }
-
-  return value;
+  return getAllViews(organization);
 }
 
 export function downloadAsCsv(tableData: any, columnOrder: any, filename: any) {
@@ -200,11 +113,11 @@ export function downloadAsCsv(tableData: any, columnOrder: any, filename: any) {
   const headings = columnOrder.map((column: any) => column.name);
   const keys = columnOrder.map((column: any) => column.key);
 
-  const csvContent = Papa.unparse({
+  const csvContent = unparseCsv({
     fields: headings,
     data: data.map((row: any) =>
       keys.map((key: any) => {
-        return disableMacros(row[key]);
+        return row[key];
       })
     ),
   });
@@ -213,18 +126,14 @@ export function downloadAsCsv(tableData: any, columnOrder: any, filename: any) {
   const encodedDataUrl = `data:text/csv;charset=utf8,${encodeURIComponent(csvContent)}`;
 
   // Create a download link then click it, this is so we can get a filename
-  const link = document.createElement('a');
   const now = new Date();
-  link.setAttribute('href', encodedDataUrl);
-  link.setAttribute('download', `${filename} ${getUtcDateString(now)}.csv`);
-  link.click();
-  link.remove();
+  downloadFromHref(`${filename} ${getUtcDateString(now)}.csv`, encodedDataUrl);
 
   // Make testing easier
   return encodedDataUrl;
 }
 
-const ALIASED_AGGREGATES_COLUMN = {
+const ALIASED_AGGREGATES_COLUMN: Record<string, string> = {
   last_seen: 'timestamp',
   failure_count: 'transaction.status',
 };
@@ -237,14 +146,12 @@ function drilldownAggregate(
   func: Extract<Column, {kind: 'function'}>
 ): Extract<Column, {kind: 'field'}> | null {
   const key = func.function[0];
-  // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
   const aggregation = AGGREGATIONS[key];
-  let column = func.function[1];
+  let column: string | undefined = func.function[1];
 
-  if (ALIASED_AGGREGATES_COLUMN.hasOwnProperty(key)) {
+  if (Object.hasOwn(ALIASED_AGGREGATES_COLUMN, key)) {
     // Some aggregates are just shortcuts to other aggregates with
     // predefined arguments so we can directly map them to the result.
-    // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
     column = ALIASED_AGGREGATES_COLUMN[key];
   } else if (aggregation?.parameters?.[0]) {
     const parameter = aggregation.parameters[0];
@@ -252,7 +159,7 @@ function drilldownAggregate(
       // The aggregation does not accept a column as a parameter,
       // so we clear the column.
       column = '';
-    } else if (!column && parameter.required === false) {
+    } else if (!column && !parameter.required) {
       // The parameter was not given for a non-required parameter,
       // so we fall back to the default.
       column = parameter.defaultValue;
@@ -347,7 +254,7 @@ function generateAdditionalConditions(
     // Or is a simple key in the event. More complex deeply nested fields are
     // more challenging to get at as their location in the structure does not
     // match their name.
-    if (dataRow.hasOwnProperty(dataKey)) {
+    if (Object.hasOwn(dataRow, dataKey)) {
       // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
       let value = dataRow[dataKey];
 
@@ -365,7 +272,7 @@ function generateAdditionalConditions(
       const shouldQuote =
         value === null || value === undefined
           ? false
-          : /[\s\(\)\\"]/g.test(String(value).trim());
+          : /[\s()\\"]/.test(String(value).trim());
       const nextValue =
         value === null || value === undefined
           ? ''
@@ -391,45 +298,19 @@ function generateAdditionalConditions(
 
     // If we have an event, check tags as well.
     if (dataRow.tags && Array.isArray(dataRow.tags)) {
-      const tagIndex = dataRow.tags.findIndex(item => item.key === dataKey);
-      if (tagIndex > -1) {
+      const tag = dataRow.tags.find(
+        (item): item is EventTag => typeof item !== 'string' && item.key === dataKey
+      );
+      if (tag) {
         const key = specialKeys.includes(column.field)
           ? `tags[${column.field}]`
           : column.field;
 
-        const tagValue = dataRow.tags[tagIndex]!.value;
-        conditions[key] = tagValue;
+        conditions[key] = tag.value;
       }
     }
   });
   return conditions;
-}
-
-/**
- * Discover queries can query either Errors, Transactions or a combination
- * of the two datasets. This is a util to determine if the query will excusively
- * hit the Transactions dataset.
- */
-export function usesTransactionsDataset(eventView: EventView, yAxisValue: string[]) {
-  let usesTransactions = false;
-  const parsedQuery = new MutableSearch(eventView.query);
-  for (const yAxis of yAxisValue) {
-    const aggregateArg = getAggregateArg(yAxis) ?? '';
-    if (isMeasurement(aggregateArg) || aggregateArg === 'transaction.duration') {
-      usesTransactions = true;
-      break;
-    }
-    const eventTypeFilter = parsedQuery.getFilterValues('event.type');
-    if (
-      eventTypeFilter.length > 0 &&
-      eventTypeFilter.every(filter => filter === 'transaction')
-    ) {
-      usesTransactions = true;
-      break;
-    }
-  }
-
-  return usesTransactions;
 }
 
 function generateExpandedConditions(
@@ -486,7 +367,7 @@ function generateExpandedConditions(
 }
 
 type FieldGeneratorOpts = {
-  organization: OrganizationSummary;
+  organization: Organization;
   aggregations?: Record<string, Aggregation>;
   customMeasurements?: Array<{functions: string[]; key: string}> | null;
   fieldKeys?: string[];
@@ -504,13 +385,9 @@ export function generateFieldOptions({
   aggregations = AGGREGATIONS,
   fieldKeys = DISCOVER_FIELDS,
 }: FieldGeneratorOpts) {
-  let functions = Object.keys(aggregations);
+  const functions = Object.keys(aggregations);
 
   // Strip tracing features if the org doesn't have access.
-  if (!organization.features.includes('performance-view')) {
-    fieldKeys = fieldKeys.filter(item => !TRACING_FIELDS.includes(item));
-    functions = functions.filter(item => !TRACING_FIELDS.includes(item));
-  }
 
   // Strip profiling features if the org doesn't have access.
   if (!organization.features.includes('profiling')) {
@@ -526,24 +403,15 @@ export function generateFieldOptions({
     const ellipsis = aggregations[func]!.parameters.length ? '\u2026' : '';
     const parameters = aggregations[func]!.parameters.map(param => {
       const overrides = aggregations[func]!.getFieldOverrides;
-      if (typeof overrides === 'undefined') {
+      if (overrides === undefined) {
         return param;
       }
-      return {
-        ...param,
-        ...overrides({parameter: param}),
-      };
+      return {...param, ...overrides({parameter: param})};
     });
 
     fieldOptions[`function:${func}`] = {
       label: `${func}(${ellipsis})`,
-      value: {
-        kind: FieldValueKind.FUNCTION,
-        meta: {
-          name: func,
-          parameters,
-        },
-      },
+      value: {kind: FieldValueKind.FUNCTION, meta: {name: func, parameters}},
     };
   });
 
@@ -614,31 +482,17 @@ export function generateFieldOptions({
     tagKeys.sort();
     tagKeys.forEach(tag => {
       const tagValue =
-        fieldKeys.includes(tag) || aggregations.hasOwnProperty(tag)
+        fieldKeys.includes(tag) || Object.hasOwn(aggregations, tag)
           ? `tags[${tag}]`
           : tag;
       fieldOptions[`tag:${tag}`] = {
         label: tag,
-        value: {
-          kind: FieldValueKind.TAG,
-          meta: {name: tagValue, dataType: 'string'},
-        },
+        value: {kind: FieldValueKind.TAG, meta: {name: tagValue, dataType: 'string'}},
       };
     });
   }
 
   return fieldOptions;
-}
-
-const RENDER_PREBUILT_KEY = 'discover-render-prebuilt';
-
-export function shouldRenderPrebuilt(): boolean {
-  const shouldRender = localStorage.getItem(RENDER_PREBUILT_KEY);
-  return shouldRender === 'true' || shouldRender === null;
-}
-
-export function setRenderPrebuilt(value: boolean) {
-  localStorage.setItem(RENDER_PREBUILT_KEY, value ? 'true' : 'false');
 }
 
 export function eventViewToWidgetQuery({
@@ -694,29 +548,22 @@ export function handleAddQueryToDashboard({
   location,
   query,
   organization,
-  router,
   yAxis,
   widgetType,
   source,
+  transformations,
 }: {
   eventView: EventView;
   location: Location;
   organization: Organization;
-  router: InjectedRouter;
   source: DashboardWidgetSource;
   widgetType: WidgetType | undefined;
   query?: NewQuery;
+  transformations?: QueryTransformations;
   yAxis?: string | string[];
 }) {
-  const displayType =
-    widgetType === WidgetType.SPANS
-      ? (eventView.display as DisplayType)
-      : displayModeToDisplayType(eventView.display as DisplayModes);
-  const defaultWidgetQuery = eventViewToWidgetQuery({
-    eventView,
-    displayType,
-    yAxis,
-  });
+  const displayType = resolveDisplayType(widgetType, eventView.display);
+  const defaultWidgetQuery = eventViewToWidgetQuery({eventView, displayType, yAxis});
 
   const {query: widgetAsQueryParams} = constructAddQueryToDashboardLink({
     eventView,
@@ -737,42 +584,133 @@ export function handleAddQueryToDashboard({
         start: eventView.start!,
         end: eventView.end!,
         period: eventView.statsPeriod!,
-        // Previously undetected because the type used to rely on an implicit any value.
-        // @ts-expect-error TS(2322): Type 'string | boolean | undefined' is not assigna... Remove this comment to see the full error message
-        utc: eventView.utc,
+        utc:
+          eventView.utc === undefined
+            ? null
+            : eventView.utc === true || eventView.utc === 'true',
       },
     },
-    widget: {
-      // We need the event view name for when we're adding from a saved query page
-      title: (query?.name ??
-        (eventView.name === 'All Errors' ? t('Custom Widget') : eventView.name))!,
+    widgets: [
+      {
+        // We need the event view name for when we're adding from a saved query page
+        title: (query?.name ??
+          (eventView.name === 'All Errors' ? DEFAULT_WIDGET_NAME : eventView.name))!,
+        displayType: displayType === DisplayType.TOP_N ? DisplayType.AREA : displayType,
+        queries: [
+          {
+            ...defaultWidgetQuery,
+            ...(transformations &&
+              supportsWidgetTransformations(widgetType, displayType) && {
+                transformations,
+              }),
+            ...widgetQueryFieldsForDisplayType(
+              displayType,
+              typeof yAxis === 'string' ? [yAxis] : (yAxis ?? ['count()']),
+              widgetAsQueryParams?.field ?? []
+            ),
+          },
+        ],
+        interval: eventView.interval!,
+        limit: widgetAsQueryParams?.limit,
+        widgetType,
+      },
+    ],
+    source,
+    location,
+  });
+  return;
+}
+
+export function handleAddMultipleQueriesToDashboard({
+  queries,
+  location,
+  organization,
+  widgetType,
+  source,
+  selection,
+}: {
+  location: Location;
+  organization: Organization;
+  queries: Array<{eventView: EventView; transformations?: QueryTransformations}>;
+  selection: PageFilters;
+  source: DashboardWidgetSource;
+  widgetType: WidgetType | undefined;
+}) {
+  if (queries.length === 0) {
+    return;
+  }
+
+  const widgets = queries.map(({eventView, transformations}) => {
+    const displayType = resolveDisplayType(widgetType, eventView.display);
+
+    const defaultWidgetQuery = eventViewToWidgetQuery({
+      eventView,
+      displayType,
+      yAxis: eventView.yAxis,
+    });
+
+    const yAxis = eventView.yAxis;
+
+    const {query: widgetAsQueryParams} = constructAddQueryToDashboardLink({
+      eventView,
+      query: eventView.toNewQuery(),
+      organization,
+      yAxis,
+      location,
+      widgetType,
+      source,
+    });
+
+    return {
+      title: eventView.name === 'All Errors' ? DEFAULT_WIDGET_NAME : eventView.name!,
       displayType: displayType === DisplayType.TOP_N ? DisplayType.AREA : displayType,
       queries: [
         {
           ...defaultWidgetQuery,
-          aggregates: [...(typeof yAxis === 'string' ? [yAxis] : (yAxis ?? ['count()']))],
-          ...(organization.features.includes('dashboards-widget-builder-redesign')
-            ? {
-                // The widget query params filters out aggregate fields
-                // so we can use the fields as columns. This is so yAxes
-                // can be grouped by the fields.
-                fields: widgetAsQueryParams?.field ?? [],
-                columns: widgetAsQueryParams?.field ?? [],
-              }
-            : {}),
+          ...(transformations &&
+            supportsWidgetTransformations(widgetType, displayType) && {transformations}),
+          ...widgetQueryFieldsForDisplayType(
+            displayType,
+            toArray(yAxis ?? 'count()'),
+            widgetAsQueryParams?.field ?? []
+          ),
         },
       ],
       interval: eventView.interval!,
       limit: widgetAsQueryParams?.limit,
       widgetType,
-    },
-    router,
-    // Previously undetected because the type relied on implicit any.
-    // @ts-expect-error TS(2322): Type '{ dataset?: WidgetType | undefined; descript... Remove this comment to see the full error message
-    widgetAsQueryParams,
-    location,
+    };
   });
-  return;
+
+  openAddToDashboardModal({
+    organization,
+    selection,
+    widgets: widgets as [Widget, ...Widget[]],
+    location,
+    source,
+    actions: ['add-and-stay-on-current-page', 'add-and-open-dashboard'],
+  });
+}
+
+/**
+ * Builds the `aggregates`/`fields`/`columns` for a widget query when adding to a
+ * dashboard, given the resolved aggregates and group-by columns.
+ *
+ * Time-series widgets store aggregates in `yAxis` and use `fields`/`columns` for
+ * the group-by columns (aggregates are filtered out of `field`). Heat maps,
+ * however, have no group by and the widget builder reads their aggregate from
+ * `fields` rather than `yAxis` — so the aggregate must live in `fields`,
+ * otherwise the "Visualize" selection is lost and the saved widget is broken.
+ */
+function widgetQueryFieldsForDisplayType(
+  displayType: DisplayType,
+  aggregates: string[],
+  groupByFields: string[]
+): Pick<WidgetQuery, 'aggregates' | 'fields' | 'columns'> {
+  if (displayType === DisplayType.HEATMAP) {
+    return {aggregates, fields: aggregates, columns: []};
+  }
+  return {aggregates, fields: groupByFields, columns: groupByFields};
 }
 
 export function getTargetForTransactionSummaryLink(
@@ -829,16 +767,8 @@ export function constructAddQueryToDashboardLink({
   widgetType?: WidgetType;
   yAxis?: string | string[];
 }) {
-  const displayType =
-    widgetType === WidgetType.SPANS
-      ? (eventView.display as DisplayType)
-      : displayModeToDisplayType(eventView.display as DisplayModes);
-  const defaultTableFields = eventView.fields.map(({field}) => field);
-  const defaultWidgetQuery = eventViewToWidgetQuery({
-    eventView,
-    displayType,
-    yAxis,
-  });
+  const displayType = resolveDisplayType(widgetType, eventView.display);
+  const defaultWidgetQuery = eventViewToWidgetQuery({eventView, displayType, yAxis});
 
   const defaultTitle =
     query?.name ?? (eventView.name === 'All Events' ? undefined : eventView.name);
@@ -848,64 +778,92 @@ export function constructAddQueryToDashboardLink({
       ? Number(eventView.topEvents) || TOP_N
       : undefined;
 
-  if (organization.features.includes('dashboards-widget-builder-redesign')) {
-    const widget: Widget = {
-      title: defaultTitle!,
-      displayType: displayType === DisplayType.TOP_N ? DisplayType.AREA : displayType,
-      widgetType,
-      limit,
-      interval: eventView.interval ?? '',
-      queries: [
-        {
-          ...defaultWidgetQuery,
-          aggregates: [...(typeof yAxis === 'string' ? [yAxis] : (yAxis ?? ['count()']))],
-          fields: eventView.getFields(),
-          columns:
-            widgetType === WidgetType.SPANS ||
-            displayType === DisplayType.TOP_N ||
-            eventView.display === DisplayModes.DAILYTOP5
-              ? eventView
-                  .getFields()
-                  .filter(
-                    column => defined(column) && !isAggregateFieldOrEquation(column)
-                  )
-              : [],
-        },
-      ],
-    };
-    return {
-      pathname: `/organizations/${organization.slug}/dashboards/new/widget-builder/widget/new/`,
-      query: {
-        ...location?.query,
-        start: eventView.start,
-        end: eventView.end,
-        statsPeriod: eventView.statsPeriod,
-        ...convertWidgetToBuilderStateParams(widget),
-        source,
+  const widget: Widget = {
+    title: defaultTitle!,
+    displayType: displayType === DisplayType.TOP_N ? DisplayType.AREA : displayType,
+    widgetType,
+    limit,
+    interval: eventView.interval ?? '',
+    queries: [
+      {
+        ...defaultWidgetQuery,
+        aggregates: [...(typeof yAxis === 'string' ? [yAxis] : (yAxis ?? ['count()']))],
+        fields: eventView.getFields(),
+        columns:
+          widgetTypeUsesDisplayTypeDirectly(widgetType) ||
+          displayType === DisplayType.TOP_N ||
+          eventView.display === DisplayModes.DAILYTOP5
+            ? eventView
+                .getFields()
+                .filter(column => defined(column) && !isAggregateFieldOrEquation(column))
+            : [],
       },
-    };
-  }
-
+    ],
+  };
   return {
-    pathname: `/organizations/${organization.slug}/dashboards/new/widget/new/`,
+    pathname: `/organizations/${organization.slug}/dashboards/new/widget-builder/widget/new/`,
     query: {
       ...location?.query,
       start: eventView.start,
       end: eventView.end,
       statsPeriod: eventView.statsPeriod,
-      defaultWidgetQuery: urlEncode(defaultWidgetQuery),
-      defaultTableColumns: defaultTableFields,
-      defaultTitle,
-      displayType: displayType === DisplayType.TOP_N ? DisplayType.AREA : displayType,
-      dataset: widgetType,
-      field: eventView.getFields(),
-      limit,
+      ...convertWidgetToQueryParams(widget),
       source,
     },
   };
 }
 
-export const SAVED_QUERY_DATASET_TO_WIDGET_TYPE = {
+export const SAVED_QUERY_DATASET_TO_WIDGET_TYPE: Partial<
+  Record<SavedQueryDatasets, WidgetType>
+> = {
   [SavedQueryDatasets.ERRORS]: WidgetType.ERRORS,
   [SavedQueryDatasets.TRANSACTIONS]: WidgetType.TRANSACTIONS,
 };
+
+/**
+ * Builds the metric monitor creation URL for a Discover event view.
+ */
+export function getCreateAlertFromViewUrl({
+  projects,
+  eventView,
+  organization,
+  referrer,
+  alertType,
+}: {
+  eventView: EventView;
+  organization: Organization;
+  projects: Project[];
+  alertType?: MetricAlertType;
+  referrer?: string;
+}): LocationDescriptor {
+  const project = projects.find(p => p.id === `${eventView.project[0]}`);
+  const queryParams = eventView.generateQueryStringObject();
+
+  let query = decodeScalar(queryParams.query);
+  if (project && query?.includes(`project:${project.slug}`)) {
+    query = query.replace(`project:${project.slug}`, '');
+  }
+
+  const alertTemplate = alertType
+    ? AlertWizardRuleTemplates[alertType]
+    : DEFAULT_WIZARD_TEMPLATE;
+
+  return getMetricMonitorUrl({
+    project,
+    environment: queryParams.environment,
+    aggregate: decodeScalar(queryParams.yAxis) ?? alertTemplate.aggregate,
+    dataset: alertTemplate.dataset,
+    organization,
+    query,
+    referrer,
+    eventTypes: [alertTemplate.eventTypes],
+  });
+}
+
+export function canCreateAlerts(organization: Organization, projects: Project[]) {
+  return (
+    isDemoModeActive() ||
+    hasEveryAccess(['alerts:write'], {organization}) ||
+    projects.some(p => hasEveryAccess(['alerts:write'], {project: p}))
+  );
+}

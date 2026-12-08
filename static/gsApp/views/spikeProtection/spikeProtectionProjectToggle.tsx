@@ -1,94 +1,135 @@
-import {useEffect, useState} from 'react';
+import {useQueryClient} from '@tanstack/react-query';
+import {z} from 'zod';
 
-import {addErrorMessage, addSuccessMessage} from 'sentry/actionCreators/indicator';
-import BooleanField, {
-  type BooleanFieldProps,
-} from 'sentry/components/forms/fields/booleanField';
-import {t, tct} from 'sentry/locale';
-import type {Project} from 'sentry/types/project';
-import useApi from 'sentry/utils/useApi';
-import useOrganization from 'sentry/utils/useOrganization';
+import {AutoSaveForm} from '@sentry/scraps/form';
 
-import withSubscription from 'getsentry/components/withSubscription';
-import type {Subscription} from 'getsentry/types';
+import {ProjectsStore} from 'sentry/stores/projectsStore';
+import type {ProjectSummaryWithOptions} from 'sentry/types/project';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {makeDetailedProjectQueryKey} from 'sentry/utils/project/useDetailedProject';
+import {fetchMutation} from 'sentry/utils/queryClient';
+import {useOrganization} from 'sentry/utils/useOrganization';
+
+import {SubscriptionLoadingFallback} from 'getsentry/components/subscriptionLoadingFallback';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
 import type {SpendVisibilityBaseParams} from 'getsentry/utils/trackSpendVisibilityAnalytics';
-import trackSpendVisibilityAnaltyics, {
-  SpendVisibilityEvents,
-} from 'getsentry/utils/trackSpendVisibilityAnalytics';
 import {
-  SPIKE_PROTECTION_ERROR_MESSAGE,
-  SPIKE_PROTECTION_OPTION_DISABLED,
-} from 'getsentry/views/spikeProtection/constants';
+  SpendVisibilityEvents,
+  trackSpendVisibilityAnaltyics,
+} from 'getsentry/utils/trackSpendVisibilityAnalytics';
+import {SPIKE_PROTECTION_OPTION_DISABLED} from 'getsentry/views/spikeProtection/constants';
 
-interface SpikeProtectionProjectToggleProps extends Omit<BooleanFieldProps, 'name'> {
-  project: Project;
-  subscription: Subscription;
+const spikeProtectionSchema = z.object({enabled: z.boolean()});
+
+interface SpikeProtectionProjectToggleProps {
+  project: ProjectSummaryWithOptions;
   analyticsView?: SpendVisibilityBaseParams['view'];
   disabled?: boolean;
+  help?: React.ReactNode;
+  label?: React.ReactNode;
+  onChange?: (value: boolean) => void;
 }
 
 // If the project option is True, the feature is disabled
-export const isSpikeProtectionEnabled = (p: Project) =>
+export const isSpikeProtectionEnabled = (p: ProjectSummaryWithOptions) =>
   !p?.options?.[SPIKE_PROTECTION_OPTION_DISABLED];
 
-function SpikeProtectionProjectToggle({
+export function SpikeProtectionProjectToggle({
   project,
-  subscription,
   analyticsView,
   disabled = false,
   onChange,
-  ...fieldProps
+  label,
+  help,
 }: SpikeProtectionProjectToggleProps) {
-  const api = useApi();
   const organization = useOrganization();
-  const [isToggleEnabled, setIsToggleEnabled] = useState(
-    isSpikeProtectionEnabled(project)
-  );
+  const queryClient = useQueryClient();
+  const subscription = useSubscription();
 
-  // Reload from props if new project state is received
-  useEffect(() => {
-    setIsToggleEnabled(isSpikeProtectionEnabled(project));
-  }, [project]);
-
-  async function toggleFeature(newValue: boolean, event: React.FormEvent) {
-    const endpoint = `/organizations/${organization.slug}/spike-protections/`;
-    setIsToggleEnabled(newValue);
-    try {
-      await api.requestPromise(endpoint, {
-        method: newValue ? 'POST' : 'DELETE',
-        data: {projects: [project.slug]},
-      });
-      addSuccessMessage(
-        tct('[action] spike protection for [project]', {
-          action: newValue ? t('Enabled') : t('Disabled'),
-          project: project.slug,
-        })
-      );
-      trackSpendVisibilityAnaltyics(SpendVisibilityEvents.SP_PROJECT_TOGGLED, {
-        organization,
-        subscription,
-        project_id: project.id,
-        value: newValue,
-        view: analyticsView,
-      });
-      onChange?.(newValue, event);
-    } catch {
-      setIsToggleEnabled(!newValue);
-      addErrorMessage(SPIKE_PROTECTION_ERROR_MESSAGE);
-    }
+  if (!subscription) {
+    return <SubscriptionLoadingFallback />;
   }
 
-  const identifier = `${project.slug}-spike-protection-toggle`;
+  const testId = `${project.slug}-spike-protection-toggle`;
+
   return (
-    <BooleanField
-      onChange={toggleFeature}
-      value={isToggleEnabled}
-      data-test-id={identifier}
-      name={identifier}
-      disabled={disabled}
-      {...fieldProps}
-    />
+    <div>
+      <AutoSaveForm
+        name="enabled"
+        schema={spikeProtectionSchema}
+        initialValue={isSpikeProtectionEnabled(project)}
+        mutationOptions={{
+          mutationFn: data =>
+            fetchMutation({
+              url: getApiUrl('/organizations/$organizationIdOrSlug/spike-protections/', {
+                path: {organizationIdOrSlug: organization.slug},
+              }),
+              method: data.enabled ? 'POST' : 'DELETE',
+              data: {projects: [project.slug]},
+            }),
+          onSuccess: (_data, variables) => {
+            const newValue = variables.enabled;
+            const updatedProject: ProjectSummaryWithOptions = {
+              ...project,
+              options: {
+                ...project.options,
+                [SPIKE_PROTECTION_OPTION_DISABLED]: !newValue,
+              },
+            };
+            ProjectsStore.onUpdateSuccess(updatedProject);
+            // Keep the detailed project query (read by the project settings
+            // page) in sync. Without this the toggle's `initialValue` stays
+            // stale and the switch visually reverts after a successful save.
+            queryClient.setQueryData(
+              makeDetailedProjectQueryKey({
+                orgSlug: organization.slug,
+                projectSlug: project.slug,
+              }),
+              existing =>
+                existing
+                  ? {
+                      ...existing,
+                      json: {
+                        ...existing.json,
+                        options: {
+                          ...existing.json.options,
+                          [SPIKE_PROTECTION_OPTION_DISABLED]: !newValue,
+                        },
+                      },
+                    }
+                  : existing
+            );
+            trackSpendVisibilityAnaltyics(SpendVisibilityEvents.SP_PROJECT_TOGGLED, {
+              organization,
+              subscription,
+              project_id: project.id,
+              value: newValue,
+              view: analyticsView,
+            });
+            onChange?.(newValue);
+          },
+        }}
+      >
+        {field =>
+          label || help ? (
+            <field.Layout.Row label={label} hintText={help}>
+              <field.Switch
+                data-test-id={testId}
+                checked={field.state.value}
+                onChange={field.handleChange}
+                disabled={disabled}
+              />
+            </field.Layout.Row>
+          ) : (
+            <field.Switch
+              data-test-id={testId}
+              checked={field.state.value}
+              onChange={field.handleChange}
+              disabled={disabled}
+            />
+          )
+        }
+      </AutoSaveForm>
+    </div>
   );
 }
-
-export default withSubscription(SpikeProtectionProjectToggle);

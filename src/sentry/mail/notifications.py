@@ -5,10 +5,10 @@ from collections.abc import Iterable, Mapping, MutableMapping
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import orjson
-import sentry_sdk
+from django.conf import settings
 from django.utils.encoding import force_str
+from sentry_sdk import traces
 
-from sentry import options
 from sentry.integrations.types import ExternalProviders
 from sentry.models.options.project_option import ProjectOption
 from sentry.models.project import Project
@@ -50,7 +50,7 @@ def get_headers(notification: BaseNotification, context: Mapping[str, Any]) -> M
 def build_subject_prefix(project: Project) -> str:
     return force_str(
         ProjectOption.objects.get_value(project, "mail:subject_prefix")
-        or options.get("mail.subject-prefix")
+        or settings.EMAIL_SUBJECT_PREFIX
     )
 
 
@@ -116,20 +116,26 @@ def send_notification_as_email(
 ) -> None:
     for recipient in recipients:
         recipient_actor = Actor.from_object(recipient)
-        with sentry_sdk.start_span(op="notification.send_email", name="one_recipient"):
+        with traces.start_span(
+            name="one_recipient", attributes={"sentry.op": "notification.send_email"}
+        ):
             if recipient_actor.is_team:
                 # TODO(mgaeta): MessageBuilder only works with Users so filter out Teams for now.
                 continue
             _log_message(notification, recipient_actor)
 
-            with sentry_sdk.start_span(op="notification.send_email", name="build_message"):
+            with traces.start_span(
+                name="build_message", attributes={"sentry.op": "notification.send_email"}
+            ):
                 msg = MessageBuilder(
                     **get_builder_args(
                         notification, recipient_actor, shared_context, extra_context_by_actor
                     )
                 )
 
-            with sentry_sdk.start_span(op="notification.send_email", name="send_message"):
+            with traces.start_span(
+                name="send_message", attributes={"sentry.op": "notification.send_email"}
+            ):
                 # TODO: find better way of handling this
                 add_users_kwargs = {}
                 if isinstance(notification, ProjectNotification):

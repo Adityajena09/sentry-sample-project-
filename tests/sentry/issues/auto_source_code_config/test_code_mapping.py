@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -14,16 +15,15 @@ from sentry.integrations.source_code_management.repo_trees import (
 from sentry.issues.auto_source_code_config.code_mapping import (
     CodeMapping,
     CodeMappingTreesHelper,
-    DoesNotFollowJavaPackageNamingConvention,
-    FrameInfo,
-    MissingModuleOrAbsPath,
-    NeedsExtension,
-    UnexpectedPathException,
-    UnsupportedFrameInfo,
     convert_stacktrace_frame_path_to_source_path,
     find_roots,
     get_sorted_code_mapping_configs,
 )
+from sentry.issues.auto_source_code_config.errors import (
+    UnexpectedPathException,
+    UnsupportedFrameInfo,
+)
+from sentry.issues.auto_source_code_config.frame_info import create_frame_info
 from sentry.silo.base import SiloMode
 from sentry.testutils.cases import TestCase
 from sentry.testutils.silo import assume_test_silo_mode
@@ -39,23 +39,6 @@ SENTRY_FILES = [
     "src/sentry/web/urls.py",
     "src/sentry/wsgi.py",
     "src/sentry_plugins/slack/client.py",
-]
-UNSUPPORTED_FRAME_FILENAMES = [
-    "async https://s1.sentry-cdn.com/_static/dist/sentry/entrypoints/app.js",
-    "/gtm.js",  # Top source; starts with backslash
-    "<anonymous>",
-    "<frozen importlib._bootstrap>",
-    "[native code]",
-    "O$t",
-    "async https://s1.sentry-cdn.com/_static/dist/sentry/entrypoints/app.js",
-    "README",  # top level file
-    "ssl.py",
-    # XXX: The following will need to be supported
-    "initialization.dart",
-    "backburner.js",
-]
-NO_EXTENSION_FRAME_FILENAMES = [
-    "/foo/bar/baz",  # no extension
 ]
 
 
@@ -75,6 +58,11 @@ class TestRepoFiles(TestCase):
         assert source_code_files == []
         source_code_files = filter_source_code_files([".env", "README"])
         assert source_code_files == []
+
+    def test_filter_javascript_module_extensions(self) -> None:
+        files = ["src/module.cjs", "src/module.mts", "src/module.cts"]
+
+        assert filter_source_code_files([*files, "src/module.unsupported"]) == files
 
     def test_should_not_include(self) -> None:
         for file in [
@@ -100,124 +88,26 @@ def test_buckets_logic() -> None:
         {"filename": "./app/utils/handleXhrErrorResponse.tsx"},
         {"filename": "getsentry/billing/tax/manager.py"},
         {"filename": "/cronscripts/monitoringsync.php"},
-    ] + [{"filename": f} for f in UNSUPPORTED_FRAME_FILENAMES]
+    ]
     helper = CodeMappingTreesHelper({})
     buckets = helper._stacktrace_buckets(frames)
     assert buckets == {
-        "./app": [FrameInfo({"filename": "./app/utils/handleXhrErrorResponse.tsx"})],
-        "app:": [FrameInfo({"filename": "app://foo.js"})],
-        "cronscripts": [FrameInfo({"filename": "/cronscripts/monitoringsync.php"})],
-        "getsentry": [FrameInfo({"filename": "getsentry/billing/tax/manager.py"})],
+        "/cronscripts/": [create_frame_info({"filename": "/cronscripts/monitoringsync.php"})],
+        "./app": [create_frame_info({"filename": "./app/utils/handleXhrErrorResponse.tsx"})],
+        "app:": [create_frame_info({"filename": "app://foo.js"})],
+        "getsentry": [create_frame_info({"filename": "getsentry/billing/tax/manager.py"})],
     }
-
-
-class TestFrameInfo:
-    def test_frame_filename_repr(self) -> None:
-        path = "getsentry/billing/tax/manager.py"
-        assert FrameInfo({"filename": path}).__repr__() == f"FrameInfo: {path}"
-
-    def test_raises_unsupported(self) -> None:
-        for filepath in UNSUPPORTED_FRAME_FILENAMES:
-            with pytest.raises(UnsupportedFrameInfo):
-                FrameInfo({"filename": filepath})
-
-    def test_raises_no_extension(self) -> None:
-        for filepath in NO_EXTENSION_FRAME_FILENAMES:
-            with pytest.raises(NeedsExtension):
-                FrameInfo({"filename": filepath})
-
-    @pytest.mark.parametrize(
-        "frame, expected_exception",
-        [
-            pytest.param({}, MissingModuleOrAbsPath, id="no_module"),
-            pytest.param({"module": "foo"}, MissingModuleOrAbsPath, id="no_abs_path"),
-            pytest.param(
-                # Classes without declaring a package are placed in
-                # the unnamed package which cannot be imported.
-                # https://docs.oracle.com/javase/specs/jls/se8/html/jls-7.html#jls-7.4.2
-                {"module": "NoPackageName", "abs_path": "OtherActivity.java"},
-                DoesNotFollowJavaPackageNamingConvention,
-                id="unnamed_package",
-            ),
-        ],
-    )
-    def test_java_raises_exception(
-        self, frame: dict[str, Any], expected_exception: type[Exception]
-    ) -> None:
-        with pytest.raises(expected_exception):
-            FrameInfo(frame, "java")
-
-    @pytest.mark.parametrize(
-        "frame, expected_stack_root, expected_normalized_path",
-        [
-            pytest.param(
-                {"module": "foo.bar.Baz$handle$1", "abs_path": "baz.java"},
-                "foo/bar",
-                "foo/bar/baz.java",
-                id="dollar_symbol_in_module",
-            ),
-            pytest.param(
-                {"module": "foo.bar.Baz", "abs_path": "baz.extra.java"},
-                "foo/bar",
-                "foo/bar/baz.extra.java",
-                id="two_dots_in_abs_path",
-            ),
-            pytest.param(
-                {"module": "foo.bar.Baz", "abs_path": "no_extension"},
-                "foo/bar",
-                "foo/bar/Baz",  # The path does not use the abs_path
-                id="invalid_abs_path_no_extension",
-            ),
-            pytest.param(
-                {"module": "foo.bar.Baz", "abs_path": "foo$bar"},
-                "foo/bar",
-                "foo/bar/Baz",  # The path does not use the abs_path
-                id="invalid_abs_path_dollar_sign",
-            ),
-        ],
-    )
-    def test_java_valid_frames(
-        self, frame: dict[str, Any], expected_stack_root: str, expected_normalized_path: str
-    ) -> None:
-        frame_info = FrameInfo(frame, "java")
-        assert frame_info.stack_root == expected_stack_root
-        assert frame_info.normalized_path == expected_normalized_path
-
-    @pytest.mark.parametrize(
-        "frame_filename, prefix",
-        [
-            pytest.param(
-                "app:///utils/something.py",
-                "app:///utils",
-            ),
-            pytest.param(
-                "./app/utils/something.py",
-                "./app",
-            ),
-            pytest.param(
-                "../../../../../../packages/something.py",
-                "../../../../../../packages",
-            ),
-            pytest.param(
-                "app:///../services/something.py",
-                "app:///../services",
-            ),
-        ],
-    )
-    def test_straight_path_prefix(self, frame_filename: str, prefix: str) -> None:
-        frame_info = FrameInfo({"filename": frame_filename})
-        assert frame_info.stack_root == prefix
 
 
 class TestDerivedCodeMappings(TestCase):
     @pytest.fixture(autouse=True)
-    def inject_fixtures(self, caplog: Any) -> None:
+    def inject_fixtures(self, caplog: pytest.LogCaptureFixture) -> None:
         self._caplog = caplog
 
     def setUp(self) -> None:
         super().setUp()
-        self.foo_repo = RepoAndBranch("Test-Organization/foo", "master")
-        self.bar_repo = RepoAndBranch("Test-Organization/bar", "main")
+        self.foo_repo = RepoAndBranch("Test-Organization/foo", "master", "1")
+        self.bar_repo = RepoAndBranch("Test-Organization/bar", "main", "2")
         self.code_mapping_helper = CodeMappingTreesHelper(
             {
                 self.foo_repo.name: RepoTree(self.foo_repo, files=SENTRY_FILES),
@@ -239,7 +129,7 @@ class TestDerivedCodeMappings(TestCase):
         # We create a new tree helper in order to improve the understability of this test
         cmh = CodeMappingTreesHelper({self.foo_repo.name: repo_tree})
         cm = cmh._generate_code_mapping_from_tree(
-            repo_tree=repo_tree, frame_filename=FrameInfo({"filename": "raven/base.py"})
+            repo_tree=repo_tree, frame_filename=create_frame_info({"filename": "raven/base.py"})
         )
         # We should not derive a code mapping since the package name does not match
         assert cm == []
@@ -265,7 +155,7 @@ class TestDerivedCodeMappings(TestCase):
         code_mappings = self.code_mapping_helper.generate_code_mappings(frames)
         assert code_mappings == [
             CodeMapping(
-                repo=RepoAndBranch(name="Test-Organization/foo", branch="master"),
+                repo=RepoAndBranch(name="Test-Organization/foo", branch="master", external_id="1"),
                 stacktrace_root="sentry/",
                 source_path="src/sentry/",
             )
@@ -320,9 +210,9 @@ class TestDerivedCodeMappings(TestCase):
         assert code_mappings == []
         logger.warning.assert_called_with("More than one repo matched %s", "sentry/web/urls.py")
 
-    def test_list_file_matches_single(self) -> None:
-        frame_filename = FrameInfo({"filename": "sentry_plugins/slack/client.py"})
-        matches = self.code_mapping_helper.list_file_matches(frame_filename)
+    def test_get_file_and_repo_matches_single(self) -> None:
+        frame_filename = create_frame_info({"filename": "sentry_plugins/slack/client.py"})
+        matches = self.code_mapping_helper.get_file_and_repo_matches(frame_filename)
         expected_matches = [
             {
                 "filename": "src/sentry_plugins/slack/client.py",
@@ -334,9 +224,9 @@ class TestDerivedCodeMappings(TestCase):
         ]
         assert matches == expected_matches
 
-    def test_list_file_matches_multiple(self) -> None:
-        frame_filename = FrameInfo({"filename": "sentry/web/urls.py"})
-        matches = self.code_mapping_helper.list_file_matches(frame_filename)
+    def test_get_file_and_repo_matches_multiple(self) -> None:
+        frame_filename = create_frame_info({"filename": "sentry/web/urls.py"})
+        matches = self.code_mapping_helper.get_file_and_repo_matches(frame_filename)
         expected_matches = [
             {
                 "filename": "src/sentry/web/urls.py",
@@ -355,51 +245,177 @@ class TestDerivedCodeMappings(TestCase):
         ]
         assert matches == expected_matches
 
+    def test_generate_code_mappings_same_repo_multiple_java_source_roots(self) -> None:
+        repo_tree = RepoTree(
+            self.foo_repo,
+            files=[
+                "sentry-graphql/src/main/java/io/sentry/graphql/GraphQLFetcher.java",
+                "sentry-graphql-core/src/main/java/io/sentry/graphql/GraphQLFetcher.java",
+            ],
+        )
+        helper = CodeMappingTreesHelper({self.foo_repo.name: repo_tree})
+
+        code_mappings = helper.generate_code_mappings(
+            [{"module": "io.sentry.graphql.GraphQLFetcher", "abs_path": "GraphQLFetcher.java"}],
+            platform="java",
+        )
+
+        assert sorted(code_mappings) == sorted(
+            [
+                CodeMapping(
+                    repo=self.foo_repo,
+                    stacktrace_root="io/sentry/graphql/",
+                    source_path="sentry-graphql/src/main/java/io/sentry/graphql/",
+                ),
+                CodeMapping(
+                    repo=self.foo_repo,
+                    stacktrace_root="io/sentry/graphql/",
+                    source_path="sentry-graphql-core/src/main/java/io/sentry/graphql/",
+                ),
+            ]
+        )
+
+    def test_generate_code_mappings_realistic_java_monorepo_layout(self) -> None:
+        repo_tree = RepoTree(
+            self.foo_repo,
+            files=[
+                "sentry-opentelemetry/sentry-opentelemetry-agent/src/main/java/io/sentry/opentelemetry/agent/AgentMain.java",
+                "sentry-opentelemetry/sentry-opentelemetry-agentcustomization/src/main/java/io/sentry/opentelemetry/AgentCustomizer.java",
+                "sentry-opentelemetry/sentry-opentelemetry-agentless/src/main/java/io/sentry/opentelemetry/agent/AgentlessMain.java",
+                "sentry-opentelemetry/sentry-opentelemetry-agentless-spring/src/main/java/io/sentry/opentelemetry/agent/AgentlessSpringMain.java",
+                "sentry-opentelemetry/sentry-opentelemetry-bootstrap/src/main/java/io/sentry/opentelemetry/BootstrapMain.java",
+                "sentry-opentelemetry/sentry-opentelemetry-core/src/main/java/io/sentry/opentelemetry/CoreMain.java",
+                "sentry-opentelemetry/sentry-opentelemetry-otlp/src/main/java/io/sentry/opentelemetry/otlp/OtlpMain.java",
+            ],
+        )
+        helper = CodeMappingTreesHelper({self.foo_repo.name: repo_tree})
+
+        code_mappings = helper.generate_code_mappings(
+            [
+                {"module": "io.sentry.opentelemetry.agent.AgentMain", "abs_path": "AgentMain.java"},
+                {
+                    "module": "io.sentry.opentelemetry.AgentCustomizer",
+                    "abs_path": "AgentCustomizer.java",
+                },
+                {
+                    "module": "io.sentry.opentelemetry.agent.AgentlessMain",
+                    "abs_path": "AgentlessMain.java",
+                },
+                {
+                    "module": "io.sentry.opentelemetry.agent.AgentlessSpringMain",
+                    "abs_path": "AgentlessSpringMain.java",
+                },
+                {
+                    "module": "io.sentry.opentelemetry.BootstrapMain",
+                    "abs_path": "BootstrapMain.java",
+                },
+                {"module": "io.sentry.opentelemetry.CoreMain", "abs_path": "CoreMain.java"},
+                {"module": "io.sentry.opentelemetry.otlp.OtlpMain", "abs_path": "OtlpMain.java"},
+            ],
+            platform="java",
+        )
+
+        assert sorted(code_mappings) == sorted(
+            [
+                CodeMapping(
+                    repo=self.foo_repo,
+                    stacktrace_root="io/sentry/opentelemetry/agent/",
+                    source_path="sentry-opentelemetry/sentry-opentelemetry-agent/src/main/java/io/sentry/opentelemetry/agent/",
+                ),
+                CodeMapping(
+                    repo=self.foo_repo,
+                    stacktrace_root="io/sentry/opentelemetry/",
+                    source_path="sentry-opentelemetry/sentry-opentelemetry-agentcustomization/src/main/java/io/sentry/opentelemetry/",
+                ),
+                CodeMapping(
+                    repo=self.foo_repo,
+                    stacktrace_root="io/sentry/opentelemetry/agent/",
+                    source_path="sentry-opentelemetry/sentry-opentelemetry-agentless/src/main/java/io/sentry/opentelemetry/agent/",
+                ),
+                CodeMapping(
+                    repo=self.foo_repo,
+                    stacktrace_root="io/sentry/opentelemetry/agent/",
+                    source_path="sentry-opentelemetry/sentry-opentelemetry-agentless-spring/src/main/java/io/sentry/opentelemetry/agent/",
+                ),
+                CodeMapping(
+                    repo=self.foo_repo,
+                    stacktrace_root="io/sentry/opentelemetry/",
+                    source_path="sentry-opentelemetry/sentry-opentelemetry-bootstrap/src/main/java/io/sentry/opentelemetry/",
+                ),
+                CodeMapping(
+                    repo=self.foo_repo,
+                    stacktrace_root="io/sentry/opentelemetry/",
+                    source_path="sentry-opentelemetry/sentry-opentelemetry-core/src/main/java/io/sentry/opentelemetry/",
+                ),
+                CodeMapping(
+                    repo=self.foo_repo,
+                    stacktrace_root="io/sentry/opentelemetry/otlp/",
+                    source_path="sentry-opentelemetry/sentry-opentelemetry-otlp/src/main/java/io/sentry/opentelemetry/otlp/",
+                ),
+            ]
+        )
+
+    def test_multiple_matches_with_java_source_markers_do_not_enable_path_based_frames(
+        self,
+    ) -> None:
+        repo_tree = RepoTree(
+            self.foo_repo,
+            files=[
+                "module-a/src/main/java/foo/bar.py",
+                "module-b/src/main/java/foo/bar.py",
+            ],
+        )
+        helper = CodeMappingTreesHelper({self.foo_repo.name: repo_tree})
+
+        code_mappings = helper.generate_code_mappings([{"filename": "foo/bar.py"}])
+
+        assert code_mappings == []
+
     def test_find_roots_starts_with_period_slash(self) -> None:
         stacktrace_root, source_path = find_roots(
-            FrameInfo({"filename": "./app/foo.tsx"}), "static/app/foo.tsx"
+            create_frame_info({"filename": "./app/foo.tsx"}), "static/app/foo.tsx"
         )
         assert stacktrace_root == "./"
         assert source_path == "static/"
 
     def test_find_roots_starts_with_period_slash_no_containing_directory(self) -> None:
         stacktrace_root, source_path = find_roots(
-            FrameInfo({"filename": "./app/foo.tsx"}), "app/foo.tsx"
+            create_frame_info({"filename": "./app/foo.tsx"}), "app/foo.tsx"
         )
         assert stacktrace_root == "./"
         assert source_path == ""
 
     def test_find_roots_not_matching(self) -> None:
         stacktrace_root, source_path = find_roots(
-            FrameInfo({"filename": "sentry/foo.py"}), "src/sentry/foo.py"
+            create_frame_info({"filename": "sentry/foo.py"}), "src/sentry/foo.py"
         )
         assert stacktrace_root == "sentry/"
         assert source_path == "src/sentry/"
 
     def test_find_roots_equal(self) -> None:
         stacktrace_root, source_path = find_roots(
-            FrameInfo({"filename": "source/foo.py"}), "source/foo.py"
+            create_frame_info({"filename": "source/foo.py"}), "source/foo.py"
         )
         assert stacktrace_root == ""
         assert source_path == ""
 
     def test_find_roots_starts_with_period_slash_two_levels(self) -> None:
         stacktrace_root, source_path = find_roots(
-            FrameInfo({"filename": "./app/foo.tsx"}), "app/foo/app/foo.tsx"
+            create_frame_info({"filename": "./app/foo.tsx"}), "app/foo/app/foo.tsx"
         )
         assert stacktrace_root == "./"
         assert source_path == "app/foo/"
 
     def test_find_roots_starts_with_app(self) -> None:
         stacktrace_root, source_path = find_roots(
-            FrameInfo({"filename": "app:///utils/foo.tsx"}), "utils/foo.tsx"
+            create_frame_info({"filename": "app:///utils/foo.tsx"}), "utils/foo.tsx"
         )
         assert stacktrace_root == "app:///"
         assert source_path == ""
 
     def test_find_roots_starts_with_multiple_dot_dot_slash(self) -> None:
         stacktrace_root, source_path = find_roots(
-            FrameInfo({"filename": "../../../../../../packages/foo.tsx"}),
+            create_frame_info({"filename": "../../../../../../packages/foo.tsx"}),
             "packages/foo.tsx",
         )
         assert stacktrace_root == "../../../../../../"
@@ -407,25 +423,411 @@ class TestDerivedCodeMappings(TestCase):
 
     def test_find_roots_starts_with_app_dot_dot_slash(self) -> None:
         stacktrace_root, source_path = find_roots(
-            FrameInfo({"filename": "app:///../services/foo.tsx"}),
+            create_frame_info({"filename": "app:///../services/foo.tsx"}),
             "services/foo.tsx",
         )
         assert stacktrace_root == "app:///../"
         assert source_path == ""
 
     def test_find_roots_bad_stack_path(self) -> None:
-        with pytest.raises(UnexpectedPathException):
-            find_roots(
-                FrameInfo({"filename": "https://yrurlsinyourstackpath.com/"}),
-                "sentry/something.py",
-            )
+        with pytest.raises(UnsupportedFrameInfo):
+            create_frame_info({"filename": "https://yrurlsinyourstackpath.com/"})
 
     def test_find_roots_bad_source_path(self) -> None:
         with pytest.raises(UnexpectedPathException):
             find_roots(
-                FrameInfo({"filename": "sentry/random.py"}),
+                create_frame_info({"filename": "sentry/random.py"}),
                 "nothing/something.js",
             )
+
+    def test_find_roots_empty_source_path(self) -> None:
+        with pytest.raises(UnexpectedPathException):
+            find_roots(
+                create_frame_info({"filename": "sentry/foo.py"}),
+                "",
+            )
+
+    def test_find_roots_windows_path_with_spaces(self) -> None:
+        stacktrace_root, source_path = find_roots(
+            create_frame_info({"filename": "C:\\Program Files\\MyApp\\src\\file.py"}), "src/file.py"
+        )
+        assert stacktrace_root == "C:\\Program Files\\MyApp\\"
+        assert source_path == ""
+
+    def test_find_roots_windows_path_with_spaces_nested(self) -> None:
+        stacktrace_root, source_path = find_roots(
+            create_frame_info(
+                {"filename": "C:\\Program Files\\My Company\\My App\\src\\main\\file.py"}
+            ),
+            "src/main/file.py",
+        )
+        assert stacktrace_root == "C:\\Program Files\\My Company\\My App\\"
+        assert source_path == ""
+
+    def test_find_roots_windows_path_with_spaces_source_match(self) -> None:
+        stacktrace_root, source_path = find_roots(
+            create_frame_info({"filename": "C:\\Program Files\\MyApp\\src\\components\\file.py"}),
+            "frontend/src/components/file.py",
+        )
+        assert stacktrace_root == "C:\\Program Files\\MyApp\\"
+        assert source_path == "frontend/"
+
+
+class TestFindRootsJavaSourceRootMarkers(TestCase):
+    """Tests for find_roots detecting Gradle-style Java/Kotlin source roots."""
+
+    def test_find_roots_java_source_root(self) -> None:
+        frame = create_frame_info(
+            {"module": "io.sentry.android.core.SentryAndroid", "abs_path": "SentryAndroid.java"},
+            "java",
+        )
+        stack_root, source_root = find_roots(
+            frame,
+            "sentry-android-core/src/main/java/io/sentry/android/core/SentryAndroid.java",
+            [
+                "sentry-android-core/src/main/java/io/sentry/android/core/SentryAndroid.java",
+                "sentry-android-core/src/main/java/io/sentry/android/core/SentryFrameMetrics.java",
+            ],
+        )
+        assert stack_root == "io/sentry/android/core/"
+        assert source_root == "sentry-android-core/src/main/java/io/sentry/android/core/"
+
+    def test_find_roots_java_deep_module(self) -> None:
+        frame = create_frame_info(
+            {
+                "module": "io.sentry.spring.boot.jakarta.SentryAutoConfiguration",
+                "abs_path": "SentryAutoConfiguration.java",
+            },
+            "java",
+        )
+        stack_root, source_root = find_roots(
+            frame,
+            "sentry-spring-boot-jakarta/src/main/java/io/sentry/spring/boot/jakarta/SentryAutoConfiguration.java",
+            [
+                "sentry-spring-boot-jakarta/src/main/java/io/sentry/spring/boot/jakarta/SentryAutoConfiguration.java",
+                "sentry-spring-boot-jakarta/src/main/java/io/sentry/spring/boot/jakarta/SentryWebFilter.java",
+            ],
+        )
+        assert stack_root == "io/sentry/spring/boot/jakarta/"
+        assert (
+            source_root == "sentry-spring-boot-jakarta/src/main/java/io/sentry/spring/boot/jakarta/"
+        )
+
+    def test_find_roots_kotlin_source_root(self) -> None:
+        frame = create_frame_info(
+            {"module": "io.sentry.test.TestHelper", "abs_path": "TestHelper.kt"},
+            "java",
+        )
+        stack_root, source_root = find_roots(
+            frame,
+            "sentry-test-support/src/main/kotlin/io/sentry/test/TestHelper.kt",
+            [
+                "sentry-test-support/src/main/kotlin/io/sentry/TestLogger.kt",
+                "sentry-test-support/src/main/kotlin/io/sentry/test/TestHelper.kt",
+            ],
+        )
+        assert stack_root == "io/sentry/"
+        assert source_root == "sentry-test-support/src/main/kotlin/io/sentry/"
+
+    def test_find_roots_no_marker_falls_back(self) -> None:
+        frame = create_frame_info(
+            {"module": "io.sentry.android.core.SentryAndroid", "abs_path": "SentryAndroid.java"},
+            "java",
+        )
+        stack_root, source_root = find_roots(
+            frame,
+            "src/io/sentry/android/core/SentryAndroid.java",
+        )
+        # Falls back to frame_filename.stack_root which is "io/sentry/android/core/"
+        assert stack_root == "io/sentry/android/core/"
+        assert source_root == "src/io/sentry/android/core/"
+
+    def test_find_roots_non_java_source_root_marker_uses_generic_fallback(self) -> None:
+        frame = create_frame_info({"filename": "foo/bar.py"})
+        stack_root, source_root = find_roots(
+            frame,
+            "pkg/src/main/java/foo/bar.py",
+            ["pkg/src/main/java/foo/bar.py"],
+        )
+        assert stack_root == "foo/"
+        assert source_root == "pkg/src/main/java/foo/"
+
+    def test_find_roots_java_generates_correct_code_mapping(self) -> None:
+        frame = create_frame_info(
+            {
+                "module": "io.sentry.spring.boot.jakarta.SentryAutoConfiguration",
+                "abs_path": "SentryAutoConfiguration.java",
+            },
+            "java",
+        )
+        stack_root, source_root = find_roots(
+            frame,
+            "sentry-spring-boot-jakarta/src/main/java/io/sentry/spring/boot/jakarta/SentryAutoConfiguration.java",
+            [
+                "sentry-spring-boot-jakarta/src/main/java/io/sentry/spring/boot/jakarta/SentryAutoConfiguration.java",
+                "sentry-spring-boot-jakarta/src/main/java/io/sentry/spring/boot/jakarta/SentryWebFilter.java",
+            ],
+        )
+        assert (
+            frame.raw_path.replace(stack_root, source_root, 1)
+            == "sentry-spring-boot-jakarta/src/main/java/io/sentry/spring/boot/jakarta/SentryAutoConfiguration.java"
+        )
+
+
+@pytest.mark.parametrize(
+    ("frame", "stack_root", "source_root", "expected"),
+    [
+        pytest.param(
+            EventFrame(filename="app/calculator.py"),
+            "app/",
+            "app/",
+            "app/calculator.py",
+            id="relative-path",
+        ),
+        pytest.param(
+            EventFrame(filename="app/services/../calculator.py"),
+            "app/",
+            "app/",
+            "app/calculator.py",
+            id="relative-path-normalized-within-source-root",
+        ),
+        pytest.param(
+            EventFrame(
+                filename="calculator.py",
+                abs_path="/Users/example/project/app/calculator.py",
+            ),
+            "/Users/example/project/app/",
+            "app/",
+            "app/calculator.py",
+            id="absolute-frame-path",
+        ),
+        pytest.param(
+            EventFrame(
+                filename="calculator.py",
+                abs_path="/Users/example/project/app/services/../calculator.py",
+            ),
+            "/Users/example/project/app/",
+            "app/",
+            "app/calculator.py",
+            id="absolute-frame-path-normalized-within-stack-root",
+        ),
+        pytest.param(
+            EventFrame(
+                filename="calculator.rs",
+                abs_path="C:\\Users\\example\\project\\app\\calculator.rs",
+            ),
+            "C:\\Users\\example\\project\\app\\",
+            "src/",
+            "src/calculator.rs",
+            id="windows-absolute-frame-path",
+        ),
+        pytest.param(
+            EventFrame(filename="app/services/../calculator.py"),
+            "app/",
+            "",
+            "calculator.py",
+            id="repository-root-source",
+        ),
+        pytest.param(
+            EventFrame(filename="calculator.py"),
+            "",
+            "app/",
+            "app/calculator.py",
+            id="empty-stack-root",
+        ),
+        pytest.param(
+            EventFrame(filename="AppDelegate.swift"),
+            "AppDelegate",
+            "src/AppDelegate",
+            "src/AppDelegate.swift",
+            id="filename-prefix-mapping",
+        ),
+        pytest.param(
+            EventFrame(filename="/usr/src/getsentry/src/file.py"),
+            "/usr/src/getsentry",
+            "",
+            "src/file.py",
+            id="absolute-prefix-mapping-without-trailing-slash",
+        ),
+        pytest.param(
+            EventFrame(filename="/opt/project/app/file.py"),
+            "",
+            "src/",
+            "src/opt/project/app/file.py",
+            id="empty-stack-root-with-absolute-frame",
+        ),
+        pytest.param(
+            EventFrame(filename="", abs_path="/opt/project/app/file.py"),
+            "",
+            "src/",
+            "src/opt/project/app/file.py",
+            id="empty-stack-root-falls-back-to-absolute-frame",
+        ),
+        pytest.param(
+            EventFrame(filename="MyApp\\file.py"),
+            "MyApp",
+            "src/MyApp",
+            "src/MyApp/file.py",
+            id="windows-frame-with-separator-free-prefix",
+        ),
+        pytest.param(
+            EventFrame(filename="../../app/settings.py"),
+            "../../",
+            "app/",
+            "app/app/settings.py",
+            id="upward-relative-stack-root",
+        ),
+        pytest.param(
+            EventFrame(filename="application/settings.py"),
+            "app",
+            "app",
+            "application/settings.py",
+            id="legacy-filename-prefix-without-boundary",
+        ),
+        pytest.param(
+            EventFrame(filename="app/%3Fname.py"),
+            "app/",
+            "app/",
+            "app/%3Fname.py",
+            id="encoded-question-mark-remains-encoded",
+        ),
+        pytest.param(
+            EventFrame(filename="app/%23name.py"),
+            "app/",
+            "app/",
+            "app/%23name.py",
+            id="encoded-fragment-remains-encoded",
+        ),
+        pytest.param(
+            EventFrame(filename="app/src/../x/my%20file.py"),
+            "app/",
+            "app/",
+            "app/x/my%20file.py",
+            id="safe-parent-segment-with-encoded-space",
+        ),
+    ],
+)
+def test_convert_stacktrace_frame_path_to_source_path_allows_canonical_paths(
+    frame: EventFrame,
+    stack_root: str,
+    source_root: str,
+    expected: str,
+) -> None:
+    code_mapping: Any = SimpleNamespace(stack_root=stack_root, source_root=source_root)
+
+    assert (
+        convert_stacktrace_frame_path_to_source_path(
+            frame=frame,
+            code_mapping=code_mapping,
+            platform="python",
+            sdk_name="sentry.python",
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("frame", "stack_root", "source_root"),
+    [
+        pytest.param(
+            EventFrame(filename="app/../config/settings.py"),
+            "app/",
+            "app/",
+            id="relative-path-escapes-source-root",
+        ),
+        pytest.param(
+            EventFrame(filename="app/services/../../config/settings.py"),
+            "app/",
+            "app/",
+            id="nested-relative-path-escapes-source-root",
+        ),
+        pytest.param(
+            EventFrame(
+                filename="settings.py",
+                abs_path="/Users/example/project/app/../config/settings.py",
+            ),
+            "/Users/example/project/app/",
+            "app/",
+            id="absolute-path-escapes-stack-root",
+        ),
+        pytest.param(
+            EventFrame(
+                filename="settings.py",
+                abs_path="C:\\Users\\example\\project\\app\\..\\config\\settings.py",
+            ),
+            "C:\\Users\\example\\project\\app\\",
+            "src/",
+            id="windows-path-escapes-stack-root",
+        ),
+        pytest.param(
+            EventFrame(filename="app/../../settings.py"),
+            "app/",
+            "",
+            id="path-escapes-repository-root",
+        ),
+        pytest.param(
+            EventFrame(filename="app/%2e%2e/config/settings.py"),
+            "app/",
+            "app/",
+            id="percent-encoded-traversal",
+        ),
+        pytest.param(
+            EventFrame(filename="app/%25252e%25252e/config/settings.py"),
+            "app/",
+            "app/",
+            id="multiply-encoded-traversal",
+        ),
+        pytest.param(
+            EventFrame(filename="app/settings.py\u0000.txt"),
+            "app/",
+            "app/",
+            id="null-byte",
+        ),
+        pytest.param(
+            EventFrame(filename="C:/../settings.py"),
+            "",
+            "",
+            id="windows-drive-root-escape",
+        ),
+        pytest.param(
+            EventFrame(filename="C:/app/../../settings.py"),
+            "",
+            "",
+            id="nested-windows-drive-root-escape",
+        ),
+        pytest.param(
+            EventFrame(filename="app/settings.py"),
+            "app/",
+            "../config/",
+            id="unsafe-source-root-configuration",
+        ),
+        pytest.param(
+            EventFrame(
+                filename="settings.py",
+                abs_path="/Users/example/project/application/settings.py",
+            ),
+            "/Users/example/project/app/",
+            "app/",
+            id="sibling-prefix-does-not-match-stack-root",
+        ),
+    ],
+)
+def test_convert_stacktrace_frame_path_to_source_path_rejects_unsafe_paths(
+    frame: EventFrame,
+    stack_root: str,
+    source_root: str,
+) -> None:
+    code_mapping: Any = SimpleNamespace(stack_root=stack_root, source_root=source_root)
+
+    assert (
+        convert_stacktrace_frame_path_to_source_path(
+            frame=frame,
+            code_mapping=code_mapping,
+            platform="python",
+            sdk_name="sentry.python",
+        )
+        is None
+    )
 
 
 class TestConvertStacktraceFramePathToSourcePath(TestCase):
@@ -499,6 +901,7 @@ class TestConvertStacktraceFramePathToSourcePath(TestCase):
                 frame=EventFrame(
                     filename="File.java",
                     module="sentry.module.File",
+                    abs_path="File.java",
                 ),
                 code_mapping=self.code_mapping_file,
                 platform="java",
@@ -532,6 +935,11 @@ class TestConvertStacktraceFramePathToSourcePath(TestCase):
                 "com.example.vu.android.empowerplant.MainFragment$3$1",
                 "MainFragment.java",
                 "src/com/example/vu/android/empowerplant/MainFragment.java",
+            ),
+            (
+                "com.example.foo.BarImpl$invoke$bazFetch$2",
+                "Bar.kt",  # Notice "Impl" is not included in the module above
+                "src/com/example/foo/Bar.kt",
             ),
         ]:
             assert (

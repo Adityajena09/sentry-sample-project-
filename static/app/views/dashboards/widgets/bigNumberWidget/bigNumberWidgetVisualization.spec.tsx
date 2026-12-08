@@ -2,21 +2,19 @@ import {render, screen, userEvent} from 'sentry-test/reactTestingLibrary';
 import {textWithMarkupMatcher} from 'sentry-test/utils';
 
 import {DurationUnit, RateUnit} from 'sentry/utils/discover/fields';
-import {BigNumberWidgetVisualization} from 'sentry/views/dashboards/widgets/bigNumberWidget/bigNumberWidgetVisualization';
+import {Widget} from 'sentry/views/dashboards/widgets/widget/widget';
 
-import {Widget} from '../widget/widget';
+import {BigNumberWidgetVisualization} from './bigNumberWidgetVisualization';
 
 describe('BigNumberWidgetVisualization', () => {
   describe('Visualization', () => {
-    beforeEach(() => {
-      jest.spyOn(console, 'error').mockImplementation();
-    });
-
     afterEach(() => {
       jest.resetAllMocks();
     });
 
-    it('Explains non-numeric data', () => {
+    it('Hides the internal error behind a friendly message for non-numeric data', () => {
+      // React reports the error caught by the widget's error boundary.
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation();
       render(
         <Widget
           Visualization={
@@ -30,13 +28,21 @@ describe('BigNumberWidgetVisualization', () => {
         />
       );
 
-      expect(screen.getByText('Value is not a finite number.')).toBeInTheDocument();
+      // The non-finite value throws during render. We don't surface the raw
+      // (non-actionable) error message to the user; the Widget's ErrorBoundary
+      // shows a friendly message instead.
+      expect(
+        screen.getByText('Something went wrong displaying this widget.')
+      ).toBeInTheDocument();
+      expect(screen.queryByText('Value is not a finite number.')).not.toBeInTheDocument();
+      expect(errorSpy).toHaveBeenCalled();
+      errorSpy.mockRestore();
     });
 
     it('Formats dates', () => {
       render(
         <BigNumberWidgetVisualization
-          value={'2024-10-17T16:08:07+00:00'}
+          value="2024-10-17T16:08:07+00:00"
           field="max(timestamp)"
           type="date"
           unit={null}
@@ -49,7 +55,7 @@ describe('BigNumberWidgetVisualization', () => {
     it('Renders strings', () => {
       render(
         <BigNumberWidgetVisualization
-          value={'/api/0/fetch'}
+          value="/api/0/fetch"
           field="any(transaction)"
           type="string"
           unit={null}
@@ -82,7 +88,7 @@ describe('BigNumberWidgetVisualization', () => {
         />
       );
 
-      await userEvent.hover(screen.getByText('178m'));
+      await userEvent.hover(screen.getByText('178M'));
 
       expect(screen.getByText('178451214')).toBeInTheDocument();
     });
@@ -98,7 +104,7 @@ describe('BigNumberWidgetVisualization', () => {
         />
       );
 
-      expect(screen.getByText(textWithMarkupMatcher('>100m'))).toBeInTheDocument();
+      expect(screen.getByText(textWithMarkupMatcher('>100M'))).toBeInTheDocument();
     });
   });
 
@@ -127,13 +133,7 @@ describe('BigNumberWidgetVisualization', () => {
           field="eps()"
           type="rate"
           unit={RateUnit.PER_SECOND}
-          thresholds={{
-            max_values: {
-              max1: 10,
-              max2: 20,
-            },
-            unit: '1/second',
-          }}
+          thresholds={{max_values: {max1: 10, max2: 20}, unit: '1/second'}}
         />
       );
 
@@ -150,13 +150,7 @@ describe('BigNumberWidgetVisualization', () => {
           field="mystery_error_rate()"
           type="rate"
           unit={RateUnit.PER_MINUTE}
-          thresholds={{
-            max_values: {
-              max1: 2,
-              max2: 5,
-            },
-            unit: '1/second',
-          }}
+          thresholds={{max_values: {max1: 2, max2: 5}, unit: '1/second'}}
         />
       );
 
@@ -170,13 +164,7 @@ describe('BigNumberWidgetVisualization', () => {
           field="mystery_error_rate()"
           type="rate"
           unit={RateUnit.PER_SECOND}
-          thresholds={{
-            max_values: {
-              max1: 200,
-              max2: 500,
-            },
-            unit: '1/second',
-          }}
+          thresholds={{max_values: {max1: 200, max2: 500}, unit: '1/second'}}
           preferredPolarity="-"
         />
       );

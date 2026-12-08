@@ -1,6 +1,5 @@
 import type {UserEnrolledAuthenticator} from './auth';
 import type {Avatar, Scope} from './core';
-import type {UserExperiments} from './experiments';
 
 /**
  * Avatars are a more primitive version of User.
@@ -17,26 +16,19 @@ export type AvatarUser = {
   // Compatibility shim with EventUser serializer
   ipAddress?: string;
   lastSeen?: string;
-  options?: {
-    avatarType: Avatar['avatarType'];
-  };
+  options?: {avatarType: Avatar['avatarType']};
 };
 
-// This object tracks the status of the quick start display for each organization.
-// The key is the organization ID, and the value represents the display status:
-// Null = Hidden on the first visit
-// 1 = Shown once (on the second visit)
-// 2 = Hidden automatically after the second visit
-type QuickStartDisplay = Record<string, number>;
+export enum StacktraceOrder {
+  DEFAULT = -1, // Equivalent to `MOST_RECENT_FIRST`
+  MOST_RECENT_LAST = 1,
+  MOST_RECENT_FIRST = 2,
+}
+
 export interface User extends Omit<AvatarUser, 'options'> {
   canReset2fa: boolean;
   dateJoined: string;
-  emails: Array<{
-    email: string;
-    id: string;
-    is_verified: boolean;
-  }>;
-  experiments: Partial<UserExperiments>;
+  emails: Array<{email: string; id: string; is_verified: boolean}>;
   flags: {newsletter_consent_prompt: boolean};
   has2fa: boolean;
   hasPasswordAuth: boolean;
@@ -46,6 +38,7 @@ export interface User extends Omit<AvatarUser, 'options'> {
   isManaged: boolean;
   isStaff: boolean;
   isSuperuser: boolean;
+  isSuspended: boolean;
   lastActive: string;
   lastLogin: string;
   options: {
@@ -54,12 +47,10 @@ export interface User extends Omit<AvatarUser, 'options'> {
     defaultIssueEvent: 'recommended' | 'latest' | 'oldest';
     language: string;
     prefersIssueDetailsStreamlinedUI: boolean | null;
-    prefersSpecializedProjectOverview: {[projectId: string]: boolean};
-    prefersStackedNavigation: boolean;
-    quickStartDisplay: QuickStartDisplay;
-    stacktraceOrder: number;
+    stacktraceOrder: StacktraceOrder;
     theme: 'system' | 'light' | 'dark';
     timezone: string;
+    themeVariantDark?: 'default' | 'ash' | 'midnight';
   };
   permissions: Set<string>;
   authenticators?: UserEnrolledAuthenticator[];
@@ -67,11 +58,7 @@ export interface User extends Omit<AvatarUser, 'options'> {
 
 // XXX(epurkhiser): we should understand how this is diff from User['emails]
 // above
-export type UserEmail = {
-  email: string;
-  isPrimary: boolean;
-  isVerified: boolean;
-};
+export type UserEmail = {email: string; isPrimary: boolean; isVerified: boolean};
 
 /**
  * API tokens and Api Applications.
@@ -104,10 +91,18 @@ export type ApiApplication = {
   clientSecret: string | null;
   homepageUrl: string | null;
   id: string;
+  /**
+   * Whether this is a public client (no client_secret).
+   * Public clients are used for CLIs, native apps, and SPAs that
+   * cannot securely store a client secret (RFC 6749 §2.1).
+   */
+  isPublic: boolean;
   name: string;
   privacyUrl: string | null;
   redirectUris: string[];
   termsUrl: string | null;
+  // Remove the optional marker after June 1, 2026 once the backend field is deployed everywhere.
+  dateCreated?: string;
 };
 
 export type OrgAuthToken = {
@@ -129,5 +124,3 @@ export type InternetProtocol = {
   lastSeen: string;
   regionCode: string | null;
 };
-
-export type SubscriptionDetails = {disabled?: boolean; reason?: string};

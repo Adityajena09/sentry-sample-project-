@@ -1,17 +1,13 @@
 import {ClassNames} from '@emotion/react';
 import styled from '@emotion/styled';
+import {IconBusiness} from '@sentry/icons/business';
 
-import Feature from 'sentry/components/acl/feature';
-import {IconBusiness} from 'sentry/icons';
-import {space} from 'sentry/styles/space';
+import {Feature} from 'sentry/components/acl/feature';
 
-import PowerFeatureHovercard from 'getsentry/components/powerFeatureHovercard';
-import withSubscription from 'getsentry/components/withSubscription';
-import type {Subscription} from 'getsentry/types';
-import {isEnterprise} from 'getsentry/utils/billing';
+import {PowerFeatureHovercard} from 'getsentry/components/powerFeatureHovercard';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
 
 const SSO = 'sso';
-const RELAY = 'relay';
 const ALLOCATIONS = 'allocations-upsell';
 const TEAM_ROLES = 'team-roles-upsell';
 
@@ -32,35 +28,20 @@ const TABLE_ITEMS = [TEAM_ROLES];
  *   }
  */
 const POWER_FEATURE_CONFIG = [
-  {
-    id: SSO,
-    features: ['sso-saml2'],
-    partial: true,
-  },
-  {
-    id: RELAY,
-    features: ['relay'],
-    partial: false,
-  },
-  {
-    id: ALLOCATIONS,
-    features: ['spend-allocations'],
-    partial: false,
-  },
-  {
-    id: TEAM_ROLES,
-    features: ['team-roles'],
-    partial: false,
-  },
+  {id: SSO, features: ['sso-saml2'], partial: true},
+  {id: ALLOCATIONS, features: ['spend-allocations'], partial: false},
+  {id: TEAM_ROLES, features: ['team-roles'], partial: false},
 ];
 
-type Props = {
-  children: React.ReactNode;
-  subscription: Subscription;
-  id?: string;
-};
+type Props = {children: React.ReactNode; id?: string};
 
-function LabelWithPowerIcon({children, id, subscription}: Props) {
+export function LabelWithPowerIcon({children, id}: Props) {
+  const subscription = useSubscription();
+
+  if (!subscription) {
+    return null;
+  }
+
   // Must return React Elements
   // @see https://github.com/DefinitelyTyped/DefinitelyTyped/issues/20544
 
@@ -74,7 +55,7 @@ function LabelWithPowerIcon({children, id, subscription}: Props) {
     return children as React.ReactElement;
   }
 
-  if (!subscription || isEnterprise(subscription)) {
+  if (!subscription.plan || subscription.planDetails?.isEnterprise) {
     return children as React.ReactElement;
   }
 
@@ -115,8 +96,6 @@ const StyledLabel = styled('div')<{leftAligned?: boolean}>`
   width: 100%;
 
   > :last-child {
-    margin-left: ${space(1)};
+    margin-left: ${p => p.theme.space.md};
   }
 `;
-
-export default withSubscription(LabelWithPowerIcon, {noLoader: true});

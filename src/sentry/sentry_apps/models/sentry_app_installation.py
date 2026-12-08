@@ -4,10 +4,12 @@ import uuid
 from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, overload
 
-from django.db import models
+from django.db import models, router, transaction
 from django.utils import timezone
 from jsonschema import ValidationError
 
+from sentry import options
+from sentry.api.exceptions import BadRequest
 from sentry.auth.services.auth import AuthenticatedToken
 from sentry.backup.scopes import RelocationScope
 from sentry.constants import SentryAppInstallationStatus
@@ -15,9 +17,9 @@ from sentry.db.models import BoundedPositiveIntegerField, FlexibleForeignKey, co
 from sentry.db.models.fields.hybrid_cloud_foreign_key import HybridCloudForeignKey
 from sentry.db.models.manager.base_query_set import BaseQuerySet
 from sentry.db.models.paranoia import ParanoidManager, ParanoidModel
-from sentry.hybridcloud.models.outbox import ControlOutboxBase, outbox_context
+from sentry.hybridcloud.models.outbox import ControlOutbox, ControlOutboxBase, outbox_context
 from sentry.hybridcloud.outbox.base import ReplicatedControlModel
-from sentry.hybridcloud.outbox.category import OutboxCategory
+from sentry.hybridcloud.outbox.category import OutboxCategory, OutboxScope
 from sentry.projects.services.project import RpcProject
 from sentry.sentry_apps.services.app.model import RpcSentryAppComponent, RpcSentryAppInstallation
 from sentry.sentry_apps.utils.errors import (
@@ -25,9 +27,13 @@ from sentry.sentry_apps.utils.errors import (
     SentryAppIntegratorError,
     SentryAppSentryError,
 )
-from sentry.types.region import find_regions_for_orgs
+from sentry.types.cell import find_all_cell_names, find_cells_for_orgs
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from django.db.models.base import ModelBase
+
     from sentry.models.project import Project
     from sentry.sentry_apps.models.sentry_app_component import SentryAppComponent
 
@@ -37,7 +43,7 @@ def default_uuid() -> str:
 
 
 class SentryAppInstallationForProviderManager(ParanoidManager["SentryAppInstallation"]):
-    def get_organization_filter_kwargs(self, organization_ids: list[int]):
+    def get_organization_filter_kwargs(self, organization_ids: list[int]) -> dict[str, object]:
         return {
             "organization_id__in": organization_ids,
             "status": SentryAppInstallationStatus.INSTALLED,
@@ -114,14 +120,49 @@ class SentryAppInstallation(ReplicatedControlModel, ParanoidModel):
     class Meta:
         app_label = "sentry"
         db_table = "sentry_sentryappinstallation"
+        indexes = (models.Index(fields=("uuid",)),)
 
     # Used when first creating an Installation to tell the serializer that the
     # grant code should be included in the serialization.
     is_new = False
 
-    def save(self, *args, **kwargs):
+    def save(
+        self,
+        force_insert: bool | tuple[ModelBase, ...] = False,
+        force_update: bool = False,
+        using: str | None = None,
+        update_fields: Iterable[str] | None = None,
+    ) -> None:
         self.date_updated = timezone.now()
-        return super().save(*args, **kwargs)
+        return super().save(
+            force_insert=force_insert,
+            force_update=force_update,
+            using=using,
+            update_fields=update_fields,
+        )
+
+    def delete(
+        self, using: str | None = None, keep_parents: bool = False
+    ) -> tuple[int, dict[str, int]]:
+        flush = (
+            False
+            if options.get("hybridcloud.outbox.sentry_app_installation_delete_async.enabled")
+            else None
+        )
+        with outbox_context(
+            transaction.atomic(using=router.db_for_write(SentryAppInstallation)), flush=flush
+        ):
+            for outbox in self.outboxes_for_delete():
+                outbox.save()
+
+            if options.get("sentry-apps.hard-delete"):
+                # actually delete the object. we need to delete all soft-deleted objects before removing ParanoidModel
+                for update_outbox in self.outboxes_for_update():
+                    update_outbox.save()  # mimics ControlOutboxProducingModel
+
+                return models.Model.delete(self, using=using, keep_parents=keep_parents)
+
+            return super().delete(using=using, keep_parents=keep_parents)
 
     @property
     def api_application_id(self) -> int | None:
@@ -132,13 +173,29 @@ class SentryAppInstallation(ReplicatedControlModel, ParanoidModel):
         except SentryApp.DoesNotExist:
             return None
 
-    def outbox_region_names(self) -> Collection[str]:
-        return find_regions_for_orgs([self.organization_id])
+    def outbox_cell_names(self) -> Collection[str]:
+        return find_cells_for_orgs([self.organization_id])
 
     def outboxes_for_update(self, shard_identifier: int | None = None) -> list[ControlOutboxBase]:
-        # Use 0 in case of bad relations from api_applicaiton_id -- the replication ordering for
+        # Use 0 in case of bad relations from api_application_id -- the replication ordering for
         # these isn't so important in that case.
         return super().outboxes_for_update(shard_identifier=self.api_application_id or 0)
+
+    def outboxes_for_delete(self) -> list[ControlOutbox]:
+        return [
+            ControlOutbox(
+                shard_scope=OutboxScope.APP_SCOPE,
+                shard_identifier=self.api_application_id or 0,
+                object_identifier=self.id,
+                category=OutboxCategory.SENTRY_APP_INSTALLATION_DELETE,
+                cell_name=cell_name,
+                payload={
+                    "sentry_app_id": self.sentry_app_id,
+                    "organization_id": self.organization_id,
+                },
+            )
+            for cell_name in find_all_cell_names()
+        ]
 
     def prepare_ui_component(
         self,
@@ -150,8 +207,8 @@ class SentryAppInstallation(ReplicatedControlModel, ParanoidModel):
             self, component, project_slug=project.slug if project else None, values=values
         )
 
-    def handle_async_replication(self, region_name: str, shard_identifier: int) -> None:
-        from sentry.hybridcloud.rpc.caching import region_caching_service
+    def handle_async_replication(self, cell_name: str, shard_identifier: int) -> None:
+        from sentry.hybridcloud.rpc.caching import cell_caching_service
         from sentry.sentry_apps.services.app.service import get_installation
 
         if self.api_token is not None:
@@ -159,15 +216,13 @@ class SentryAppInstallation(ReplicatedControlModel, ParanoidModel):
             with outbox_context(flush=False):
                 for ob in self.api_token.outboxes_for_update():
                     ob.save()
-        region_caching_service.clear_key(
-            key=get_installation.key_from(self.id), region_name=region_name
-        )
+        cell_caching_service.clear_key(key=get_installation.key_from(self.id), cell_name=cell_name)
 
     @classmethod
     def handle_async_deletion(
         cls,
         identifier: int,
-        region_name: str,
+        cell_name: str,
         shard_identifier: int,
         payload: Mapping[str, Any] | None,
     ) -> None:
@@ -235,7 +290,6 @@ def prepare_ui_component(
     project_slug: str | None = None,
     values: list[Mapping[str, Any]] | None = None,
 ) -> SentryAppComponent | RpcSentryAppComponent | None:
-    from sentry.coreapi import APIError
     from sentry.sentry_apps.components import SentryAppComponentPreparer
 
     if values is None:
@@ -246,7 +300,7 @@ def prepare_ui_component(
         ).run()
         return component
     except (
-        APIError,
+        BadRequest,
         ValidationError,
         SentryAppIntegratorError,
         SentryAppError,

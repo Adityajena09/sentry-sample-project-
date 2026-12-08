@@ -1,24 +1,27 @@
-import {Component, Fragment} from 'react';
+import {Fragment} from 'react';
 import styled from '@emotion/styled';
 import type {Location} from 'history';
 import pick from 'lodash/pick';
+import {parseAsString} from 'nuqs';
+
+import {LinkButton} from '@sentry/scraps/button';
+import {Flex} from '@sentry/scraps/layout';
 
 import {SectionHeading} from 'sentry/components/charts/styles';
-import {LinkButton} from 'sentry/components/core/button';
-import EmptyStateWarning from 'sentry/components/emptyStateWarning';
-import GroupList from 'sentry/components/issues/groupList';
-import Panel from 'sentry/components/panels/panel';
-import PanelBody from 'sentry/components/panels/panelBody';
-import {DEFAULT_RELATIVE_PERIODS} from 'sentry/constants';
-import {URL_PARAM} from 'sentry/constants/pageFilters';
+import {EmptyStateWarning} from 'sentry/components/emptyStateWarning';
+import {GroupList} from 'sentry/components/issues/groupList';
+import {URL_PARAM} from 'sentry/components/pageFilters/constants';
+import {Panel} from 'sentry/components/panels/panel';
+import {PanelBody} from 'sentry/components/panels/panelBody';
+import {getDefaultRelativePeriodLabel} from 'sentry/components/timeRangeSelector/utils';
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {Organization} from 'sentry/types/organization';
 import {trackAnalytics} from 'sentry/utils/analytics';
-import {decodeScalar} from 'sentry/utils/queryString';
 import {MutableSearch} from 'sentry/utils/tokenizeSearch';
+import {loadQueryParamsFromLocation} from 'sentry/utils/url/queryParamsFromLocation';
+import {removeTracingKeysFromSearch} from 'sentry/views/performance/utils';
 
-import {removeTracingKeysFromSearch} from '../../utils';
+const relatedIssuesParsers = {query: parseAsString.withDefault('')};
 
 type Props = {
   location: Location;
@@ -29,10 +32,15 @@ type Props = {
   statsPeriod?: string | null;
 };
 
-class RelatedIssues extends Component<Props> {
-  getIssuesEndpointQueryParams() {
-    const {transaction, start, end, statsPeriod, location} = this.props;
-
+export function RelatedIssues({
+  location,
+  organization,
+  transaction,
+  start,
+  end,
+  statsPeriod,
+}: Props) {
+  const getIssuesEndpointQueryParams = () => {
     const queryParams = {
       start,
       end,
@@ -41,104 +49,82 @@ class RelatedIssues extends Component<Props> {
       sort: 'trends',
       ...pick(location.query, [...Object.values(URL_PARAM), 'cursor']),
     };
-    const currentFilter = new MutableSearch(decodeScalar(location.query.query, ''));
+    const currentFilter = new MutableSearch(
+      loadQueryParamsFromLocation(relatedIssuesParsers, location).query
+    );
+    currentFilter.renameFilter('request.method', 'http.method');
+    currentFilter.renameFilter('http.request.method', 'http.method');
     removeTracingKeysFromSearch(currentFilter);
     currentFilter
       .addFreeText('is:unresolved')
       .setFilterValues('transaction', [transaction]);
 
-    return {
-      queryParams: {
-        ...queryParams,
-        query: currentFilter.formatString(),
-      },
-    };
-  }
+    return {queryParams: {...queryParams, query: currentFilter.formatString()}};
+  };
 
-  handleOpenClick = () => {
-    const {organization} = this.props;
+  const handleOpenClick = () => {
     trackAnalytics('performance_views.summary.open_issues', {
       organization: organization.id,
     });
   };
 
-  renderEmptyMessage = (isEAP: boolean) => {
-    const {statsPeriod} = this.props;
+  const selectedTimePeriod = statsPeriod && getDefaultRelativePeriodLabel(statsPeriod);
+  const displayedPeriod = selectedTimePeriod
+    ? selectedTimePeriod.toLowerCase()
+    : t('given timeframe');
+  const emptyMessage = (
+    <Panel>
+      <PanelBody>
+        <EmptyStateWarning>
+          <p>
+            {tct('No new issues for this transaction for the [timePeriod].', {
+              timePeriod: displayedPeriod,
+            })}
+          </p>
+        </EmptyStateWarning>
+      </PanelBody>
+    </Panel>
+  );
 
-    // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-    const selectedTimePeriod = statsPeriod && DEFAULT_RELATIVE_PERIODS[statsPeriod];
-    const displayedPeriod = selectedTimePeriod
-      ? selectedTimePeriod.toLowerCase()
-      : t('given timeframe');
-
-    return (
-      <Panel>
-        <PanelBody>
-          <EmptyStateWarning>
-            <p>
-              {tct('No new issues for this [identifier] for the [timePeriod].', {
-                identifier: isEAP ? 'service entry span' : 'transaction',
-                timePeriod: displayedPeriod,
-              })}
-            </p>
-          </EmptyStateWarning>
-        </PanelBody>
-      </Panel>
-    );
+  const {queryParams} = getIssuesEndpointQueryParams();
+  const issueSearch = {
+    pathname: `/organizations/${organization.slug}/issues/`,
+    query: {referrer: 'performance-related-issues', ...queryParams},
   };
 
-  render() {
-    const {organization} = this.props;
-    const {queryParams} = this.getIssuesEndpointQueryParams();
-    const issueSearch = {
-      pathname: `/organizations/${organization.slug}/issues/`,
-      query: {referrer: 'performance-related-issues', ...queryParams},
-    };
+  return (
+    <Fragment>
+      <Flex justify="between" align="center" marginBottom="md">
+        <SectionHeading>{t('Related Issues')}</SectionHeading>
+        <LinkButton
+          data-test-id="issues-open"
+          size="xs"
+          to={issueSearch}
+          onClick={handleOpenClick}
+        >
+          {t('Open in Issues')}
+        </LinkButton>
+      </Flex>
 
-    const isEAP = organization.features.includes('performance-transaction-summary-eap');
-
-    return (
-      <Fragment>
-        <ControlsWrapper>
-          <SectionHeading>{t('Related Issues')}</SectionHeading>
-          <LinkButton
-            data-test-id="issues-open"
-            size="xs"
-            to={issueSearch}
-            onClick={this.handleOpenClick}
-          >
-            {t('Open in Issues')}
-          </LinkButton>
-        </ControlsWrapper>
-
-        <TableWrapper>
-          <GroupList
-            queryParams={queryParams}
-            canSelectGroups={false}
-            renderEmptyMessage={() => this.renderEmptyMessage(isEAP)}
-            withChart={false}
-            withPagination={false}
-            source="performance-related-issues"
-          />
-        </TableWrapper>
-      </Fragment>
-    );
-  }
+      <TableWrapper>
+        <GroupList
+          queryParams={queryParams}
+          canSelectGroups={false}
+          renderEmptyMessage={() => emptyMessage}
+          withChart={false}
+          withPagination={false}
+          source="performance-related-issues"
+          numPlaceholderRows={queryParams.limit}
+        />
+      </TableWrapper>
+    </Fragment>
+  );
 }
 
-const ControlsWrapper = styled('div')`
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: ${space(1)};
-`;
-
 const TableWrapper = styled('div')`
-  margin-bottom: ${space(4)};
+  margin-bottom: ${p => p.theme.space['3xl']};
   ${Panel} {
     /* smaller space between table and pagination */
-    margin-bottom: -${space(1)};
+    margin-bottom: -${p => p.theme.space.md};
   }
 `;
-
-export default RelatedIssues;

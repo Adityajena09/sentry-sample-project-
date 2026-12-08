@@ -1,6 +1,7 @@
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from sentry import options
 from sentry.options import UnknownOption, default_manager, default_store
 from sentry.tasks.options import sync_options
 from sentry.testutils.cases import TestCase
@@ -11,18 +12,18 @@ from sentry.testutils.silo import all_silo_test
 class SyncOptionsTest(TestCase):
     _TEST_KEY = "foo"
 
-    def tearDown(self):
+    def tearDown(self) -> None:
         super().tearDown()
         try:
             default_manager.unregister(self._TEST_KEY)
         except UnknownOption:
             pass
 
-    def test_task_persistent_name(self):
+    def test_task_persistent_name(self) -> None:
         assert sync_options.name == "sentry.tasks.options.sync_options"
 
     @patch.object(default_store, "set_cache")
-    def test_simple(self, mock_set_cache):
+    def test_simple(self, mock_set_cache: MagicMock) -> None:
         default_manager.register(self._TEST_KEY)
         option = default_store.model.objects.create(key=self._TEST_KEY, value="bar")
         sync_options(cutoff=60)
@@ -35,3 +36,15 @@ class SyncOptionsTest(TestCase):
         sync_options(cutoff=60)
 
         assert not mock_set_cache.called
+
+    def test_repairs_application_state_cache(self) -> None:
+        options.set("sentry:system-token", "existing-system-token")
+        key = options.default_manager.lookup_key("sentry:system-token")
+        default_store.delete_cache(key)
+
+        sync_options(cutoff=60)
+
+        with patch.object(default_store, "get_store", side_effect=AssertionError):
+            assert options.get("sentry:system-token") == "existing-system-token"
+        assert default_store.cache is not None
+        assert default_store.cache.get(key.cache_key) == "existing-system-token"

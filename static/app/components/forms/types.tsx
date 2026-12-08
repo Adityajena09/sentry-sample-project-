@@ -1,35 +1,28 @@
-import type {AlertProps} from 'sentry/components/core/alert';
-import type {createFilter} from 'sentry/components/forms/controls/reactSelectWrapper';
-import type {ChoiceMapperProps} from 'sentry/components/forms/fields/choiceMapperField';
-import type {SelectAsyncFieldProps} from 'sentry/components/forms/fields/selectAsyncField';
-import type FormModel from 'sentry/components/forms/model';
-import type {SliderProps} from 'sentry/components/slider';
-import type {SelectValue} from 'sentry/types/core';
-import type {AvatarProject, Project} from 'sentry/types/project';
+import type {AlertProps} from '@sentry/scraps/alert';
+import type {SelectValue, createFilter} from '@sentry/scraps/select';
 
-export const FieldType = [
-  'array',
-  'blank',
-  'bool',
-  'boolean',
-  'choice_mapper',
-  'datetime',
-  'email',
-  'file',
-  'hidden',
-  'multichoice',
-  'number',
-  'radio',
-  'secret',
-  'separator',
-  'string',
-  'text',
-  'url',
-  'table',
-  'project_mapper',
-  'sentry_project_selector',
-  'select_async',
-] as const;
+import type {SliderProps} from 'sentry/components/slider';
+
+import type {FormModel} from './model';
+
+type FieldType =
+  | 'array'
+  | 'blank'
+  | 'bool'
+  | 'boolean'
+  | 'datetime'
+  | 'email'
+  | 'file'
+  | 'hidden'
+  | 'multichoice'
+  | 'number'
+  | 'radio'
+  | 'secret'
+  | 'separator'
+  | 'string'
+  | 'text'
+  | 'url'
+  | 'table';
 
 export type FieldValue = any;
 
@@ -41,9 +34,9 @@ interface BaseField {
   'aria-label'?: string;
   autosize?: boolean;
   choices?:
-    | ((props: {[key: string]: any}) => void)
+    | ((props: Record<string, any>) => void)
     | ReadonlyArray<Readonly<[number | string, React.ReactNode]>>;
-  confirm?: {[key: string]: React.ReactNode | boolean};
+  confirm?: Record<string, React.ReactNode | boolean>;
   defaultValue?: FieldValue;
   disabled?: boolean | ((props: any) => boolean);
   disabledReason?: React.ReactNode | ((props: any) => React.ReactNode);
@@ -80,12 +73,11 @@ interface BaseField {
   resetsForm?: boolean;
   rows?: number;
   saveMessage?: React.ReactNode | ((params: {value: FieldValue}) => string);
-  saveMessageAlertType?: AlertProps['type'];
+  saveMessageAlertVariant?: AlertProps['variant'];
   /**
    * If false, disable saveOnBlur for field, instead show a save/cancel button
    */
   saveOnBlur?: boolean;
-  selectionInfoFunction?: (props: any) => React.ReactNode;
 
   setValue?: (value: FieldValue, props?: any) => any;
 
@@ -104,7 +96,7 @@ interface BaseField {
 // TODO(ts): These are field specific props. May not be needed as we convert
 // the fields as we can grab the props from them
 
-export interface CustomType {
+interface CustomType {
   Component: (arg: BaseField) => React.ReactElement;
   type: 'custom';
 }
@@ -125,26 +117,17 @@ type SelectControlType = {type: 'choice' | 'select'} & {
   options?: Array<SelectValue<any>>;
 };
 
-type TextareaType = {type: 'textarea'} & {
-  autosize?: boolean;
-  rows?: number;
-};
+type TextareaType = {type: 'textarea'} & {autosize?: boolean; rows?: number};
 
-type NumberType = {type: 'number'} & {
-  max?: number;
-  min?: number;
-  step?: number;
-};
+type NumberType = {type: 'number'} & {max?: number; min?: number; step?: number};
 
 type RangeType = {type: 'range'} & SliderProps;
 
-type FileType = {type: 'file'} & {
-  accept?: string[];
-};
+type FileType = {type: 'file'} & {accept?: string[]};
 
 type DateTimeType = {type: 'datetime'};
 
-export interface TableType {
+interface TableType {
   /**
    * A list of column keys for the table, in the order that you want
    * the columns to appear - order doesn't matter in columnLabels
@@ -156,47 +139,11 @@ export interface TableType {
   columnLabels: Record<PropertyKey, React.ReactNode>;
   type: 'table';
   /**
-   * The confirmation message before a a row is deleted
+   * The confirmation message before a row is deleted
    */
   confirmDeleteMessage?: string;
   // TODO(TS): Should we have addButtonText and allowEmpty here as well?
 }
-
-// maps a sentry project to another field
-export type ProjectMapperType = {
-  iconType: string;
-  mappedDropdown: {
-    items: Array<{label: string; url: string; value: string | number}>;
-    placeholder: string;
-  };
-  nextButton: {
-    allowedDomain: string;
-    text: string;
-    // url comes from the `next` parameter in the QS
-    description?: string;
-  };
-  sentryProjects: Array<AvatarProject & {id: number; name: string}>;
-  type: 'project_mapper';
-};
-
-export type ChoiceMapperType = {
-  type: 'choice_mapper';
-} & ChoiceMapperProps;
-
-// selects a sentry project with avatars
-export type SentryProjectSelectorType = {
-  projects: Project[];
-  type: 'sentry_project_selector';
-  avatarSize?: number;
-};
-
-export type SentryOrganizationRoleSelectorType = {
-  type: 'sentry_organization_role_selector';
-};
-
-export type SelectAsyncType = {
-  type: 'select_async';
-} & SelectAsyncFieldProps;
 
 export type Field = (
   | CustomType
@@ -206,24 +153,11 @@ export type Field = (
   | NumberType
   | RangeType
   | TableType
-  | ProjectMapperType
-  | SentryProjectSelectorType
-  | SentryOrganizationRoleSelectorType
-  | SelectAsyncType
-  | ChoiceMapperType
-  | {type: (typeof FieldType)[number]}
+  | {type: FieldType}
   | FileType
   | DateTimeType
 ) &
   BaseField;
-
-export type FieldObject = Field | (() => React.ReactNode);
-
-export type JsonFormObject = {
-  fields: FieldObject[];
-  initiallyCollapsed?: boolean;
-  title?: React.ReactNode;
-};
 
 export type Data = Record<string, any>;
 

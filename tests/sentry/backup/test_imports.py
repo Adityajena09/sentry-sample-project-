@@ -4,9 +4,10 @@ import io
 import os
 import tarfile
 import tempfile
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import orjson
@@ -33,6 +34,7 @@ from sentry.backup.imports import (
 )
 from sentry.backup.scopes import ExportScope, ImportScope, RelocationScope
 from sentry.backup.services.import_export.model import RpcImportErrorKind
+from sentry.integrations.models.integration import Integration
 from sentry.models.apitoken import DEFAULT_EXPIRATION, ApiToken, generate_token
 from sentry.models.importchunk import (
     ControlImportChunk,
@@ -40,6 +42,7 @@ from sentry.models.importchunk import (
     RegionImportChunk,
 )
 from sentry.models.options.option import ControlOption, Option
+from sentry.models.options.organization_option import OrganizationOption
 from sentry.models.options.project_option import ProjectOption
 from sentry.models.organization import Organization, OrganizationStatus
 from sentry.models.organizationmapping import OrganizationMapping
@@ -54,14 +57,24 @@ from sentry.models.orgauthtoken import OrgAuthToken
 from sentry.models.project import Project
 from sentry.models.projectkey import ProjectKey
 from sentry.models.relay import Relay, RelayUsage
-from sentry.models.savedsearch import SavedSearch, Visibility
 from sentry.models.team import Team
 from sentry.monitors.models import Monitor
 from sentry.receivers import create_default_projects
+from sentry.seer.models.workflow import (
+    SeerWorkflowConfig,
+    SeerWorkflowConfigProject,
+    SeerWorkflowStrategy,
+)
+from sentry.seer.workflows.workflow import SeerWorkflow
+from sentry.service_accounts.models import (
+    ServiceAccount,
+    ServiceAccountProjectReplica,
+    ServiceAccountReplica,
+)
 from sentry.silo.base import SiloMode
 from sentry.snuba.models import QuerySubscription, SnubaQuery
 from sentry.testutils.cases import TestCase
-from sentry.testutils.factories import get_fixture_path
+from sentry.testutils.factories import Factories, get_fixture_path
 from sentry.testutils.helpers import override_options
 from sentry.testutils.helpers.backups import (
     NOOP_PRINTER,
@@ -72,9 +85,9 @@ from sentry.testutils.helpers.backups import (
     is_control_model,
 )
 from sentry.testutils.hybrid_cloud import use_split_dbs
+from sentry.testutils.outbox import outbox_runner
 from sentry.testutils.silo import assume_test_silo_mode
 from sentry.users.models.authenticator import Authenticator
-from sentry.users.models.email import Email
 from sentry.users.models.lostpasswordhash import LostPasswordHash
 from sentry.users.models.user import User
 from sentry.users.models.user_option import UserOption
@@ -82,15 +95,18 @@ from sentry.users.models.useremail import UserEmail
 from sentry.users.models.userip import UserIP
 from sentry.users.models.userpermission import UserPermission
 from sentry.users.models.userrole import UserRole, UserRoleUser
+from sentry.workflow_engine.models import DataSource
 from tests.sentry.backup import (
     expect_models,
     get_matching_exportable_models,
     verify_models_in_output,
 )
 
+pytestmark = pytest.mark.usefixtures("skip_group_attributes_snapshots")
+
 
 class ImportTestCase(BackupTransactionTestCase):
-    def export_to_tmp_file_and_clear_database(self, tmp_dir) -> Path:
+    def export_to_tmp_file_and_clear_database(self, tmp_dir: str) -> Path:
         tmp_path = Path(tmp_dir).joinpath(f"{self._testMethodName}.json")
         export_to_file(tmp_path, ExportScope.Global)
         clear_database()
@@ -102,7 +118,7 @@ class SanitizationTests(ImportTestCase):
     Ensure that potentially damaging data is properly scrubbed at import time.
     """
 
-    def test_users_sanitized_in_user_scope(self):
+    def test_users_sanitized_in_user_scope(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir).joinpath(f"{self._testMethodName}.json")
             self.generate_tmp_users_json_file(tmp_path)
@@ -116,9 +132,6 @@ class SanitizationTests(ImportTestCase):
                 == 4
             )
 
-            # Every user except `max_user` shares an email.
-            assert Email.objects.count() == 2
-
             # All `UserEmail`s must have their verification status reset in this scope.
             assert UserEmail.objects.count() == 4
             assert UserEmail.objects.filter(is_verified=True).count() == 0
@@ -143,7 +156,7 @@ class SanitizationTests(ImportTestCase):
             assert UserRole.objects.count() == 0
             assert UserRoleUser.objects.count() == 0
 
-    def test_users_sanitized_in_organization_scope(self):
+    def test_users_sanitized_in_organization_scope(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir).joinpath(f"{self._testMethodName}.json")
             self.generate_tmp_users_json_file(tmp_path)
@@ -157,9 +170,6 @@ class SanitizationTests(ImportTestCase):
                 == 4
             )
 
-            # Every user except `max_user` shares an email.
-            assert Email.objects.count() == 2
-
             # All `UserEmail`s must have their verification status reset in this scope.
             assert UserEmail.objects.count() == 4
             assert UserEmail.objects.filter(is_verified=True).count() == 0
@@ -184,7 +194,7 @@ class SanitizationTests(ImportTestCase):
             assert UserRole.objects.count() == 0
             assert UserRoleUser.objects.count() == 0
 
-    def test_users_unsanitized_in_config_scope(self):
+    def test_users_unsanitized_in_config_scope(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir).joinpath(f"{self._testMethodName}.json")
             self.generate_tmp_users_json_file(tmp_path)
@@ -208,9 +218,6 @@ class SanitizationTests(ImportTestCase):
             # scope.
             assert Authenticator.objects.count() == 0
 
-            # Every user except `max_user` shares an email.
-            assert Email.objects.count() == 2
-
             # All `UserEmail`s must have their verification status reset in this scope.
             assert UserEmail.objects.count() == 4
             assert UserEmail.objects.filter(is_verified=True).count() == 0
@@ -232,7 +239,7 @@ class SanitizationTests(ImportTestCase):
             assert UserRole.objects.count() == 1
             assert UserRoleUser.objects.count() == 2
 
-    def test_users_unsanitized_in_global_scope(self):
+    def test_users_unsanitized_in_global_scope(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir).joinpath(f"{self._testMethodName}.json")
             self.generate_tmp_users_json_file(tmp_path)
@@ -256,9 +263,6 @@ class SanitizationTests(ImportTestCase):
             # Unlike the "config" scope, we keep authentication information for the "global" scope.
             assert Authenticator.objects.count() == 4
 
-            # Every user except `max_user` shares an email.
-            assert Email.objects.count() == 2
-
             # All `UserEmail`s must have their imported verification status reset in this scope.
             assert UserEmail.objects.count() == 4
             assert UserEmail.objects.filter(is_verified=True).count() == 4
@@ -280,7 +284,7 @@ class SanitizationTests(ImportTestCase):
             assert UserRole.objects.count() == 1
             assert UserRoleUser.objects.count() == 2
 
-    def test_generate_suffix_for_already_taken_organization(self):
+    def test_generate_suffix_for_already_taken_organization(self) -> None:
         owner = self.create_user(email="testing@example.com")
         self.create_organization(name="some-org", owner=owner)
 
@@ -336,13 +340,13 @@ class SanitizationTests(ImportTestCase):
                 == imported_organization.id
             )
 
-    def test_generate_suffix_for_already_taken_organization_with_control_option(self):
+    def test_generate_suffix_for_already_taken_organization_with_control_option(self) -> None:
         with override_options({"hybrid_cloud.control-organization-provisioning": True}):
             self.test_generate_suffix_for_already_taken_organization()
 
-    def test_generate_suffix_for_already_taken_username(self):
+    def test_generate_suffix_for_already_taken_username(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
-            self.create_user("min_user")
+            self.create_user("min_user", is_test_user=False)
             tmp_path = Path(tmp_dir).joinpath(f"{self._testMethodName}.json")
             with open(tmp_path, "wb+") as tmp_file:
                 models = self.json_of_exhaustive_user_with_minimum_privileges()
@@ -366,7 +370,25 @@ class SanitizationTests(ImportTestCase):
                 assert User.objects.filter(username__iexact="min_user").count() == 1
                 assert User.objects.filter(username__icontains="min_user-").count() == 2
 
-    def test_bad_invalid_user(self):
+    def test_generate_suffix_when_username_matches_existing_email(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            self.create_user(email="min_user", username="existing_sso", is_test_user=False)
+            tmp_path = Path(tmp_dir).joinpath(f"{self._testMethodName}.json")
+            with open(tmp_path, "wb+") as tmp_file:
+                # creates a User with username = "min_user"
+                models = self.json_of_exhaustive_user_with_minimum_privileges()
+                tmp_file.write(orjson.dumps(self.sort_in_memory_json(models)))
+
+            with open(tmp_path, "rb") as tmp_file:
+                import_in_user_scope(tmp_file, printer=NOOP_PRINTER)
+
+            with assume_test_silo_mode(SiloMode.CONTROL):
+                assert User.objects.count() == 2
+                assert User.objects.filter(username__iexact="min_user").count() == 0
+                assert User.objects.filter(username__icontains="min_user-").count() == 1
+                assert User.objects.filter(username="existing_sso").count() == 1
+
+    def test_bad_invalid_user(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir).joinpath(f"{self._testMethodName}.json")
             with open(tmp_path, "wb+") as tmp_file:
@@ -386,7 +408,7 @@ class SanitizationTests(ImportTestCase):
                 assert err.value.context.on.model == "sentry.user"
 
     @patch("sentry.users.models.userip.geo_by_addr")
-    def test_good_regional_user_ip_in_global_scope(self, mock_geo_by_addr):
+    def test_good_regional_user_ip_in_global_scope(self, mock_geo_by_addr: MagicMock) -> None:
         mock_geo_by_addr.return_value = {
             "country_code": "US",
             "region": "CA",
@@ -423,7 +445,9 @@ class SanitizationTests(ImportTestCase):
 
     # Regression test for getsentry/self-hosted#2468.
     @patch("sentry.users.models.userip.geo_by_addr")
-    def test_good_multiple_user_ips_per_user_in_global_scope(self, mock_geo_by_addr):
+    def test_good_multiple_user_ips_per_user_in_global_scope(
+        self, mock_geo_by_addr: MagicMock
+    ) -> None:
         mock_geo_by_addr.return_value = {
             "country_code": "US",
             "region": "CA",
@@ -499,7 +523,7 @@ class SanitizationTests(ImportTestCase):
             assert UserIP.objects.filter(country_code="US").count() == 3
             assert UserIP.objects.filter(region_code="CA").count() == 3
 
-    def test_bad_invalid_user_ip(self):
+    def test_bad_invalid_user_ip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir).joinpath(f"{self._testMethodName}.json")
             with open(tmp_path, "wb+") as tmp_file:
@@ -519,14 +543,14 @@ class SanitizationTests(ImportTestCase):
                 assert err.value.context.on.model == "sentry.userip"
 
     # Regression test for getsentry/self-hosted#2571.
-    def test_good_multiple_useremails_per_user_in_user_scope(self):
+    def test_good_multiple_useremails_per_user_in_user_scope(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir).joinpath(f"{self._testMethodName}.json")
             with open(tmp_path, "wb+") as tmp_file:
                 models = self.json_of_exhaustive_user_with_minimum_privileges()
 
                 # Add two copies (1 verified, 1 not) of the same `UserEmail` - so the user now has 3
-                # `UserEmail` models, the latter of which have no corresponding `Email` entry.
+                # `UserEmail` models.
                 models.append(
                     {
                         "model": "sentry.useremail",
@@ -571,14 +595,14 @@ class SanitizationTests(ImportTestCase):
             assert UserEmail.objects.filter(is_verified=True).count() == 0
 
     # Regression test for getsentry/self-hosted#2571.
-    def test_good_multiple_useremails_per_user_in_global_scope(self):
+    def test_good_multiple_useremails_per_user_in_global_scope(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir).joinpath(f"{self._testMethodName}.json")
             with open(tmp_path, "wb+") as tmp_file:
                 models = self.json_of_exhaustive_user_with_minimum_privileges()
 
                 # Add two copies (1 verified, 1 not) of the same `UserEmail` - so the user now has 3
-                # `UserEmail` models, the latter of which have no corresponding `Email` entry.
+                # `UserEmail` models.
                 models.append(
                     {
                         "model": "sentry.useremail",
@@ -622,7 +646,7 @@ class SanitizationTests(ImportTestCase):
             assert UserEmail.objects.filter(validation_hash="").count() == 1
             assert UserEmail.objects.filter(is_verified=True).count() == 2
 
-    def test_bad_invalid_user_option(self):
+    def test_bad_invalid_user_option(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir).joinpath(f"{self._testMethodName}.json")
             with open(tmp_path, "wb+") as tmp_file:
@@ -641,19 +665,68 @@ class SanitizationTests(ImportTestCase):
                 assert err.value.context.get_kind() == RpcImportErrorKind.ValidationError
                 assert err.value.context.on.model == "sentry.useroption"
 
+    def test_org_and_project_option_type_preserve(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir).joinpath(f"{self._testMethodName}.json")
+            with open(tmp_path, "wb+") as tmp_file:
+                models = self.json_of_org_and_project()
+
+                # Add project options with several types that should be preserved
+                option_values = (
+                    ("bool-val", True),
+                    ("int-val", 0),
+                    ("str-int", "1"),
+                    ("list-val", ["ie", "edge"]),
+                    ("string-list", '["a","b"]'),
+                    ("str-dict-val", '{"k":"v"}'),
+                    ("dict-val", {"k": "v"}),
+                )
+                for key, value in option_values:
+                    models.append(
+                        {
+                            "model": "sentry.projectoption",
+                            "pk": 3,
+                            "fields": {
+                                "project": 1,
+                                "key": key,
+                                "value": value,
+                            },
+                        }
+                    )
+
+                # Also check organization options
+                for key, value in option_values:
+                    models.append(
+                        {
+                            "model": "sentry.organizationoption",
+                            "pk": 2,
+                            "fields": {"organization": 1, "key": key, "value": value},
+                        }
+                    )
+
+                tmp_file.write(orjson.dumps(self.sort_in_memory_json(models)))
+
+            with open(tmp_path, "rb") as tmp_file:
+                import_in_organization_scope(tmp_file, printer=NOOP_PRINTER)
+
+        # Ensure that values come back out with the correct type.
+        for key, value in option_values:
+            assert ProjectOption.objects.get(key=key).value == value
+            assert OrganizationOption.objects.get(key=key).value == value
+
 
 class SignalingTests(ImportTestCase):
     """
     Some models are automatically created via signals and similar automagic from related models. We
     test that behavior here. Specifically, we test the following:
-        - That `Email` and `UserEmail` are automatically created when `User` is.
+        - That `UserEmail` is automatically created when `User` is.
         - That `OrganizationMapping` and `OrganizationMemberMapping` are automatically created when
           `Organization is.
         - That `ProjectKey` and `ProjectOption` instances are automatically created when `Project`
           is.
     """
 
-    def test_import_signaling_user(self):
+    def test_import_signaling_user(self) -> None:
         self.create_exhaustive_user("user", email="me@example.com")
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -668,14 +741,18 @@ class SignalingTests(ImportTestCase):
             assert UserEmail.objects.count() == 1
             assert UserEmail.objects.filter(email="me@example.com").exists()
 
-            assert Email.objects.count() == 1
-            assert Email.objects.filter(email="me@example.com").exists()
-
-    def test_import_signaling_organization(self):
+    def test_import_signaling_organization(self) -> None:
         owner = self.create_exhaustive_user("owner")
         invited = self.create_exhaustive_user("invited")
         member = self.create_exhaustive_user("member")
-        self.create_exhaustive_organization("some-org", owner, invited, [member])
+        organization = self.create_exhaustive_organization("some-org", owner, invited, [member])
+        project = Project.objects.get(organization=organization)
+        self.create_project_key(
+            project=project,
+            label="Secondary",
+            public_key="a" * 32,
+            secret_key="b" * 32,
+        )
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = self.export_to_tmp_file_and_clear_database(tmp_dir)
@@ -688,11 +765,17 @@ class SignalingTests(ImportTestCase):
 
         assert OrganizationMember.objects.count() == 3
 
-        # The exhaustive org has 1 project which automatically gets 1 key and 3 options.
+        # The exhaustive org has 1 project with 2 keys and 3 options.
         assert Project.objects.count() == 1
         assert Project.objects.filter(name="project-some-org").exists()
 
-        assert ProjectKey.objects.count() == 1
+        assert ProjectKey.objects.count() == 2
+        assert ProjectKey.objects.filter(
+            project=imported_organization.project_set.get(),
+            label="Secondary",
+            public_key="a" * 32,
+            secret_key="b" * 32,
+        ).exists()
         assert ProjectOption.objects.count() == 1
         assert ProjectOption.objects.filter(key="sentry:option-epoch").exists()
 
@@ -710,7 +793,7 @@ class SignalingTests(ImportTestCase):
             ).exists()
             assert OrganizationMemberMapping.objects.count() == 3
 
-    def test_import_signaling_organization_with_control_provisioning_option(self):
+    def test_import_signaling_organization_with_control_provisioning_option(self) -> None:
         with override_options({"hybrid_cloud.control-organization-provisioning": True}):
             self.test_import_signaling_organization()
 
@@ -721,7 +804,7 @@ class ScopingTests(ImportTestCase):
     """
 
     @staticmethod
-    def verify_model_inclusion(scope: ImportScope):
+    def verify_model_inclusion(scope: ImportScope) -> None:
         """
         Ensure all in-scope models are included, and that no out-of-scope models are included.
         Additionally, we verify that each such model had an appropriate `*ImportChunk` written out
@@ -731,8 +814,10 @@ class ScopingTests(ImportTestCase):
             lambda mr: len(mr.get_possible_relocation_scopes() & scope.value) > 0
         )
         excluded_models = get_matching_exportable_models(
-            lambda mr: mr.get_possible_relocation_scopes() != {RelocationScope.Excluded}
-            and not (mr.get_possible_relocation_scopes() & scope.value)
+            lambda mr: (
+                mr.get_possible_relocation_scopes() != {RelocationScope.Excluded}
+                and not (mr.get_possible_relocation_scopes() & scope.value)
+            )
         )
 
         for model in included_models:
@@ -767,7 +852,7 @@ class ScopingTests(ImportTestCase):
             else:
                 assert model.objects.count() == 0
 
-    def test_user_import_scoping(self):
+    def test_user_import_scoping(self) -> None:
         self.create_exhaustive_instance(is_superadmin=True)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -782,7 +867,7 @@ class ScopingTests(ImportTestCase):
 
         assert ControlImportChunkReplica.objects.values("import_uuid").distinct().count() == 1
 
-    def test_organization_import_scoping(self):
+    def test_organization_import_scoping(self) -> None:
         self.create_exhaustive_instance(is_superadmin=True)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -802,7 +887,7 @@ class ScopingTests(ImportTestCase):
             == RegionImportChunk.objects.values("import_uuid").first()
         )
 
-    def test_config_import_scoping(self):
+    def test_config_import_scoping(self) -> None:
         self.create_exhaustive_instance(is_superadmin=True)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -822,7 +907,7 @@ class ScopingTests(ImportTestCase):
             == RegionImportChunk.objects.values("import_uuid").first()
         )
 
-    def test_global_import_scoping(self):
+    def test_global_import_scoping(self) -> None:
         self.create_exhaustive_instance(is_superadmin=True)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -848,7 +933,7 @@ class DatabaseResetTests(ImportTestCase):
     Ensure that database resets work as intended in different import scopes.
     """
 
-    def import_empty_backup_file(self, import_fn):
+    def import_empty_backup_file(self, import_fn: Callable[..., object]) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_empty_file_path = tmp_dir + "empty_backup.json"
             with open(tmp_empty_file_path, "wb") as tmp_file:
@@ -860,7 +945,7 @@ class DatabaseResetTests(ImportTestCase):
         os.environ.get("SENTRY_USE_MONOLITH_DBS", "0") == "0",
         reason="only run when in `SENTRY_USE_MONOLITH_DBS=1` env variable is set",
     )
-    def test_clears_existing_models_in_global_scope(self):
+    def test_clears_existing_models_in_global_scope(self) -> None:
         create_default_projects()
         self.import_empty_backup_file(import_in_global_scope)
 
@@ -889,41 +974,41 @@ class DatabaseResetTests(ImportTestCase):
             with open(path) as tmp_file:
                 assert tmp_file.read() == "[]"
 
-    def test_persist_existing_models_in_user_scope(self):
+    def test_persist_existing_models_in_user_scope(self) -> None:
         owner = self.create_exhaustive_user("owner", email="owner@example.com")
         user = self.create_exhaustive_user("user", email="user@example.com")
         self.create_exhaustive_organization("neworg", owner, user, None)
         assert Organization.objects.count() == 1
         with assume_test_silo_mode(SiloMode.CONTROL):
-            assert User.objects.count() == 3
+            assert set(User.objects.values_list("id", flat=True)) == {owner.id, user.id}
         self.import_empty_backup_file(import_in_user_scope)
         assert Organization.objects.count() == 1
         with assume_test_silo_mode(SiloMode.CONTROL):
-            assert User.objects.count() == 3
+            assert set(User.objects.values_list("id", flat=True)) == {owner.id, user.id}
 
-    def test_persist_existing_models_in_config_scope(self):
+    def test_persist_existing_models_in_config_scope(self) -> None:
         owner = self.create_exhaustive_user("owner", email="owner@example.com")
         user = self.create_exhaustive_user("user", email="user@example.com")
         self.create_exhaustive_organization("neworg", owner, user, None)
         assert Organization.objects.count() == 1
         with assume_test_silo_mode(SiloMode.CONTROL):
-            assert User.objects.count() == 3
+            assert set(User.objects.values_list("id", flat=True)) == {owner.id, user.id}
         self.import_empty_backup_file(import_in_config_scope)
         assert Organization.objects.count() == 1
         with assume_test_silo_mode(SiloMode.CONTROL):
-            assert User.objects.count() == 3
+            assert set(User.objects.values_list("id", flat=True)) == {owner.id, user.id}
 
-    def test_persist_existing_models_in_organization_scope(self):
+    def test_persist_existing_models_in_organization_scope(self) -> None:
         owner = self.create_exhaustive_user("owner", email="owner@example.com")
         user = self.create_exhaustive_user("user", email="user@example.com")
         self.create_exhaustive_organization("neworg", owner, user, None)
         assert Organization.objects.count() == 1
         with assume_test_silo_mode(SiloMode.CONTROL):
-            assert User.objects.count() == 3
+            assert set(User.objects.values_list("id", flat=True)) == {owner.id, user.id}
         self.import_empty_backup_file(import_in_organization_scope)
         assert Organization.objects.count() == 1
         with assume_test_silo_mode(SiloMode.CONTROL):
-            assert User.objects.count() == 3
+            assert set(User.objects.values_list("id", flat=True)) == {owner.id, user.id}
 
 
 # Filters should work identically in both silo and monolith modes, so no need to repeat the tests
@@ -935,7 +1020,7 @@ class DecryptionTests(ImportTestCase):
     """
 
     @staticmethod
-    def encrypt_json_fixture(tmp_dir) -> tuple[Path, Path]:
+    def encrypt_json_fixture(tmp_dir: str) -> tuple[Path, Path]:
         good_file_path = get_fixture_path("backup", "fresh-install.json")
         (priv_key_pem, pub_key_pem) = generate_rsa_key_pair()
 
@@ -979,7 +1064,7 @@ class DecryptionTests(ImportTestCase):
 
         return (tmp_tarball_path, tmp_priv_key_path)
 
-    def test_user_import_decryption(self):
+    def test_user_import_decryption(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             (tmp_tarball_path, tmp_priv_key_path) = self.encrypt_json_fixture(tmp_dir)
             with assume_test_silo_mode(SiloMode.CONTROL):
@@ -998,7 +1083,7 @@ class DecryptionTests(ImportTestCase):
             with assume_test_silo_mode(SiloMode.CONTROL):
                 assert User.objects.count() > 0
 
-    def test_organization_import_decryption(self):
+    def test_organization_import_decryption(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             (tmp_tarball_path, tmp_priv_key_path) = self.encrypt_json_fixture(tmp_dir)
             assert Organization.objects.count() == 0
@@ -1015,7 +1100,7 @@ class DecryptionTests(ImportTestCase):
 
             assert Organization.objects.count() > 0
 
-    def test_config_import_decryption(self):
+    def test_config_import_decryption(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             (tmp_tarball_path, tmp_priv_key_path) = self.encrypt_json_fixture(tmp_dir)
             with assume_test_silo_mode(SiloMode.CONTROL):
@@ -1034,7 +1119,7 @@ class DecryptionTests(ImportTestCase):
             with assume_test_silo_mode(SiloMode.CONTROL):
                 assert UserRole.objects.count() > 0
 
-    def test_global_import_decryption(self):
+    def test_global_import_decryption(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             (tmp_tarball_path, tmp_priv_key_path) = self.encrypt_json_fixture(tmp_dir)
             assert Organization.objects.count() == 0
@@ -1067,7 +1152,7 @@ class FilterTests(ImportTestCase):
     Ensures that filtering operations include the correct models.
     """
 
-    def test_import_filter_users(self):
+    def test_import_filter_users(self) -> None:
         self.create_exhaustive_user("user_1")
         self.create_exhaustive_user("user_2")
 
@@ -1078,12 +1163,11 @@ class FilterTests(ImportTestCase):
 
         with assume_test_silo_mode(SiloMode.CONTROL):
             # Count users, but also count a random model naively derived from just `User` alone,
-            # like `UserEmail`. Because `Email` and `UserEmail` have some automagic going on that
-            # causes them to be created when a `User` is, we explicitly check to ensure that they
-            # are behaving correctly as well.
+            # like `UserEmail`. Because `UserEmail` have some automagic going on that
+            # causes them to be created when a `User` is, we explicitly check to ensure that it
+            # is behaving correctly as well.
             assert User.objects.count() == 1
             assert UserEmail.objects.count() == 1
-            assert Email.objects.count() == 1
 
             assert (
                 ControlImportChunk.objects.filter(
@@ -1097,17 +1181,11 @@ class FilterTests(ImportTestCase):
                 ).count()
                 == 1
             )
-            assert (
-                ControlImportChunk.objects.filter(
-                    model="sentry.email", min_ordinal=1, max_ordinal=1
-                ).count()
-                == 1
-            )
 
             assert not User.objects.filter(username="user_1").exists()
             assert User.objects.filter(username="user_2").exists()
 
-    def test_import_filter_users_shared_email(self):
+    def test_import_filter_users_shared_email(self) -> None:
         self.create_exhaustive_user("user_1", email="a@example.com")
         self.create_exhaustive_user("user_2", email="b@example.com")
         self.create_exhaustive_user("user_3", email="a@example.com")
@@ -1123,7 +1201,6 @@ class FilterTests(ImportTestCase):
         with assume_test_silo_mode(SiloMode.CONTROL):
             assert User.objects.count() == 3
             assert UserEmail.objects.count() == 3
-            assert Email.objects.count() == 2  # Lower due to shared emails
 
             assert (
                 ControlImportChunk.objects.filter(
@@ -1137,19 +1214,13 @@ class FilterTests(ImportTestCase):
                 ).count()
                 == 1
             )
-            assert (
-                ControlImportChunk.objects.filter(
-                    model="sentry.email", min_ordinal=1, max_ordinal=2
-                ).count()
-                == 1
-            )
 
             assert User.objects.filter(username="user_1").exists()
             assert User.objects.filter(username="user_2").exists()
             assert User.objects.filter(username="user_3").exists()
             assert not User.objects.filter(username="user_4").exists()
 
-    def test_import_filter_users_empty(self):
+    def test_import_filter_users_empty(self) -> None:
         self.create_exhaustive_user("user_1")
         self.create_exhaustive_user("user_2")
 
@@ -1161,9 +1232,8 @@ class FilterTests(ImportTestCase):
         with assume_test_silo_mode(SiloMode.CONTROL):
             assert User.objects.count() == 0
             assert UserEmail.objects.count() == 0
-            assert Email.objects.count() == 0
 
-    def test_import_filter_orgs_single(self):
+    def test_import_filter_orgs_single(self) -> None:
         a = self.create_exhaustive_user("user_a_only", email="shared@example.com")
         b = self.create_exhaustive_user("user_b_only", email="shared@example.com")
         c = self.create_exhaustive_user("user_c_only", email="shared@example.com")
@@ -1196,7 +1266,6 @@ class FilterTests(ImportTestCase):
 
             assert User.objects.count() == 4
             assert UserEmail.objects.count() == 4
-            assert Email.objects.count() == 3  # Lower due to `shared@example.com`
 
             assert not User.objects.filter(username="user_a_only").exists()
             assert User.objects.filter(username="user_b_only").exists()
@@ -1205,7 +1274,7 @@ class FilterTests(ImportTestCase):
             assert User.objects.filter(username="user_b_and_c").exists()
             assert User.objects.filter(username="user_all").exists()
 
-    def test_import_filter_orgs_multiple(self):
+    def test_import_filter_orgs_multiple(self) -> None:
         a = self.create_exhaustive_user("user_a_only", email="shared@example.com")
         b = self.create_exhaustive_user("user_b_only", email="shared@example.com")
         c = self.create_exhaustive_user("user_c_only", email="shared@example.com")
@@ -1246,7 +1315,6 @@ class FilterTests(ImportTestCase):
 
             assert User.objects.count() == 5
             assert UserEmail.objects.count() == 5
-            assert Email.objects.count() == 3  # Lower due to `shared@example.com`
 
             assert User.objects.filter(username="user_a_only").exists()
             assert not User.objects.filter(username="user_b_only").exists()
@@ -1255,7 +1323,7 @@ class FilterTests(ImportTestCase):
             assert User.objects.filter(username="user_b_and_c").exists()
             assert User.objects.filter(username="user_all").exists()
 
-    def test_import_filter_orgs_empty(self):
+    def test_import_filter_orgs_empty(self) -> None:
         a = self.create_exhaustive_user("user_a_only")
         b = self.create_exhaustive_user("user_b_only")
         c = self.create_exhaustive_user("user_c_only")
@@ -1278,7 +1346,6 @@ class FilterTests(ImportTestCase):
 
             assert User.objects.count() == 0
             assert UserEmail.objects.count() == 0
-            assert Email.objects.count() == 0
 
 
 COLLISION_TESTED: set[NormalizedModelName] = set()
@@ -1290,7 +1357,7 @@ class CollisionTests(ImportTestCase):
     """
 
     @expect_models(COLLISION_TESTED, ApiToken)
-    def test_colliding_api_token(self, expected_models: list[type[Model]]):
+    def test_colliding_api_token(self, expected_models: list[type[Model]]) -> None:
         owner = self.create_exhaustive_user("owner")
         expires_at = timezone.now() + DEFAULT_EXPIRATION
 
@@ -1407,9 +1474,9 @@ class CollisionTests(ImportTestCase):
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
     @expect_models(COLLISION_TESTED, OrganizationMemberInvite)
-    def test_colliding_member_invite_token(self, expected_models: list[type[Model]]):
+    def test_colliding_member_invite_token(self, expected_models: list[type[Model]]) -> None:
         org = self.create_organization(name="some-org")
-        invite = OrganizationMemberInvite.objects.create(
+        invite = self.create_member_invite(
             organization=org, email="user@example.com", token=generate_token()
         )
         assert OrganizationMemberInvite.objects.count() == 1
@@ -1428,7 +1495,7 @@ class CollisionTests(ImportTestCase):
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
     @expect_models(COLLISION_TESTED, Monitor)
-    def test_colliding_monitor(self, expected_models: list[type[Model]]):
+    def test_colliding_monitor(self, expected_models: list[type[Model]]) -> None:
         owner = self.create_exhaustive_user("owner")
         invited = self.create_exhaustive_user("invited")
         self.create_exhaustive_organization("some-org", owner, invited)
@@ -1459,7 +1526,7 @@ class CollisionTests(ImportTestCase):
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
     @expect_models(COLLISION_TESTED, OrgAuthToken)
-    def test_colliding_org_auth_token(self, expected_models: list[type[Model]]):
+    def test_colliding_org_auth_token(self, expected_models: list[type[Model]]) -> None:
         owner = self.create_exhaustive_user("owner")
         invited = self.create_exhaustive_user("invited")
         member = self.create_exhaustive_user("member")
@@ -1510,7 +1577,7 @@ class CollisionTests(ImportTestCase):
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
     @expect_models(COLLISION_TESTED, ProjectKey)
-    def test_colliding_project_key(self, expected_models: list[type[Model]]):
+    def test_colliding_project_key(self, expected_models: list[type[Model]]) -> None:
         owner = self.create_exhaustive_user("owner")
         invited = self.create_exhaustive_user("invited")
         member = self.create_exhaustive_user("member")
@@ -1518,7 +1585,7 @@ class CollisionTests(ImportTestCase):
 
         # Take note of a `ProjectKey` that was created by the exhaustive organization - this is the
         # one we'll be importing.
-        colliding = ProjectKey.objects.all()[0]
+        colliding = ProjectKey.objects.order_by("id")[0]
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = self.export_to_tmp_file_and_clear_database(tmp_dir)
@@ -1549,8 +1616,8 @@ class CollisionTests(ImportTestCase):
         strict=True,
     )
     @expect_models(COLLISION_TESTED, QuerySubscription)
-    def test_colliding_query_subscription(self, expected_models: list[type[Model]]):
-        # We need a celery task running to properly test the `subscription_id` assignment, otherwise
+    def test_colliding_query_subscription(self, expected_models: list[type[Model]]) -> None:
+        # We need a task running to properly test the `subscription_id` assignment, otherwise
         # its value just defaults to `None`.
         with self.tasks():
             owner = self.create_exhaustive_user("owner")
@@ -1560,7 +1627,7 @@ class CollisionTests(ImportTestCase):
 
             # Take note of the `QuerySubscription` that was created by the exhaustive organization -
             # this is the one we'll be importing.
-            colliding_snuba_query = SnubaQuery.objects.all()[0]
+            colliding_snuba_query = SnubaQuery.objects.order_by("id")[0]
             colliding_query_subscription = QuerySubscription.objects.get(
                 snuba_query=colliding_snuba_query
             )
@@ -1599,32 +1666,39 @@ class CollisionTests(ImportTestCase):
                 with open(tmp_path, "rb") as tmp_file:
                     verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
-    @expect_models(COLLISION_TESTED, SavedSearch)
-    def test_colliding_saved_search(self, expected_models: list[type[Model]]):
-        self.create_organization("some-org", owner=self.user)
-        SavedSearch.objects.create(
-            name="Global Search",
-            query="saved query",
-            is_global=True,
-            visibility=Visibility.ORGANIZATION,
-        )
-        assert SavedSearch.objects.count() == 1
+    @expect_models(COLLISION_TESTED, DataSource)
+    def test_colliding_data_source(self, expected_models: list[type[Model]]) -> None:
+        owner = self.create_exhaustive_user("owner")
+        invited = self.create_exhaustive_user("invited")
+        self.create_exhaustive_organization("some-org", owner, invited)
+
+        # Get a DataSource that was created - it should have (type, source_id) as unique
+        colliding = DataSource.objects.first()
+        assert colliding is not None
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = self.export_to_tmp_file_and_clear_database(tmp_dir)
-            assert SavedSearch.objects.count() == 0
 
-            # Allow `is_global` searches for `ImportScope.Global` imports.
-            with open(tmp_path, "rb") as tmp_file:
-                import_in_global_scope(tmp_file, printer=NOOP_PRINTER)
+            # After exporting and clearing, insert a DataSource with the same (type, source_id)
+            # but different organization
+            new_org = self.create_organization()
+            colliding.organization_id = new_org.id
+            colliding.save()
 
-            assert SavedSearch.objects.count() == 1
+            assert DataSource.objects.count() == 1
+            assert (
+                DataSource.objects.filter(
+                    type=colliding.type, source_id=colliding.source_id
+                ).count()
+                == 1
+            )
 
-            # Disallow `is_global` searches for `ImportScope.Organization` imports.
             with open(tmp_path, "rb") as tmp_file:
                 import_in_organization_scope(tmp_file, printer=NOOP_PRINTER)
 
-            assert SavedSearch.objects.count() == 1
+            # After import, the incoming DataSource should get a new source_id to avoid collision
+            # with the existing one (since the referenced source model will be remapped)
+            assert DataSource.objects.count() == 2
 
             with open(tmp_path, "rb") as tmp_file:
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
@@ -1632,7 +1706,7 @@ class CollisionTests(ImportTestCase):
     @expect_models(COLLISION_TESTED, ControlOption, Option, Relay, RelayUsage, UserRole)
     def test_colliding_configs_overwrite_configs_enabled_in_config_scope(
         self, expected_models: list[type[Model]]
-    ):
+    ) -> None:
         owner = self.create_exhaustive_user("owner", is_admin=True)
         self.create_exhaustive_global_configs(owner)
 
@@ -1728,7 +1802,7 @@ class CollisionTests(ImportTestCase):
     @expect_models(COLLISION_TESTED, ControlOption, Option, Relay, RelayUsage, UserRole)
     def test_colliding_configs_overwrite_configs_disabled_in_config_scope(
         self, expected_models: list[type[Model]]
-    ):
+    ) -> None:
         owner = self.create_exhaustive_user("owner", is_admin=True)
         self.create_exhaustive_global_configs(owner)
 
@@ -1817,10 +1891,10 @@ class CollisionTests(ImportTestCase):
             with open(tmp_path, "rb") as tmp_file:
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
-    @expect_models(COLLISION_TESTED, Email, User, UserEmail)
+    @expect_models(COLLISION_TESTED, User, UserEmail)
     def test_colliding_user_with_merging_enabled_in_user_scope(
         self, expected_models: list[type[Model]]
-    ):
+    ) -> None:
         self.create_exhaustive_user(username="owner", email="importing@example.com")
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -1837,7 +1911,6 @@ class CollisionTests(ImportTestCase):
                 assert User.objects.count() == 1
                 assert UserEmail.objects.count() == 1  # Keep only original when merging.
                 assert Authenticator.objects.count() == 1
-                assert Email.objects.count() == 2
 
                 user_chunk = ControlImportChunk.objects.get(
                     model="sentry.user", min_ordinal=1, max_ordinal=1
@@ -1861,10 +1934,10 @@ class CollisionTests(ImportTestCase):
             with open(tmp_path, "rb") as tmp_file:
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
-    @expect_models(COLLISION_TESTED, Email, User, UserEmail)
+    @expect_models(COLLISION_TESTED, User, UserEmail)
     def test_colliding_user_with_merging_disabled_in_user_scope(
         self, expected_models: list[type[Model]]
-    ):
+    ) -> None:
         self.create_exhaustive_user(username="owner", email="importing@example.com")
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -1881,7 +1954,6 @@ class CollisionTests(ImportTestCase):
                 assert User.objects.count() == 2
                 assert UserEmail.objects.count() == 2
                 assert Authenticator.objects.count() == 1  # Only imported in global scope
-                assert Email.objects.count() == 2
 
                 user_chunk = ControlImportChunk.objects.get(
                     model="sentry.user", min_ordinal=1, max_ordinal=1
@@ -1906,10 +1978,10 @@ class CollisionTests(ImportTestCase):
             with open(tmp_path, "rb") as tmp_file:
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
-    @expect_models(COLLISION_TESTED, Email, Organization, OrganizationMember, User, UserEmail)
+    @expect_models(COLLISION_TESTED, Organization, OrganizationMember, User, UserEmail)
     def test_colliding_user_with_merging_enabled_in_organization_scope(
         self, expected_models: list[type[Model]]
-    ):
+    ) -> None:
         owner = self.create_exhaustive_user(username="owner", email="importing@example.com")
         org = self.create_organization("some-org", owner=owner)
         old_org_membership = OrganizationMember.objects.get(organization=org)
@@ -1940,7 +2012,6 @@ class CollisionTests(ImportTestCase):
                 assert User.objects.count() == 1
                 assert UserEmail.objects.count() == 1  # Keep only original when merging.
                 assert Authenticator.objects.count() == 1  # Only imported in global scope
-                assert Email.objects.count() == 2
 
                 user_chunk = ControlImportChunk.objects.get(
                     model="sentry.user", min_ordinal=1, max_ordinal=1
@@ -1993,10 +2064,10 @@ class CollisionTests(ImportTestCase):
             with open(tmp_path, "rb") as tmp_file:
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
-    @expect_models(COLLISION_TESTED, Email, Organization, OrganizationMember, User, UserEmail)
+    @expect_models(COLLISION_TESTED, Organization, OrganizationMember, User, UserEmail)
     def test_colliding_user_with_merging_disabled_in_organization_scope(
         self, expected_models: list[type[Model]]
-    ):
+    ) -> None:
         owner = self.create_exhaustive_user(username="owner", email="importing@example.com")
         org = self.create_organization("some-org", owner=owner)
         old_org_membership = OrganizationMember.objects.get(organization=org)
@@ -2028,7 +2099,6 @@ class CollisionTests(ImportTestCase):
                 assert User.objects.count() == 2
                 assert UserEmail.objects.count() == 2
                 assert Authenticator.objects.count() == 1  # Only imported in global scope
-                assert Email.objects.count() == 2
 
                 user_chunk = ControlImportChunk.objects.get(
                     model="sentry.user", min_ordinal=1, max_ordinal=1
@@ -2085,10 +2155,10 @@ class CollisionTests(ImportTestCase):
             with open(tmp_path, "rb") as tmp_file:
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
-    @expect_models(COLLISION_TESTED, Email, User, UserEmail, UserPermission)
+    @expect_models(COLLISION_TESTED, User, UserEmail, UserPermission)
     def test_colliding_user_with_merging_enabled_in_config_scope(
         self, expected_models: list[type[Model]]
-    ):
+    ) -> None:
         self.create_exhaustive_user(username="owner", email="importing@example.com", is_admin=True)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -2108,7 +2178,6 @@ class CollisionTests(ImportTestCase):
                 assert UserEmail.objects.count() == 1  # Keep only original when merging.
                 assert UserPermission.objects.count() == 1  # Keep only original when merging.
                 assert Authenticator.objects.count() == 1
-                assert Email.objects.count() == 2
 
                 user_chunk = ControlImportChunk.objects.get(
                     model="sentry.user", min_ordinal=1, max_ordinal=1
@@ -2133,10 +2202,10 @@ class CollisionTests(ImportTestCase):
             with open(tmp_path, "rb") as tmp_file:
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
-    @expect_models(COLLISION_TESTED, Email, User, UserEmail, UserPermission)
+    @expect_models(COLLISION_TESTED, User, UserEmail, UserPermission)
     def test_colliding_user_with_merging_disabled_in_config_scope(
         self, expected_models: list[type[Model]]
-    ):
+    ) -> None:
         self.create_exhaustive_user(username="owner", email="importing@example.com", is_admin=True)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -2156,7 +2225,6 @@ class CollisionTests(ImportTestCase):
                 assert UserEmail.objects.count() == 2
                 assert UserPermission.objects.count() == 2
                 assert Authenticator.objects.count() == 1  # Only imported in global scope
-                assert Email.objects.count() == 2
 
                 user_chunk = ControlImportChunk.objects.get(
                     model="sentry.user", min_ordinal=1, max_ordinal=1
@@ -2181,6 +2249,110 @@ class CollisionTests(ImportTestCase):
             with open(tmp_path, "rb") as tmp_file:
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
+    @expect_models(COLLISION_TESTED, Organization, OrganizationMember, User, UserEmail)
+    def test_colliding_user_email_unique_with_merging_disabled_in_organization_scope(
+        self, expected_models: list[type[Model]]
+    ) -> None:
+        # Create an owner, and set email_unique as it isn't populated by factory methods.
+        owner = self.create_exhaustive_user(username="owner", email="importing@example.com")
+        owner.email_unique = owner.email
+        with assume_test_silo_mode(SiloMode.CONTROL):
+            owner.save()
+
+        org = self.create_organization("some-org", owner=owner)
+        old_org_membership = OrganizationMember.objects.get(organization=org)
+        old_org_membership.regenerate_token()
+        old_org_membership.save()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = self.export_to_tmp_file_and_clear_database(tmp_dir)
+            with open(tmp_path, "rb") as tmp_file:
+                # Create a user with a colliding username & email address,
+                # and set email_unique to trigger a conflict.
+                colliding_owner = self.create_exhaustive_user(
+                    username="owner", email="importing@example.com"
+                )
+                colliding_owner.email_unique = colliding_owner.email
+                with assume_test_silo_mode(SiloMode.CONTROL):
+                    colliding_owner.save()
+
+                org = self.create_organization("other-org", owner=colliding_owner)
+
+                import_in_organization_scope(
+                    tmp_file,
+                    flags=ImportFlags(merge_users=False),
+                    printer=NOOP_PRINTER,
+                )
+
+            with assume_test_silo_mode(SiloMode.CONTROL):
+                colliding_owner.refresh_from_db()
+                imported_user = User.objects.get(username__icontains="owner-")
+
+                # The colliding_owner should retain its original attributes.
+                assert colliding_owner.email == "importing@example.com"
+                assert colliding_owner.email_unique == "importing@example.com"
+
+                # The imported user should not have email_unique defined as it would conflict
+                assert imported_user.email == "importing@example.com"
+                assert imported_user.email_unique is None
+
+                assert User.objects.count() == 2
+                assert UserEmail.objects.count() == 2
+
+            with open(tmp_path, "rb") as tmp_file:
+                verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
+
+    @expect_models(COLLISION_TESTED, Organization, OrganizationMember, User, UserEmail)
+    def test_colliding_user_email_unique_existing_user_no_merge(
+        self, expected_models: list[type[Model]]
+    ) -> None:
+        # Create an owner, and ensure that email_unique is None
+        owner = self.create_exhaustive_user(username="owner", email="importing@example.com")
+        assert owner.email_unique is None
+
+        org = self.create_organization("some-org", owner=owner)
+        old_org_membership = OrganizationMember.objects.get(organization=org)
+        old_org_membership.regenerate_token()
+        old_org_membership.save()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = self.export_to_tmp_file_and_clear_database(tmp_dir)
+            with open(tmp_path, "rb") as tmp_file:
+                # Create a user with a colliding username & email address,
+                # and set email_unique to trigger a conflict.
+                colliding_owner = self.create_exhaustive_user(
+                    username="owner", email="importing@example.com"
+                )
+                colliding_owner.email_unique = colliding_owner.email
+                with assume_test_silo_mode(SiloMode.CONTROL):
+                    colliding_owner.save()
+
+                org = self.create_organization("other-org", owner=colliding_owner)
+
+                import_in_organization_scope(
+                    tmp_file,
+                    flags=ImportFlags(merge_users=False),
+                    printer=NOOP_PRINTER,
+                )
+
+            with assume_test_silo_mode(SiloMode.CONTROL):
+                colliding_owner.refresh_from_db()
+                imported_user = User.objects.get(username__icontains="owner-")
+
+                # The colliding_owner should retain its original attributes.
+                assert colliding_owner.email == "importing@example.com"
+                assert colliding_owner.email_unique == "importing@example.com"
+
+                # The imported user should not have email_unique defined as it would conflict
+                assert imported_user.email == "importing@example.com"
+                assert imported_user.email_unique is None
+
+                assert User.objects.count() == 2
+                assert UserEmail.objects.count() == 2
+
+            with open(tmp_path, "rb") as tmp_file:
+                verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
+
 
 CUSTOM_IMPORT_BEHAVIOR_TESTED: set[NormalizedModelName] = set()
 
@@ -2195,7 +2367,7 @@ class CustomImportBehaviorTests(ImportTestCase):
     """
 
     @expect_models(CUSTOM_IMPORT_BEHAVIOR_TESTED, OrganizationMember)
-    def test_hide_organizations_import_flag(self, expected_models: list[type[Model]]):
+    def test_hide_organizations_import_flag(self, expected_models: list[type[Model]]) -> None:
         owner = self.create_exhaustive_user("owner", email="owner@test.com")
         member = self.create_exhaustive_user("member", email="member@test.com")
         self.create_exhaustive_organization(
@@ -2223,7 +2395,7 @@ class CustomImportBehaviorTests(ImportTestCase):
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
     @expect_models(CUSTOM_IMPORT_BEHAVIOR_TESTED, OrganizationMember)
-    def test_organization_member_inviter_id(self, expected_models: list[type[Model]]):
+    def test_organization_member_inviter_id(self, expected_models: list[type[Model]]) -> None:
         admin = self.create_exhaustive_user("admin", email="admin@test.com", is_superuser=True)
         owner = self.create_exhaustive_user("owner", email="owner@test.com")
         member = self.create_exhaustive_user("member", email="member@test.com")
@@ -2241,6 +2413,9 @@ class CustomImportBehaviorTests(ImportTestCase):
         # they will not be imported if we only filter down to `test-org`. The desired outcome is
         # that the inviter is nulled out.
         for org_member in OrganizationMember.objects.filter(organization=org):
+            if OrganizationMemberInvite.objects.filter(organization_member=org_member).exists():
+                # placeholder organization member for invited member, skip
+                continue
             if not org_member.inviter_id:
                 org_member.inviter_id = admin.id
                 org_member.save()
@@ -2290,7 +2465,7 @@ class CustomImportBehaviorTests(ImportTestCase):
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
     @expect_models(CUSTOM_IMPORT_BEHAVIOR_TESTED, Project)
-    def test_project_ids_retained_in_global_scope(self, expected_models: list[type[Model]]):
+    def test_project_ids_retained_in_global_scope(self, expected_models: list[type[Model]]) -> None:
         owner = self.create_user("testing@example.com")
         org = self.create_organization(name="Some Org", owner=owner)
         team = self.create_team(organization=org, name="Some Team")
@@ -2321,7 +2496,9 @@ class CustomImportBehaviorTests(ImportTestCase):
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
 
     @expect_models(CUSTOM_IMPORT_BEHAVIOR_TESTED, Project)
-    def test_project_ids_reassigned_in_organization_scope(self, expected_models: list[type[Model]]):
+    def test_project_ids_reassigned_in_organization_scope(
+        self, expected_models: list[type[Model]]
+    ) -> None:
         owner = self.create_user("testing@example.com")
         org = self.create_organization(name="Some Org", owner=owner)
         team = self.create_team(organization=org, name="Some Team")
@@ -2350,6 +2527,146 @@ class CustomImportBehaviorTests(ImportTestCase):
 
             with open(tmp_path, "rb") as tmp_file:
                 verify_models_in_output(expected_models, orjson.loads(tmp_file.read()))
+
+
+class SeerWorkflowServiceAccountTests(ImportTestCase):
+    def create_workflows(self) -> SeerWorkflowConfig:
+        org = self.create_organization()
+        project = self.create_project(organization=org)
+        with outbox_runner():
+            account = Factories.create_service_account(org, id=910001, project_ids=[project.id])
+            inactive = Factories.create_service_account(org, name="inactive", is_active=False)
+        assert ServiceAccountReplica.objects.get(service_account_id=account.id).id != account.id
+        config = Factories.create_seer_workflow_config(
+            org,
+            strategy=SeerWorkflowStrategy.SCHEDULED_INVESTIGATION,
+            service_account_id=account.id,
+            enabled=True,
+            filters={"environments": ["production"]},
+            output_policy={"notify": True},
+            version=7,
+        )
+        Factories.create_seer_workflow_config_project(config, project)
+        Factories.create_seer_workflow_config(
+            org,
+            strategy=SeerWorkflowStrategy.SCHEDULED_INVESTIGATION,
+            service_account_id=inactive.id,
+        )
+        Factories.create_seer_workflow_config(
+            org, strategy=SeerWorkflowStrategy.SCHEDULED_INVESTIGATION
+        )
+        return config
+
+    def test_account_identity_remapped_before_replication(self) -> None:
+        original = self.create_workflows()
+        original_project_id = SeerWorkflowConfigProject.objects.get(config=original).project_id
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = self.export_to_tmp_file_and_clear_database(tmp_dir)
+            with open(tmp_path, "rb") as tmp_file:
+                import_in_organization_scope(tmp_file, printer=NOOP_PRINTER)
+
+        config = SeerWorkflowConfig.objects.get(enabled=True)
+        project = Project.objects.get(organization_id=config.organization_id)
+        with assume_test_silo_mode(SiloMode.CONTROL):
+            account = ServiceAccount.objects.get(name="seer-autofix")
+            inactive = ServiceAccount.objects.get(name="inactive")
+        assert config.id != original.id
+        assert config.organization_id != original.organization_id
+        assert project.id != original_project_id
+        assert account.id != original.service_account_id
+        assert config.service_account_id == account.id
+        assert account.organization_id == config.organization_id
+        assert config.filters == original.filters
+        assert config.output_policy == original.output_policy
+        assert config.version == original.version
+        assert SeerWorkflowConfig.objects.filter(service_account_id=None).count() == 1
+        inactive_config = SeerWorkflowConfig.objects.get(service_account_id=inactive.id)
+        workflow = SeerWorkflow(config_id=config.id, organization_id=config.organization_id)
+        assert workflow.get_project_ids() == [project.id]
+        # Shared databases may replicate during import; explicitly simulate delayed delivery.
+        ServiceAccountReplica.objects.filter(
+            service_account_id__in=[account.id, inactive.id]
+        ).delete()
+        assert not ServiceAccountReplica.objects.filter(service_account_id=account.id).exists()
+        with pytest.raises(ValueError, match="unavailable"):
+            workflow.resolve_service_account()
+        config.refresh_from_db()
+        assert config.service_account_id == account.id
+
+        with assume_test_silo_mode(SiloMode.CONTROL), outbox_runner():
+            # Re-deliver account state after destination organization routing is available.
+            account.save()
+            inactive.save()
+
+        replica = workflow.resolve_service_account()
+        assert replica.service_account_id == account.id
+        assert list(
+            ServiceAccountProjectReplica.objects.filter(service_account=replica).values_list(
+                "project_id", flat=True
+            )
+        ) == [project.id]
+        with pytest.raises(ValueError, match="inactive"):
+            SeerWorkflow(
+                config_id=inactive_config.id, organization_id=inactive_config.organization_id
+            ).resolve_service_account()
+        config.refresh_from_db()
+        assert config.version == original.version
+
+    def test_backup_without_account_field_imports_unset(self) -> None:
+        self.create_workflows()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = self.export_to_tmp_file_and_clear_database(tmp_dir)
+            data = orjson.loads(tmp_path.read_bytes())
+            configs = [item for item in data if item["model"] == "seer.seerworkflowconfig"]
+            for item in configs:
+                del item["fields"]["service_account_id"]
+            import_in_organization_scope(io.BytesIO(orjson.dumps(data)), printer=NOOP_PRINTER)
+
+        assert SeerWorkflowConfig.objects.count() == 3
+        assert SeerWorkflowConfig.objects.filter(service_account_id__isnull=True).count() == 3
+        assert SeerWorkflowConfigProject.objects.count() == 1
+
+
+class SeerWorkflowSlackDestinationTests(ImportTestCase):
+    def restore_workflow(self, import_fn: Callable[..., object]) -> SeerWorkflowConfig:
+        organization = self.create_organization()
+        integration = Factories.create_integration(
+            organization, provider="slack", external_id="T123"
+        )
+        Factories.create_seer_workflow_config(
+            organization,
+            strategy=SeerWorkflowStrategy.SCHEDULED_INVESTIGATION,
+            extras={
+                "slack_destination": {
+                    "integration_id": integration.id,
+                    "channel_id": "C123",
+                    "channel_name": "ops",
+                }
+            },
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = self.export_to_tmp_file_and_clear_database(tmp_dir)
+            with open(tmp_path, "rb") as tmp_file:
+                import_fn(tmp_file, printer=NOOP_PRINTER)
+
+        return SeerWorkflowConfig.objects.get()
+
+    def test_global_restore_preserves_slack_destination(self) -> None:
+        config = self.restore_workflow(import_in_global_scope)
+        with assume_test_silo_mode(SiloMode.CONTROL):
+            integration = Integration.objects.get(provider="slack", external_id="T123")
+
+        assert config.extras["slack_destination"] == {
+            "integration_id": integration.id,
+            "channel_id": "C123",
+            "channel_name": "ops",
+        }
+
+    def test_organization_restore_clears_unmapped_slack_destination(self) -> None:
+        config = self.restore_workflow(import_in_organization_scope)
+
+        assert "slack_destination" not in config.extras
 
 
 class BatchingTests(TestCase):
@@ -2406,7 +2723,7 @@ class BatchingTests(TestCase):
                     tmp_file, flags=ImportFlags(import_uuid=import_uuid), printer=NOOP_PRINTER
                 )
 
-    def test_exact_multiple_of_batch_size(self):
+    def test_exact_multiple_of_batch_size(self) -> None:
         import_uuid = uuid4().hex
         want_chunks = 2
         n = MAX_BATCH_SIZE * want_chunks
@@ -2451,7 +2768,7 @@ class BatchingTests(TestCase):
             user = User.objects.get(id=user_option.user_id)
             assert user.name == f"user-{target}"
 
-    def test_one_more_than_batch_size(self):
+    def test_one_more_than_batch_size(self) -> None:
         import_uuid = uuid4().hex
         want_chunks = 2
         n = MAX_BATCH_SIZE + 1
@@ -2499,12 +2816,12 @@ class BatchingTests(TestCase):
 
 @pytest.mark.skipif(reason="not legacy")
 class TestLegacyTestSuite:
-    def test_deleteme(self):
+    def test_deleteme(self) -> None:
         """
         The monolith-dbs test suite should only exist until relocation code
         handles monolith- and hybrid-database modes with the same code path,
         which is planned work.
         """
-        assert date.today() <= date(
-            2023, 11, 11
-        ), "Please delete the monolith-dbs test suite!"  # or else bump the date
+        assert date.today() <= date(2023, 11, 11), (
+            "Please delete the monolith-dbs test suite!"
+        )  # or else bump the date

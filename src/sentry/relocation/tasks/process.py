@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import logging
 import re
 from collections import defaultdict
@@ -12,7 +13,6 @@ from uuid import UUID
 from zipfile import ZipFile
 
 import yaml
-from celery.app.task import Task
 from cryptography.fernet import Fernet
 from django.core.exceptions import ValidationError
 from django.db import router, transaction
@@ -20,8 +20,13 @@ from django.utils import timezone
 from google.cloud.devtools.cloudbuild_v1 import Build
 from google.cloud.devtools.cloudbuild_v1 import CloudBuildClient as CloudBuildClient
 from sentry_sdk import capture_exception
+from taskbroker_client.retry import LastAction, Retry
+from taskbroker_client.task import Task
 
 from sentry import analytics
+from sentry.analytics.events.relocation_organization_imported import (
+    RelocationOrganizationImportedEvent,
+)
 from sentry.api.helpers.slugs import validate_sentry_slug
 from sentry.api.serializers.rest_framework.base import camel_to_snake_case, convert_dict_key_case
 from sentry.backup.crypto import (
@@ -58,7 +63,9 @@ from sentry.relocation.models.relocationtransfer import (
     RegionRelocationTransfer,
     RelocationTransferState,
 )
-from sentry.relocation.tasks.transfer import process_relocation_transfer_region
+from sentry.relocation.services.relocation_export.service import (
+    control_relocation_export_service,
+)
 from sentry.relocation.utils import (
     TASK_TO_STEP,
     LoggingPrinter,
@@ -74,7 +81,8 @@ from sentry.relocation.utils import (
 from sentry.signals import relocated, relocation_redeem_promo_code
 from sentry.silo.base import SiloMode
 from sentry.tasks.base import instrumented_task
-from sentry.types.region import get_local_region
+from sentry.taskworker.namespaces import relocation_tasks
+from sentry.types.cell import get_local_cell
 from sentry.users.models.lostpasswordhash import LostPasswordHash
 from sentry.users.models.user import User
 from sentry.users.services.lost_password_hash import lost_password_hash_service
@@ -90,8 +98,8 @@ RETRY_BACKOFF = 60  # So the 1st retry is after ~1 min, 2nd after ~2 min, 3rd af
 FAST_TIME_LIMIT = 60  # 1 minute
 MEDIUM_TIME_LIMIT = 60 * 5  # 5 minutes
 SLOW_TIME_LIMIT = 60 * 60  # 1 hour
-DEFAULT_VALIDATION_TIMEOUT = timedelta(minutes=60)
-CROSS_REGION_EXPORT_TIMEOUT = timedelta(minutes=60)
+DEFAULT_VALIDATION_TIMEOUT = timedelta(minutes=80)
+CROSS_REGION_EXPORT_TIMEOUT = timedelta(minutes=80)
 
 # All pre and post processing tasks have the same number of retries. A "fast" task is one that almost always completes in <=5 minutes, and does relatively little bulk writing to the database.
 MAX_FAST_TASK_RETRIES = 3
@@ -115,7 +123,7 @@ RELOCATION_FILES_TO_BE_VALIDATED = [
 # Various error strings that we want to surface to users, grouped by step.
 ERR_UPLOADING_FAILED = "Internal error during file upload."
 ERR_UPLOADING_NO_SAAS_TO_SAAS_ORG_SLUG = "SAAS->SAAS relocations must specify an org slug."
-ERR_UPLOADING_CROSS_REGION_TIMEOUT = Template(
+ERR_UPLOADING_CROSS_CELL_TIMEOUT = Template(
     "Cross-region relocation export request timed out after $delta."
 )
 
@@ -154,23 +162,20 @@ ERR_COMPLETED_INTERNAL = "Internal error during relocation wrap-up."
 
 @instrumented_task(
     name="sentry.relocation.uploading_start",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=FAST_TIME_LIMIT,
+    namespace=relocation_tasks,
+    processing_deadline_duration=FAST_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
 )
-def uploading_start(uuid: UUID, replying_region_name: str | None, org_slug: str | None) -> None:
+def uploading_start(uuid: str, replying_cell_name: str | None, org_slug: str | None) -> None:
     """
     The very first action in the relocation pipeline. In the case of a `SAAS_TO_SAAS` relocation, it
-    will trigger the export of the requested organization from the region it currently live in. If
+    will trigger the export of the requested organization from the cell it currently lives in. If
     this is a `SELF_HOSTED` relocation, this task is a no-op that merely auto-triggers the next step
     in the chain, `upload_complete`.
 
     In the case of a `SAAS_TO_SAAS` relocation, we'll need to export an organization from the
-    exporting region (ER) back to the requesting region (RR - where this method is running). Because
-    region-to-region messaging is forbidden, all of this messaging will need to be proxied via the
+    exporting cell (EC) back to the requesting cell (RC - where this method is running). Because
+    cell-to-cell messaging is forbidden, all of this messaging will need to be proxied via the
     control silo (CS). Thus, to accomplish this export-and-copy operation, we'll need to use
     sequenced RPC calls to fault-tolerantly execute code in these three siloed locations.
 
@@ -181,7 +186,7 @@ def uploading_start(uuid: UUID, replying_region_name: str | None, org_slug: str 
 
 
         | Requesting |            |   Control  |            | Exporting  |
-        |    (RR)    |            |    (CS)    |            |    (ER)    |
+        |    (RC)    |            |    (CS)    |            |    (EC)    |
         |============|            |============|            |============|
         |            |            |            |            |            |
         |     01     |            |            |            |            |
@@ -200,54 +205,52 @@ def uploading_start(uuid: UUID, replying_region_name: str | None, org_slug: str 
         |            |            |            |            |            |
 
 
-    01. (RR) ./tasks/process.py::uploading_start: This first function grabs this (aka the
-        "requesting" region) region's public key, then sends an RPC call to the control silo,
-        requesting an export of some `org_slug` from the `replying_region_name` in which is lives.
+    01. (RC) ./tasks/process.py::uploading_start: This first function grabs this (aka the
+        "requesting" cell) cell's public key, then sends an RPC call to the control silo,
+        requesting an export of some `org_slug` from the `replying_cell_name` in which is lives.
     02. The `ProxyingRelocationExportService::request_new_export` call is sent over the wire from
-        the requesting region to the control silo.
+        the requesting cell to the control silo.
     03. (CS) .../relocation_export/impl.py::ProxyingRelocationExportService::request_new_export: The
         request RPC call is received, and is immediately packaged into a `ControlRelocationTransfer`,
-        so that we may robustly forward it to the exporting region. This task successfully completing causes
-        the RPC to successfully return to the sender, allowing the calling `uploading_start` celery
+        so that we may robustly forward it to the exporting cell. This task successfully completing causes
+        the RPC to successfully return to the sender, allowing the calling `uploading_start`
         task to finish successfully as well.
     04. (CS) ./tasks/transfer.py::process_relocation_transfer_control: Whenever an outbox draining attempt
-        occurs, this code will be called to forward the proxied call into the exporting region.
+        occurs, this code will be called to forward the proxied call into the exporting cell.
     05. The `DBBackedExportService::request_new_export` call is sent over the wire from the control
-        silo to the exporting region.
-    06. (ER) .../relocation_export/impl.py::DBBackedRelocationExportService::request_new_export: The
+        silo to the exporting cell.
+    06. (EC) .../relocation_export/impl.py::DBBackedRelocationExportService::request_new_export: The
         request RPC call is received, and immediately schedules the
-        `fulfill_cross_region_export_request` celery task, which uses an exponential backoff
+        `fulfill_cross_region_export_request` task, which uses an exponential backoff
         algorithm to try and create an encrypted tarball containing an export of the requested org
         slug.
-    07. (ER) ./tasks/process.py::fulfill_cross_region_export_request: This celery task performs
-        the actual export operation locally in the exporting region. This data is written as a file
-        to this region's relocation-specific GCS bucket, and the response is immediately packaged
+    07. (EC) ./tasks/process.py::fulfill_cross_region_export_request: This task performs
+        the actual export operation locally in the exporting cell. This data is written as a file
+        to this cell's relocation-specific GCS bucket, and the response is immediately packaged
         into a `RegionRelocationTransfer`, so that we may robustly attempt to send it to control silo
-        and the requesting region.
-    08. (ER) ./tasks/transfer.py::process_relocation_transfer_region: This code will be called to read
+        and the requesting cell.
+    08. (EC) ./tasks/transfer.py::process_relocation_transfer_region: This code will be called to read
         the saved export data from the local GCS bucket, package it into an RPC call, and send
         it back to the proxy (control silo).
     09. The `ProxyingRelocationExportService::reply_with_export` call is sent over the wire from the
-        exporting region back to the control silo.
+        exporting cell back to the control silo.
     10. (CS) .../relocation_export/impl.py::ProxyingRelocationExportService::reply_with_export: The
         request RPC call is received, and is immediately packaged into a `ControlRelocationTransfer`,
-        so that we may robustly forward it back to the requesting region. To ensure robustness,
+        so that we may robustly forward it back to the requesting cell. To ensure robustness,
         the export data is saved to a local file, so that transfer attempts can read it locally
         without needing to make their own nested RPC calls.
     11. (CS) ../tasks/transfer.py::process_relocation_transfer_control: This code will be called to read
         the export data from the local relocation-specific GCS bucket, then forward it into
-        the requesting region.
+        the requesting cell.
     12. The `DBBackedExportService::reply_with_export` call is sent over the wire from the control
-        silo back to the requesting region.
-    13. (RR) .../relocation_export/impl.py::DBBackedRelocationExportService::reply_with_export:
+        silo back to the requesting cell.
+    13. (RC) .../relocation_export/impl.py::DBBackedRelocationExportService::reply_with_export:
         We've made it all the way back! The export data gets saved to a `RelocationFile` associated
         with the `Relocation` that originally triggered `uploading_start`, and the next task in the
         sequence (`uploading_complete`) is scheduled.
     """
-    from sentry.relocation.services.relocation_export.service import (
-        control_relocation_export_service,
-    )
 
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.UPLOADING_START,
@@ -262,11 +265,11 @@ def uploading_start(uuid: UUID, replying_region_name: str | None, org_slug: str 
         attempts_left,
         ERR_UPLOADING_FAILED,
     ):
-        # If SAAS->SAAS, kick off an export on the source region. In this case, we will not schedule
-        # an `uploading_complete` task - this region's `RelocationExportService.reply_with_export`
+        # If SAAS->SAAS, kick off an export on the source cell. In this case, we will not schedule
+        # an `uploading_complete` task - this cell's `RelocationExportService.reply_with_export`
         # method will wait for a reply from the work we've scheduled here, which will be in charge
         # of writing the `RelocationFile` from the exported data and kicking off
-        # `uploading_complete` with the export data from the source region.
+        # `uploading_complete` with the export data from the source cell.
         if relocation.provenance == Relocation.Provenance.SAAS_TO_SAAS:
             if not org_slug:
                 return fail_relocation(
@@ -275,26 +278,27 @@ def uploading_start(uuid: UUID, replying_region_name: str | None, org_slug: str 
                     ERR_UPLOADING_NO_SAAS_TO_SAAS_ORG_SLUG,
                 )
 
-            # We want to encrypt this organization from the other region using this region's public
+            # We want to encrypt this organization from the other cell using this cell's public
             # key.
             public_key_pem = GCPKMSEncryptor.from_crypto_key_version(
                 get_default_crypto_key_version()
             ).get_public_key_pem()
 
-            # Send out the cross-region request.
+            # Send out the cross-cell request.
             control_relocation_export_service.request_new_export(
                 relocation_uuid=str(uuid),
-                requesting_region_name=get_local_region().name,
-                replying_region_name=replying_region_name,
+                requesting_region_name=get_local_cell().name,
+                replying_region_name=replying_cell_name,
                 org_slug=org_slug,
                 encrypt_with_public_key=public_key_pem,
             )
 
-            # Make sure we're not waiting forever for our cross-region check to come back. After a
+            # Make sure we're not waiting forever for our cross-cell check to come back. After a
             # reasonable amount of time, go ahead and fail the relocation.
             cross_region_export_timeout_check.apply_async(
                 args=[uuid],
-                countdown=int(CROSS_REGION_EXPORT_TIMEOUT.total_seconds()),
+                # In tests we mock this timeout to be a negative value.
+                countdown=max(int(CROSS_REGION_EXPORT_TIMEOUT.total_seconds()), 0),
             )
             return
 
@@ -305,48 +309,44 @@ def uploading_start(uuid: UUID, replying_region_name: str | None, org_slug: str 
 
 @instrumented_task(
     name="sentry.relocation.fulfill_cross_region_export_request",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    # So the 1st retry is after ~0.5 min, 2nd after ~1 min, 3rd after ~2 min, 4th after ~4 min.
-    max_retries=4,
-    retry_backoff=30,
-    retry_backoff_jitter=True,
-    # Setting `acks_late` + `reject_on_worker_lost` here allows us to retry the potentially
-    # long-lived task if the k8s pod of the worker received SIGKILL/TERM/QUIT (or we ran out of some
-    # other resource, leading to the same outcome). We have a timeout check at the very start of the
-    # task itself to make sure it does not loop indefinitely.
-    acks_late=True,
-    reject_on_worker_lost=True,
-    # 10 minutes per try.
-    soft_time_limit=60 * 10,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=60 * 10,
+    retry=Retry(times=4, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
 def fulfill_cross_region_export_request(
     uuid_str: str,
-    requesting_region_name: str,
-    replying_region_name: str,
+    requesting_cell_name: str,
+    replying_cell_name: str,
     org_slug: str,
-    encrypt_with_public_key: bytes,
+    encrypt_with_public_key: bytes | str,
     # Unix timestamp, in seconds.
     scheduled_at: int,
 ) -> None:
     """
     Unlike most other tasks in this file, this one is not an `OrderedTask` intended to be
     sequentially executed as part of the relocation pipeline. Instead, its job is to export an
-    already existing organization from an adjacent region. That means it is triggered (via RPC - the
-    `relocation_export` service for more) on that region from the `uploading_start` task, which then
-    waits for the exporting region to issue an RPC call back with the data. Once that replying RPC
+    already existing organization from an adjacent cell. That means it is triggered (via RPC - the
+    `relocation_export` service for more) on that cell from the `uploading_start` task, which then
+    waits for the exporting cell to issue an RPC call back with the data. Once that replying RPC
     call is received with the encrypted export in tow, it will trigger the next step in the
     `SAAS_TO_SAAS` relocation's pipeline, namely `uploading_complete`.
     """
+    from sentry.relocation.tasks.transfer import process_relocation_transfer_region
+
+    # Handle both bytes (new) and base64 string (legacy)
+    if isinstance(encrypt_with_public_key, str):
+        encrypt_with_public_key_bytes = base64.b64decode(encrypt_with_public_key.encode("utf8"))
+    else:
+        encrypt_with_public_key_bytes = encrypt_with_public_key
 
     logger_data = {
         "uuid": uuid_str,
         "task": "fulfill_cross_region_export_request",
-        "requesting_region_name": requesting_region_name,
-        "replying_region_name": replying_region_name,
+        "requesting_cell_name": requesting_cell_name,
+        "replying_cell_name": replying_cell_name,
         "org_slug": org_slug,
-        "encrypted_public_key_size": len(encrypt_with_public_key),
+        "encrypted_public_key_size": len(encrypt_with_public_key_bytes),
         "scheduled_at": scheduled_at,
     }
     logger.info(
@@ -378,9 +378,9 @@ def fulfill_cross_region_export_request(
 
     export_in_organization_scope(
         fp,
-        encryptor=LocalFileEncryptor(BytesIO(encrypt_with_public_key)),
+        encryptor=LocalFileEncryptor(BytesIO(encrypt_with_public_key_bytes)),
         org_filter={org_slug},
-        printer=LoggingPrinter(uuid),
+        printer=LoggingPrinter(uuid_str),
         checkpointer=StorageBackedCheckpointExporter(
             crypto=EncryptorDecryptorPair(
                 encryptor=GCPKMSEncryptor.from_crypto_key_version(get_default_crypto_key_version()),
@@ -407,12 +407,12 @@ def fulfill_cross_region_export_request(
 
     # Save a transfer record to move the export to control silo
     transfer = RegionRelocationTransfer.objects.create(
-        relocation_uuid=uuid_str,
-        requesting_region=requesting_region_name,
-        exporting_region=replying_region_name,
+        relocation_uuid=UUID(uuid_str),
+        requesting_cell=requesting_cell_name,
+        exporting_cell=replying_cell_name,
         org_slug=org_slug,
         state=RelocationTransferState.Reply,
-        # Set next runtime in the future to reduce races with celerybeat
+        # Set next runtime in the future to reduce races with scheduled tasks
         scheduled_for=timezone.now() + TRANSFER_RETRY_BACKOFF,
     )
     process_relocation_transfer_region.delay(transfer_id=transfer.id)
@@ -424,21 +424,17 @@ def fulfill_cross_region_export_request(
 
 @instrumented_task(
     name="sentry.relocation.cross_region_export_timeout_check",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=FAST_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=FAST_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def cross_region_export_timeout_check(
-    uuid: UUID,
-) -> None:
+def cross_region_export_timeout_check(uuid: str) -> None:
     """
-    Not part of the primary `OrderedTask` queue. This task is only used to ensure that cross-region
+    Not part of the primary `OrderedTask` queue. This task is only used to ensure that cross-cell
     export requests don't hang indefinitely.
     """
+    uuid = str(uuid)
 
     try:
         relocation = Relocation.objects.get(uuid=uuid)
@@ -446,13 +442,13 @@ def cross_region_export_timeout_check(
         logger.exception("Could not locate Relocation model by UUID: %s", uuid)
         return
 
-    logger_data = {"uuid": str(relocation.uuid), "task": "cross_region_export_timeout_check"}
+    logger_data = {"uuid": uuid, "task": "cross_region_export_timeout_check"}
     logger.info(
         "cross_region_export_timeout_check: started",
         extra=logger_data,
     )
 
-    # We've moved past the `UPLOADING_START` step, so the cross-region response was received, one
+    # We've moved past the `UPLOADING_START` step, so the cross-cell response was received, one
     # way or another.
     if relocation.latest_task != OrderedTask.UPLOADING_START.name:
         logger.info(
@@ -470,7 +466,7 @@ def cross_region_export_timeout_check(
         )
         return
 
-    reason = ERR_UPLOADING_CROSS_REGION_TIMEOUT.substitute(delta=CROSS_REGION_EXPORT_TIMEOUT)
+    reason = ERR_UPLOADING_CROSS_CELL_TIMEOUT.substitute(delta=CROSS_REGION_EXPORT_TIMEOUT)
     logger_data["reason"] = reason
     logger.error(
         "cross_region_export_timeout_check: timeout detected",
@@ -482,19 +478,16 @@ def cross_region_export_timeout_check(
 
 @instrumented_task(
     name="sentry.relocation.uploading_complete",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=FAST_TIME_LIMIT,
+    namespace=relocation_tasks,
+    processing_deadline_duration=FAST_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
 )
-def uploading_complete(uuid: UUID) -> None:
+def uploading_complete(uuid: str) -> None:
     """
     Just check to ensure that uploading the (potentially very large!) backup file has completed
     before we try to do all sorts of fun stuff with it.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.UPLOADING_COMPLETE,
@@ -528,15 +521,12 @@ def uploading_complete(uuid: UUID) -> None:
 
 @instrumented_task(
     name="sentry.relocation.preprocessing_scan",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=MEDIUM_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=MEDIUM_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def preprocessing_scan(uuid: UUID) -> None:
+def preprocessing_scan(uuid: str) -> None:
     """
     Performs the very first part of the `PREPROCESSING` step of a `Relocation`, which involves
     decrypting the user-supplied tarball and picking out some useful information for it. This let's
@@ -554,7 +544,7 @@ def preprocessing_scan(uuid: UUID) -> None:
 
     This function is meant to be idempotent, and should be retried with an exponential backoff.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.PREPROCESSING_SCAN,
@@ -628,7 +618,9 @@ def preprocessing_scan(uuid: UUID) -> None:
                         # `JSONField` from ballooning on bad input.
             except KeyError:
                 return fail_relocation(
-                    relocation, OrderedTask.PREPROCESSING_SCAN, ERR_PREPROCESSING_INVALID_JSON
+                    relocation,
+                    OrderedTask.PREPROCESSING_SCAN,
+                    ERR_PREPROCESSING_INVALID_JSON,
                 )
 
             # Discard `found_org_slugs` that were not explicitly requested by the user.
@@ -702,22 +694,19 @@ def preprocessing_scan(uuid: UUID) -> None:
 
 @instrumented_task(
     name="sentry.relocation.preprocessing_transfer",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=MEDIUM_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=MEDIUM_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def preprocessing_transfer(uuid: UUID) -> None:
+def preprocessing_transfer(uuid: str) -> None:
     """
     We currently have the user's relocation data stored in the main filestore bucket, but we need to
     move it to the relocation bucket. This task handles that transfer.
 
     This function is meant to be idempotent, and should be retried with an exponential backoff.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.PREPROCESSING_TRANSFER,
@@ -771,13 +760,13 @@ def preprocessing_transfer(uuid: UUID) -> None:
             )
             .select_related("file")
             .prefetch_related("file__blobs")
-            .first()
+            .get_or_none()
         )
         if raw_relocation_file is None:
             raise FileNotFoundError("User-supplied relocation data not found.")
 
         file: File = raw_relocation_file.file
-        path = f'runs/{uuid}/in/{kind.to_filename("tar")}'
+        path = f"runs/{uuid}/in/{kind.to_filename('tar')}"
 
         # Copy all of the files from Django's abstract filestore into an isolated,
         # backend-specific filestore for relocation operations only.
@@ -790,21 +779,18 @@ def preprocessing_transfer(uuid: UUID) -> None:
 
 @instrumented_task(
     name="sentry.relocation.preprocessing_baseline_config",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=MEDIUM_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=MEDIUM_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def preprocessing_baseline_config(uuid: UUID) -> None:
+def preprocessing_baseline_config(uuid: str) -> None:
     """
     Pulls down the global config data we'll need to check for collisions and global data integrity.
 
     This function is meant to be idempotent, and should be retried with an exponential backoff.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.PREPROCESSING_BASELINE_CONFIG,
@@ -820,7 +806,7 @@ def preprocessing_baseline_config(uuid: UUID) -> None:
         ERR_PREPROCESSING_INTERNAL,
     ):
         kind = RelocationFile.Kind.BASELINE_CONFIG_VALIDATION_DATA
-        path = f'runs/{uuid}/in/{kind.to_filename("tar")}'
+        path = f"runs/{uuid}/in/{kind.to_filename('tar')}"
         relocation_storage = get_relocation_storage()
 
         # TODO(getsentry/team-ospo#216): A very nice optimization here is to only pull this down
@@ -841,22 +827,19 @@ def preprocessing_baseline_config(uuid: UUID) -> None:
 
 @instrumented_task(
     name="sentry.relocation.preprocessing_colliding_users",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=MEDIUM_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=MEDIUM_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def preprocessing_colliding_users(uuid: UUID) -> None:
+def preprocessing_colliding_users(uuid: str) -> None:
     """
     Pulls down any already existing users whose usernames match those found in the import - we'll
     need to validate that none of these are mutated during import.
 
     This function is meant to be idempotent, and should be retried with an exponential backoff.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.PREPROCESSING_COLLIDING_USERS,
@@ -872,7 +855,7 @@ def preprocessing_colliding_users(uuid: UUID) -> None:
         ERR_PREPROCESSING_INTERNAL,
     ):
         kind = RelocationFile.Kind.COLLIDING_USERS_VALIDATION_DATA
-        path = f'runs/{uuid}/in/{kind.to_filename("tar")}'
+        path = f"runs/{uuid}/in/{kind.to_filename('tar')}"
         relocation_storage = get_relocation_storage()
         fp = BytesIO()
         log_gcp_credentials_details(logger)
@@ -890,15 +873,12 @@ def preprocessing_colliding_users(uuid: UUID) -> None:
 
 @instrumented_task(
     name="sentry.relocation.preprocessing_complete",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=MEDIUM_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=MEDIUM_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def preprocessing_complete(uuid: UUID) -> None:
+def preprocessing_complete(uuid: str) -> None:
     """
     This task ensures that every file CloudBuild will need to do its work is actually present and
     available. Even if we've "finished" our uploads from the previous step, they may still not (yet)
@@ -907,7 +887,7 @@ def preprocessing_complete(uuid: UUID) -> None:
 
     This function is meant to be idempotent, and should be retried with an exponential backoff.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.PREPROCESSING_COMPLETE,
@@ -937,7 +917,10 @@ def preprocessing_complete(uuid: UUID) -> None:
                 raise FileNotFoundError(f"Could not locate `{filename}` in relocation bucket.")
 
         with atomic_transaction(
-            using=(router.db_for_write(Relocation), router.db_for_write(RelocationValidation))
+            using=(
+                router.db_for_write(Relocation),
+                router.db_for_write(RelocationValidation),
+            )
         ):
             relocation.step = Relocation.Step.VALIDATING.value
             relocation.save()
@@ -968,7 +951,9 @@ def _get_relocation_validation_attempt(
 ) -> RelocationValidationAttempt | None:
     try:
         return RelocationValidationAttempt.objects.get(
-            relocation=relocation, relocation_validation=relocation_validation, build_id=build_id
+            relocation=relocation,
+            relocation_validation=relocation_validation,
+            build_id=build_id,
         )
     except RelocationValidationAttempt.DoesNotExist:
         fail_relocation(
@@ -986,11 +971,11 @@ class NextTask:
     the task to be scheduled at some later point in the execution.
     """
 
-    task: Task
+    task: Task[..., Any]
     args: list[Any]
     countdown: int | None = None
 
-    def schedule(self):
+    def schedule(self) -> None:
         """
         Run the `.apply_async()` call defined by this future.
         """
@@ -1020,7 +1005,6 @@ def _update_relocation_validation_attempt(
         )
     ):
         uuid_str = str(relocation.uuid)
-        uuid = UUID(uuid_str)
 
         # If no interesting status updates occurred, check again in a minute.
         if status == ValidationStatus.IN_PROGRESS:
@@ -1030,7 +1014,7 @@ def _update_relocation_validation_attempt(
             )
             return NextTask(
                 task=validating_poll,
-                args=[uuid, str(relocation_validation_attempt.build_id)],
+                args=[uuid_str, str(relocation_validation_attempt.build_id)],
                 countdown=60,
             )
 
@@ -1054,7 +1038,7 @@ def _update_relocation_validation_attempt(
                     extra={"uuid": uuid_str, "task": task.name},
                 )
 
-                return NextTask(task=validating_start, args=[uuid])
+                return NextTask(task=validating_start, args=[uuid_str])
 
             # Always accept the numerically higher `ValidationStatus`, since that is a more definite
             # result.
@@ -1064,7 +1048,9 @@ def _update_relocation_validation_attempt(
 
             transaction.on_commit(
                 lambda: fail_relocation(
-                    relocation, task, "Validation could not be completed. Please contact support."
+                    relocation,
+                    task,
+                    "Validation could not be completed. Please contact support.",
                 ),
                 using=router.db_for_write(Relocation),
             )
@@ -1103,26 +1089,23 @@ def _update_relocation_validation_attempt(
             extra={"uuid": uuid_str, "task": task.name},
         )
 
-        return NextTask(task=importing, args=[uuid])
+        return NextTask(task=importing, args=[uuid_str])
 
 
 @instrumented_task(
     name="sentry.relocation.validating_start",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=FAST_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=FAST_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def validating_start(uuid: UUID) -> None:
+def validating_start(uuid: str) -> None:
     """
     Calls into Google CloudBuild and kicks off a validation run.
 
     This function is meant to be idempotent, and should be retried with an exponential backoff.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.VALIDATING_START,
@@ -1143,13 +1126,37 @@ def validating_start(uuid: UUID) -> None:
     ):
         cb_client = CloudBuildClient()
 
-        def camel_to_snake_keep_underscores(value):
-            match = re.search(r"(_+)$", value)
+        def camel_to_snake_keep_underscores(value: str) -> str:
+            match = re.search(r"(_++)$", value)
             converted = camel_to_snake_case(value)
             return converted + (match.group(0) if match else "")
 
         cb_yaml = create_cloudbuild_yaml(relocation)
         cb_conf = yaml.safe_load(cb_yaml)
+
+        def _parse_duration(value: Any) -> timedelta | Any:
+            """Convert protobuf-style duration strings (e.g. '4800s') to timedelta."""
+            if isinstance(value, str) and value.endswith("s"):
+                try:
+                    return timedelta(seconds=int(value[:-1]))
+                except ValueError:
+                    return value
+            return value
+
+        def _convert_durations(obj: Any) -> Any:
+            """Recursively convert duration strings in nested dicts/lists."""
+            if isinstance(obj, list):
+                return [_convert_durations(item) for item in obj]
+            if isinstance(obj, dict):
+                return {
+                    k: _convert_durations(v) if k != "timeout" else _parse_duration(v)
+                    for k, v in obj.items()
+                }
+            return obj
+
+        steps = _convert_durations(
+            convert_dict_key_case(cb_conf["steps"], camel_to_snake_keep_underscores)
+        )
         build = Build(
             source={
                 "storage_source": {
@@ -1157,12 +1164,12 @@ def validating_start(uuid: UUID) -> None:
                     "object_": f"runs/{uuid}/conf/cloudbuild.zip",
                 }
             },
-            steps=convert_dict_key_case(cb_conf["steps"], camel_to_snake_keep_underscores),
+            steps=steps,
             artifacts=convert_dict_key_case(cb_conf["artifacts"], camel_to_snake_keep_underscores),
-            timeout=convert_dict_key_case(cb_conf["timeout"], camel_to_snake_keep_underscores),
+            timeout=_parse_duration(cb_conf["timeout"]),
             options=convert_dict_key_case(cb_conf["options"], camel_to_snake_keep_underscores),
             tags=[
-                f"relocation-into-{get_local_region().name}",
+                f"relocation-into-{get_local_cell().name}",
                 f"relocation-id-{uuid}",
             ],
         )
@@ -1187,21 +1194,18 @@ def validating_start(uuid: UUID) -> None:
 
 @instrumented_task(
     name="sentry.relocation.validating_poll",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_VALIDATION_POLLS,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=FAST_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=FAST_TIME_LIMIT,
+    retry=Retry(times=MAX_VALIDATION_POLLS, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def validating_poll(uuid: UUID, build_id: str) -> None:
+def validating_poll(uuid: str, build_id: str) -> None:
     """
     Checks the progress of a Google CloudBuild validation run.
 
     This function is meant to be idempotent, and should be retried with an exponential backoff.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.VALIDATING_POLL,
@@ -1223,7 +1227,7 @@ def validating_poll(uuid: UUID, build_id: str) -> None:
     logger.info(
         "Validation polling: active",
         extra={
-            "uuid": str(relocation.uuid),
+            "uuid": uuid,
             "task": OrderedTask.VALIDATING_POLL.name,
             "build_id": build_id,
         },
@@ -1285,15 +1289,12 @@ def validating_poll(uuid: UUID, build_id: str) -> None:
 
 @instrumented_task(
     name="sentry.relocation.validating_complete",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=FAST_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=FAST_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def validating_complete(uuid: UUID, build_id: str) -> None:
+def validating_complete(uuid: str, build_id: str) -> None:
     """
     Wraps up a validation run, and reports on what we found. If this task is being called, the
     CloudBuild run as completed successfully, so we just need to figure out if there were any
@@ -1301,7 +1302,7 @@ def validating_complete(uuid: UUID, build_id: str) -> None:
 
     This function is meant to be idempotent, and should be retried with an exponential backoff.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.VALIDATING_COMPLETE,
@@ -1356,8 +1357,8 @@ def validating_complete(uuid: UUID, build_id: str) -> None:
 
 @instrumented_task(
     name="sentry.relocation.importing",
-    queue="relocation",
-    autoretry_for=(Exception,),
+    namespace=relocation_tasks,
+    processing_deadline_duration=SLOW_TIME_LIMIT,
     # At first blush, it would seem that retrying a failed import will leave a bunch of "abandoned"
     # data from the previous one, but that is not actually the case: because we use this relocation
     # UUID as the `import_uuid` for the `import_in...` call, we'll be able to re-use all of the
@@ -1370,25 +1371,17 @@ def validating_complete(uuid: UUID, build_id: str) -> None:
     #
     # The main reason to have this at all is to guard against transient errors, especially with RPC
     # or task timeouts.
-    max_retries=MAX_SLOW_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    # Setting `acks_late` here allows us to retry the potentially long-lived task if the k8s pod if
-    # the worker received SIGKILL/TERM/QUIT. Since the `Relocation` model itself is counting the
-    # number of attempts using `latest_task_attempts` anyway, we ensure that this won't result in an
-    # infinite loop of very long-lived tasks being continually retried.
-    acks_late=True,
-    soft_time_limit=SLOW_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    retry=Retry(times=MAX_SLOW_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def importing(uuid: UUID) -> None:
+def importing(uuid: str) -> None:
     """
     Perform the import on the actual live instance we are targeting.
 
     This function is NOT idempotent - if an import breaks, we should just abandon it rather than
     trying it again!
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.IMPORTING,
@@ -1435,19 +1428,16 @@ def importing(uuid: UUID) -> None:
 
 @instrumented_task(
     name="sentry.relocation.postprocessing",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=FAST_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=FAST_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def postprocessing(uuid: UUID) -> None:
+def postprocessing(uuid: str) -> None:
     """
     Make the owner of this relocation an owner of all of the organizations we just imported.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.POSTPROCESSING,
@@ -1462,10 +1452,9 @@ def postprocessing(uuid: UUID) -> None:
         attempts_left,
         ERR_POSTPROCESSING_INTERNAL,
     ):
-        uuid_str = str(uuid)
         imported_org_ids: set[int] = set()
         for chunk in RegionImportChunk.objects.filter(
-            import_uuid=uuid_str, model="sentry.organization"
+            import_uuid=uuid, model="sentry.organization"
         ):
             imported_org_ids = imported_org_ids.union(set(chunk.inserted_map.values()))
 
@@ -1497,7 +1486,7 @@ def postprocessing(uuid: UUID) -> None:
         # Last, but certainly not least: trigger signals, so that interested subscribers in eg:
         # getsentry can do whatever postprocessing they need to. If even a single one fails, we fail
         # the entire task.
-        for _, result in relocated.send_robust(sender=postprocessing, relocation_uuid=uuid_str):
+        for _, result in relocated.send_robust(sender=postprocessing, relocation_uuid=uuid):
             if isinstance(result, Exception):
                 raise result
 
@@ -1506,18 +1495,19 @@ def postprocessing(uuid: UUID) -> None:
         relocation_redeem_promo_code.send_robust(
             sender=postprocessing,
             user_id=relocation.owner_id,
-            relocation_uuid=uuid_str,
+            relocation_uuid=uuid,
             orgs=list(imported_orgs),
         )
 
         for org in imported_orgs:
             try:
                 analytics.record(
-                    "relocation.organization_imported",
-                    organization_id=org.id,
-                    relocation_uuid=uuid_str,
-                    slug=org.slug,
-                    owner_id=relocation.owner_id,
+                    RelocationOrganizationImportedEvent(
+                        organization_id=org.id,
+                        relocation_uuid=uuid,
+                        slug=org.slug,
+                        owner_id=relocation.owner_id,
+                    )
                 )
             except Exception as e:
                 capture_exception(e)
@@ -1527,19 +1517,16 @@ def postprocessing(uuid: UUID) -> None:
 
 @instrumented_task(
     name="sentry.relocation.notifying_unhide",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=FAST_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=FAST_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def notifying_unhide(uuid: UUID) -> None:
+def notifying_unhide(uuid: str) -> None:
     """
     Un-hide the just-imported organizations, making them visible to users in the UI.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.NOTIFYING_UNHIDE,
@@ -1573,19 +1560,16 @@ def notifying_unhide(uuid: UUID) -> None:
 
 @instrumented_task(
     name="sentry.relocation.notifying_users",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=FAST_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=FAST_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def notifying_users(uuid: UUID) -> None:
+def notifying_users(uuid: str) -> None:
     """
     Send an email to all users that have been imported, telling them to claim their accounts.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.NOTIFYING_USERS,
@@ -1600,15 +1584,14 @@ def notifying_users(uuid: UUID) -> None:
         attempts_left,
         ERR_NOTIFYING_INTERNAL,
     ):
-        uuid_str = str(uuid)
         imported_user_ids: set[int] = set()
-        chunks = ControlImportChunkReplica.objects.filter(import_uuid=uuid_str, model="sentry.user")
+        chunks = ControlImportChunkReplica.objects.filter(import_uuid=uuid, model="sentry.user")
         for control_chunk in chunks:
             imported_user_ids = imported_user_ids.union(set(control_chunk.inserted_map.values()))
 
         imported_org_slugs: set[str] = set()
         for region_chunk in RegionImportChunk.objects.filter(
-            import_uuid=uuid_str, model="sentry.organization"
+            import_uuid=uuid, model="sentry.organization"
         ):
             imported_org_slugs = imported_org_slugs.union(
                 set(region_chunk.inserted_identifiers.values())
@@ -1647,19 +1630,16 @@ def notifying_users(uuid: UUID) -> None:
 
 @instrumented_task(
     name="sentry.relocation.notifying_owner",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=FAST_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=FAST_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def notifying_owner(uuid: UUID) -> None:
+def notifying_owner(uuid: str) -> None:
     """
     Send an email to the creator and owner, telling them that their relocation was successful.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.NOTIFYING_OWNER,
@@ -1674,10 +1654,9 @@ def notifying_owner(uuid: UUID) -> None:
         attempts_left,
         ERR_NOTIFYING_INTERNAL,
     ):
-        uuid_str = str(uuid)
         imported_org_slugs: set[int] = set()
         for chunk in RegionImportChunk.objects.filter(
-            import_uuid=uuid_str, model="sentry.organization"
+            import_uuid=uuid, model="sentry.organization"
         ):
             imported_org_slugs = imported_org_slugs.union(set(chunk.inserted_identifiers.values()))
 
@@ -1685,7 +1664,7 @@ def notifying_owner(uuid: UUID) -> None:
             relocation,
             Relocation.EmailKind.SUCCEEDED,
             {
-                "uuid": uuid_str,
+                "uuid": uuid,
                 "orgs": list(imported_org_slugs),
             },
         )
@@ -1695,19 +1674,16 @@ def notifying_owner(uuid: UUID) -> None:
 
 @instrumented_task(
     name="sentry.relocation.completed",
-    queue="relocation",
-    autoretry_for=(Exception,),
-    max_retries=MAX_FAST_TASK_RETRIES,
-    retry_backoff=RETRY_BACKOFF,
-    retry_backoff_jitter=True,
-    soft_time_limit=FAST_TIME_LIMIT,
-    silo_mode=SiloMode.REGION,
+    namespace=relocation_tasks,
+    processing_deadline_duration=FAST_TIME_LIMIT,
+    retry=Retry(times=MAX_FAST_TASK_RETRIES, on=(Exception,), times_exceeded=LastAction.Discard),
+    silo_mode=SiloMode.CELL,
 )
-def completed(uuid: UUID) -> None:
+def completed(uuid: str) -> None:
     """
     Finish up a relocation by marking it a success.
     """
-
+    uuid = str(uuid)
     (relocation, attempts_left) = start_relocation_task(
         uuid=uuid,
         task=OrderedTask.COMPLETED,
@@ -1726,8 +1702,18 @@ def completed(uuid: UUID) -> None:
         relocation.save()
 
 
-TASK_MAP: dict[OrderedTask, Task] = {
-    OrderedTask.NONE: Task(),
+@instrumented_task(
+    name="sentry.relocation.noop",
+    namespace=relocation_tasks,
+    processing_deadline_duration=FAST_TIME_LIMIT,
+    silo_mode=SiloMode.CELL,
+)
+def noop() -> None:
+    pass
+
+
+TASK_MAP: dict[OrderedTask, Task[..., Any]] = {
+    OrderedTask.NONE: noop,
     OrderedTask.UPLOADING_START: uploading_start,
     OrderedTask.UPLOADING_COMPLETE: uploading_complete,
     OrderedTask.PREPROCESSING_SCAN: preprocessing_scan,
@@ -1749,7 +1735,7 @@ TASK_MAP: dict[OrderedTask, Task] = {
 assert set(OrderedTask._member_map_.keys()) == {k.name for k in TASK_MAP.keys()}
 
 
-def get_first_task_for_step(target_step: Relocation.Step) -> Task | None:
+def get_first_task_for_step(target_step: Relocation.Step) -> Task[..., Any] | None:
     min_task: OrderedTask | None = None
     for ordered_task, step in TASK_TO_STEP.items():
         if step == target_step:

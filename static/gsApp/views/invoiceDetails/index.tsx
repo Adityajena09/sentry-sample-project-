@@ -1,38 +1,90 @@
 import {Fragment} from 'react';
 import styled from '@emotion/styled';
+import {IconSentry} from '@sentry/icons/sentry';
+import {keepPreviousData, useQuery} from '@tanstack/react-query';
 
-import {DateTime} from 'sentry/components/dateTime';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import Panel from 'sentry/components/panels/panel';
-import PanelBody from 'sentry/components/panels/panelBody';
-import {IconSentry} from 'sentry/icons';
+import {DateTime} from '@sentry/scraps/dateTime';
+import {Grid} from '@sentry/scraps/layout';
+import {ExternalLink} from '@sentry/scraps/link';
+import {Pagination} from '@sentry/scraps/pagination';
+
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {Panel} from 'sentry/components/panels/panel';
+import {PanelBody} from 'sentry/components/panels/panelBody';
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
-import {keepPreviousData, useApiQuery} from 'sentry/utils/queryClient';
-import useOrganization from 'sentry/utils/useOrganization';
-import SettingsPageHeader from 'sentry/views/settings/components/settingsPageHeader';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {getPaginationProps} from 'sentry/utils/pagination';
+import {useNavigate} from 'sentry/utils/useNavigate';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useParams} from 'sentry/utils/useParams';
+import {SettingsPageHeader} from 'sentry/views/settings/components/settingsPageHeader';
 
-import type {BillingDetails, Invoice} from 'getsentry/types';
-import {InvoiceItemType, InvoiceStatus} from 'getsentry/types';
+import {InvoiceStatus} from 'getsentry/types';
+import type {BillingDetails, Invoice, InvoiceBase} from 'getsentry/types';
+import {displayPriceWithCents} from 'getsentry/utils/billing';
+import {billingCalendarDateToTimestamp} from 'getsentry/utils/billingCalendarDate';
 import {getTaxFieldInfo} from 'getsentry/utils/salesTax';
+import {SubscriptionPageContainer} from 'getsentry/views/subscriptionPage/components/subscriptionPageContainer';
 
-import {displayPriceWithCents} from '../amCheckout/utils';
+import {InvoiceDetailsActions} from './actions';
+import {InvoiceDetailsUsage} from './usage';
 
-import InvoiceDetailsActions from './actions';
+export default function InvoiceDetails() {
+  const {invoiceGuid} = useParams<{invoiceGuid: string}>();
 
-interface Props extends RouteComponentProps<{invoiceGuid: string}, unknown> {}
-
-function InvoiceDetails({params}: Props) {
   const organization = useOrganization();
+  const navigate = useNavigate();
+
+  const {data: invoiceList} = useQuery(
+    // Use apiOptions so the cache key matches paymentHistory.tsx's list query,
+    // avoiding a redundant network request when navigating from the receipts list.
+    apiOptions.as<InvoiceBase[]>()('/customers/$organizationIdOrSlug/invoices/', {
+      path: {organizationIdOrSlug: organization.slug},
+      staleTime: 60_000,
+    })
+  );
+
+  const currentIndex = invoiceList
+    ? invoiceList.findIndex(inv => inv.id === invoiceGuid)
+    : -1;
+  // The list is newest-first, so "previous" is the older receipt (higher index)
+  // and "next" is the more recent receipt (lower index).
+  const prevId =
+    invoiceList && currentIndex >= 0 && currentIndex < invoiceList.length - 1
+      ? invoiceList[currentIndex + 1]!.id
+      : null;
+  const nextId =
+    invoiceList && currentIndex > 0 ? invoiceList[currentIndex - 1]!.id : null;
+
+  function receiptUrl(id: string) {
+    return `/settings/${organization.slug}/billing/receipts/${id}/`;
+  }
+
+  // Build a synthetic Link header string so <Pagination> can derive
+  // disabled state from results="false" / results="true".
+  // parseLinkHeader reads the cursor from the ; cursor="…" attribute, not the URL.
+  const pageLinks = invoiceList
+    ? [
+        prevId
+          ? `<.>; rel="previous"; results="true"; cursor="${prevId}"`
+          : `<.>; rel="previous"; results="false"`,
+        nextId
+          ? `<.>; rel="next"; results="true"; cursor="${nextId}"`
+          : `<.>; rel="next"; results="false"`,
+      ].join(', ')
+    : null;
+
   const {
     data: billingDetails,
     isPending: isBillingDetailsLoading,
     isError: isBillingDetailsError,
     refetch: billingDetailsRefetch,
-  } = useApiQuery<BillingDetails>([`/customers/${organization.slug}/billing-details/`], {
-    staleTime: 0,
+  } = useQuery({
+    ...apiOptions.as<BillingDetails>()(
+      '/customers/$organizationIdOrSlug/billing-details/',
+      {path: {organizationIdOrSlug: organization.slug}, staleTime: 0}
+    ),
     placeholderData: keepPreviousData,
   });
   const {
@@ -40,35 +92,46 @@ function InvoiceDetails({params}: Props) {
     isPending: isInvoiceLoading,
     isError: isInvoiceError,
     refetch: invoiceRefetch,
-  } = useApiQuery<Invoice>(
-    [`/customers/${organization.slug}/invoices/${params.invoiceGuid}/`],
-    {staleTime: Infinity}
+  } = useQuery(
+    apiOptions.as<Invoice>()('/customers/$organizationIdOrSlug/invoices/$invoiceId/', {
+      path: {organizationIdOrSlug: organization.slug, invoiceId: invoiceGuid},
+      staleTime: Infinity,
+    })
   );
+  const isReceiptLoading = isInvoiceLoading || isBillingDetailsLoading;
 
   if (isBillingDetailsError || isInvoiceError) {
     return (
-      <LoadingError
-        onRetry={() => {
-          billingDetailsRefetch();
-          invoiceRefetch();
-        }}
-      />
+      <SubscriptionPageContainer>
+        <LoadingError
+          onRetry={() => {
+            billingDetailsRefetch();
+            invoiceRefetch();
+          }}
+        />
+      </SubscriptionPageContainer>
     );
   }
 
   return (
-    <Fragment>
-      <SettingsPageHeader title={t('Invoice Details')}>
-        {t('Invoice Details')}
-      </SettingsPageHeader>
+    <SubscriptionPageContainer>
+      <SettingsPageHeader
+        title={t('Receipt Details')}
+        action={
+          <InvoicePagination
+            {...getPaginationProps(pageLinks)}
+            onCursor={cursor => cursor && navigate(receiptUrl(cursor))}
+          />
+        }
+      />
       <Panel>
-        {isInvoiceLoading || isBillingDetailsLoading ? (
+        {isReceiptLoading ? (
           <PanelBody withPadding>
             <LoadingIndicator />
           </PanelBody>
         ) : (
           <PanelBody withPadding>
-            <SenderContainer>
+            <Grid columns={{zero: 'auto', xl: 'auto auto'}} gap="xl" paddingLeft="md">
               <div>
                 <SenderName>
                   <IconSentry size="lg" /> {invoice.sender.name}
@@ -97,23 +160,49 @@ function InvoiceDetails({params}: Props) {
                   reloadInvoice={invoiceRefetch}
                 />
               )}
-            </SenderContainer>
+            </Grid>
             <hr />
             <InvoiceDetailsContents invoice={invoice} billingDetails={billingDetails} />
+            <FinePrint>
+              {tct(
+                'Your subscription will automatically renew on or about the same day each [period] and your credit card on file will be charged the recurring subscription fees set forth above. In addition to recurring subscription fees, you may also be charged for monthly [budgetTerm] fees. You may cancel your subscription at any time [here:here].',
+                {
+                  budgetTerm:
+                    'planDetails' in invoice.customer
+                      ? invoice.customer.planDetails.budgetTerm
+                      : 'pay-as-you-go',
+                  period:
+                    'billingInterval' in invoice.customer &&
+                    invoice.customer.billingInterval === 'annual'
+                      ? 'year'
+                      : 'month',
+                  here: (
+                    <ExternalLink
+                      href={`/settings/${organization.slug}/billing/cancel/`}
+                    />
+                  ),
+                }
+              )}
+            </FinePrint>
           </PanelBody>
         )}
       </Panel>
-    </Fragment>
+      {/* Not in the loaded branch: the usage request must not wait for the receipt. */}
+      {organization.features.includes('invoice-usage-downloads') && (
+        <InvoiceDetailsUsage
+          key={invoiceGuid}
+          invoiceId={invoiceGuid}
+          isReceiptLoading={isReceiptLoading}
+        />
+      )}
+    </SubscriptionPageContainer>
   );
 }
 
-type AttributeProps = {
-  invoice: Invoice;
-  billingDetails?: BillingDetails;
-};
+type AttributeProps = {invoice: Invoice; billingDetails?: BillingDetails};
 
 function InvoiceAttributes({invoice, billingDetails}: AttributeProps) {
-  let paymentStatus: InvoiceStatus = InvoiceStatus.CLOSED;
+  let paymentStatus = InvoiceStatus.CLOSED;
 
   if (invoice.isPaid) {
     paymentStatus = InvoiceStatus.PAID;
@@ -124,12 +213,12 @@ function InvoiceAttributes({invoice, billingDetails}: AttributeProps) {
   const contactInfo = invoice?.displayAddress || billingDetails?.displayAddress;
   const companyName = billingDetails?.companyName;
   const billingEmail = billingDetails?.billingEmail;
-  const taxNumber = invoice?.taxNumber || billingDetails?.taxNumber;
+  const taxNumber = invoice?.taxNumber;
   const countryCode = invoice?.countryCode || billingDetails?.countryCode;
   const taxNumberName = `${getTaxFieldInfo(countryCode).label}:`;
 
   return (
-    <AttributeGroup>
+    <Grid columns={{zero: 'auto', xl: '1fr 1fr'}} gap="xl">
       <Attributes>
         <dt>{t('Account:')}</dt>
         <dd>
@@ -159,17 +248,14 @@ function InvoiceAttributes({invoice, billingDetails}: AttributeProps) {
         <dd>{paymentStatus.toUpperCase()}</dd>
         <dt>{t('Date:')}</dt>
         <dd>
-          <DateTime date={invoice.dateCreated} dateOnly year />
+          <DateTime date={invoice.dateCreated} mode="date" year="always" />
         </dd>
       </Attributes>
-    </AttributeGroup>
+    </Grid>
   );
 }
 
-type ContentsProps = {
-  invoice: Invoice;
-  billingDetails?: BillingDetails;
-};
+type ContentsProps = {invoice: Invoice; billingDetails?: BillingDetails};
 
 function InvoiceDetailsContents({billingDetails, invoice}: ContentsProps) {
   // If an Invoice has 'isReverseCharge: true', it should be noted in
@@ -210,15 +296,31 @@ function InvoiceDetailsContents({billingDetails, invoice}: ContentsProps) {
         </tfoot>
         <tbody>
           {invoice.items.map((item, i) => {
-            if (item.type === InvoiceItemType.SUBSCRIPTION) {
+            if (item.type === 'subscription') {
               return (
                 <tr key={i}>
                   <td>
                     {tct('[description] Plan', {description: item.description})}
                     <small>
                       {tct('[start] to [end]', {
-                        start: <DateTime date={item.periodStart} dateOnly year />,
-                        end: <DateTime date={item.periodEnd} dateOnly year />,
+                        start: (
+                          <DateTime
+                            date={billingCalendarDateToTimestamp(item.periodStart)}
+                            timezone="UTC"
+                            showTimezone={false}
+                            mode="date"
+                            year="always"
+                          />
+                        ),
+                        end: (
+                          <DateTime
+                            date={billingCalendarDateToTimestamp(item.periodEnd)}
+                            timezone="UTC"
+                            showTimezone={false}
+                            mode="date"
+                            year="always"
+                          />
+                        ),
                       })}
                     </small>
                   </td>
@@ -239,38 +341,10 @@ function InvoiceDetailsContents({billingDetails, invoice}: ContentsProps) {
   );
 }
 
-export default InvoiceDetails;
-
 const SenderName = styled('h3')`
   display: flex;
   align-items: center;
-  gap: ${space(0.5)};
-`;
-
-const SenderContainer = styled('div')`
-  display: grid;
-  grid-template-columns: auto auto;
-  gap: ${space(2)};
-
-  padding-left: ${space(1)};
-
-  /* Use a vertical layout on smaller viewports */
-  @media (max-width: ${p => p.theme.breakpoints.small}) {
-    grid-template-columns: auto;
-    grid-template-rows: auto auto;
-  }
-`;
-
-const AttributeGroup = styled('div')`
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: ${space(2)};
-
-  /* Use a vertical layout on smaller viewports */
-  @media (max-width: ${p => p.theme.breakpoints.small}) {
-    grid-template-columns: auto;
-    grid-template-rows: auto auto;
-  }
+  gap: ${p => p.theme.space.xs};
 `;
 
 const Attributes = styled('dl')`
@@ -278,12 +352,12 @@ const Attributes = styled('dl')`
 
   dt {
     font-weight: bold;
-    margin: 0 0 ${space(0.25)} ${space(1)};
+    margin: 0 0 ${p => p.theme.space['2xs']} ${p => p.theme.space.md};
   }
   dd {
-    background: ${p => p.theme.backgroundSecondary};
-    padding: ${space(1)};
-    margin-bottom: ${space(2)};
+    background: ${p => p.theme.tokens.background.secondary};
+    padding: ${p => p.theme.space.md};
+    margin-bottom: ${p => p.theme.space.xl};
   }
 `;
 
@@ -298,8 +372,8 @@ const InvoiceItems = styled('table')`
 
   tr th,
   tr td {
-    border-top: 1px solid ${p => p.theme.innerBorder};
-    padding: ${space(2)} ${space(1)};
+    border-top: 1px solid ${p => p.theme.tokens.border.secondary};
+    padding: ${p => p.theme.space.xl} ${p => p.theme.space.md};
   }
   thead tr:first-child th,
   thead tr:first-child td {
@@ -314,13 +388,25 @@ const InvoiceItems = styled('table')`
 
   td small {
     display: block;
-    margin-top: ${space(0.5)};
+    margin-top: ${p => p.theme.space.xs};
   }
 `;
 
 const RefundRow = styled('tr')`
   td,
   th {
-    background: ${p => p.theme.alert.warning.backgroundLight};
+    background: ${p => p.theme.colors.yellow100};
   }
+`;
+
+const FinePrint = styled('div')`
+  margin-top: ${p => p.theme.space.md};
+  font-size: ${p => p.theme.font.size.xs};
+  color: ${p => p.theme.colors.gray400};
+`;
+
+// Strip the default top margin from Pagination so it sits cleanly in the
+// SettingsPageHeader action slot without extra spacing.
+const InvoicePagination = styled(Pagination)`
+  margin: 0;
 `;

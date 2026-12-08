@@ -1,24 +1,22 @@
 import {Fragment, useRef, useState} from 'react';
 import moment from 'moment-timezone';
-// @ts-expect-error TS(7016): Could not find a declaration file for module 'spri... Remove this comment to see the full error message
 import {sprintf} from 'sprintf-js';
 
-import type {ModalRenderProps} from 'sentry/actionCreators/modal';
-import {Alert} from 'sentry/components/core/alert';
-import {Button} from 'sentry/components/core/button';
-import {ButtonBar} from 'sentry/components/core/button/buttonBar';
-import {Input} from 'sentry/components/core/input';
+import {Alert} from '@sentry/scraps/alert';
+import {Button} from '@sentry/scraps/button';
+import {Input} from '@sentry/scraps/input';
+import {Grid, Stack} from '@sentry/scraps/layout';
+import type {ModalRenderProps} from '@sentry/scraps/modal';
+import {Heading, Text} from '@sentry/scraps/text';
+
 import {t} from 'sentry/locale';
 import type {IgnoredStatusDetails} from 'sentry/types/group';
 
-type Props = ModalRenderProps & {
-  onSelected: (details: IgnoredStatusDetails) => void;
-};
+type Props = ModalRenderProps & {onSelected: (details: IgnoredStatusDetails) => void};
 
-export default function CustomIgnoreDurationModal(props: Props) {
-  const [dateWarning, setDateWarning] = useState<boolean>(false);
+export function CustomIgnoreDurationModal(props: Props) {
+  const [dateWarning, setDateWarning] = useState(false);
   const {Header, Body, Footer, onSelected, closeModal} = props;
-  const label = t('Ignore this issue until \u2026');
 
   const snoozeDateInputRef = useRef<HTMLInputElement>(null);
 
@@ -41,7 +39,7 @@ export default function CustomIgnoreDurationModal(props: Props) {
     const minutes = selectedIgnoreMinutes();
 
     if (minutes <= 0) {
-      setDateWarning(minutes <= 0);
+      setDateWarning(true);
       return;
     }
 
@@ -51,10 +49,13 @@ export default function CustomIgnoreDurationModal(props: Props) {
 
   // Give the user a sane starting point to select a date
   // (prettier than the empty date/time inputs):
-  const defaultDate = new Date();
-  defaultDate.setDate(defaultDate.getDate() + 14);
-  defaultDate.setSeconds(0);
-  defaultDate.setMilliseconds(0);
+  const [defaultDate] = useState(() => {
+    const date = new Date();
+    date.setDate(date.getDate() + 14);
+    date.setSeconds(0);
+    date.setMilliseconds(0);
+    return date;
+  });
 
   const defaultDateVal = sprintf(
     '%d-%02d-%02d',
@@ -67,51 +68,71 @@ export default function CustomIgnoreDurationModal(props: Props) {
 
   return (
     <Fragment>
-      <Header>{label}</Header>
+      <Header>
+        <Heading as="h4" size="xl">
+          {t('Archive this issue until\u2026')}
+        </Heading>
+      </Header>
       <Body>
-        <form className="form-horizontal">
-          <div className="control-group">
-            <h6 className="nav-header">{t('Date')}</h6>
-            <Input
-              className="form-control"
-              type="date"
-              id="snooze-until-date"
-              defaultValue={defaultDateVal}
-              ref={snoozeDateInputRef}
-              required
-              style={{padding: '0 10px'}}
-            />
-          </div>
-          <div className="control-group m-b-1">
-            <h6 className="nav-header">{t('Time (UTC)')}</h6>
-            <Input
-              className="form-control"
-              type="time"
-              id="snooze-until-time"
-              defaultValue={defaultTimeVal}
-              ref={snoozeTimeInputRef}
-              style={{padding: '0 10px'}}
-              required
-            />
-          </div>
+        <form>
+          <Stack gap="xl">
+            <Stack gap="md">
+              <Text
+                as="label"
+                htmlFor="snooze-until-date"
+                size="xs"
+                variant="muted"
+                bold
+                uppercase
+              >
+                {t('Date')}
+              </Text>
+              <Input
+                type="date"
+                id="snooze-until-date"
+                defaultValue={defaultDateVal}
+                ref={snoozeDateInputRef}
+                required
+                style={{padding: '0 10px'}}
+              />
+            </Stack>
+            <Stack gap="md">
+              <Text
+                as="label"
+                htmlFor="snooze-until-time"
+                size="xs"
+                variant="muted"
+                bold
+                uppercase
+              >
+                {t('Time (UTC)')}
+              </Text>
+              <Input
+                type="time"
+                id="snooze-until-time"
+                defaultValue={defaultTimeVal}
+                ref={snoozeTimeInputRef}
+                style={{padding: '0 10px'}}
+                required
+              />
+            </Stack>
+          </Stack>
         </form>
       </Body>
       {dateWarning && (
         <Alert.Container>
-          <Alert type="error" showIcon>
-            {t('Please enter a valid date in the future')}
-          </Alert>
+          <Alert variant="danger">{t('Please enter a valid date in the future')}</Alert>
         </Alert.Container>
       )}
       <Footer>
-        <ButtonBar gap={1}>
-          <Button priority="default" onClick={closeModal}>
+        <Grid flow="column" align="center" gap="md">
+          <Button variant="secondary" onClick={closeModal}>
             {t('Cancel')}
           </Button>
-          <Button priority="primary" onClick={snoozeClicked}>
-            {t('Ignore')}
+          <Button variant="primary" onClick={snoozeClicked}>
+            {t('Archive')}
           </Button>
-        </ButtonBar>
+        </Grid>
       </Footer>
     </Fragment>
   );

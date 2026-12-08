@@ -1,37 +1,40 @@
 import isEqual from 'lodash/isEqual';
 
+import type {SelectValue} from '@sentry/scraps/select';
+
 import type {FilterKeySection} from 'sentry/components/searchQueryBuilder/types';
+import type {ColumnAlign} from 'sentry/components/tables/dataGrid';
 import {RELEASE_ADOPTION_STAGES} from 'sentry/constants';
-import type {SelectValue} from 'sentry/types/core';
 import type {Organization} from 'sentry/types/organization';
 import {assert} from 'sentry/types/utils';
-import {
-  SESSIONS_FIELDS,
-  SESSIONS_OPERATIONS,
-} from 'sentry/views/dashboards/widgetBuilder/releaseWidget/fields';
-import {STARFISH_FIELDS} from 'sentry/views/insights/common/utils/constants';
-import {STARFISH_AGGREGATION_FIELDS} from 'sentry/views/insights/constants';
-
+import {escapeDoubleQuotes} from 'sentry/utils';
 import {
   AGGREGATION_FIELDS,
   AggregationKey,
   DISCOVER_FIELDS,
   FieldKey,
-  FieldKind,
   FieldValueType,
   getFieldDefinition,
   MEASUREMENT_FIELDS,
   MobileVital,
+  prettifyTagKey,
   SpanOpBreakdown,
   WebVital,
-} from '../fields';
+} from 'sentry/utils/fields';
+import {
+  SESSIONS_FIELDS,
+  SESSIONS_OPERATIONS,
+} from 'sentry/views/dashboards/widgetBuilder/releaseWidget/fields';
+import {findVirtualTraceMetricName} from 'sentry/views/explore/metrics/virtualMetricNames';
+import {STARFISH_FIELDS} from 'sentry/views/insights/common/utils/constants';
+import {STARFISH_AGGREGATION_FIELDS} from 'sentry/views/insights/constants';
+import {SpanFields} from 'sentry/views/insights/types';
 
 import {CONDITIONS_ARGUMENTS, DiscoverDatasets, WEB_VITALS_QUALITY} from './types';
 
-export type Sort = {
-  field: string;
-  kind: 'asc' | 'desc';
-};
+export type SortKind = 'asc' | 'desc';
+
+export type Sort = {field: string; kind: SortKind};
 
 // Contains the URL field value & the related table column width.
 // Can be parsed into a Column using explodeField()
@@ -50,6 +53,12 @@ export type ColumnValueType = ColumnType | `${FieldValueType.NEVER}`;
 export type ParsedFunction = {
   arguments: string[];
   name: string;
+  /**
+   * The search query from a backtick-wrapped first argument (EAP `_if` filter).
+   * Name and arguments are left as written; use `parseConditionalAggregate` when the
+   * combinator should be stripped.
+   */
+  filter?: string;
 };
 
 type ValidateColumnValueFunction = (data: {
@@ -61,7 +70,7 @@ export type ValidateColumnTypes = ColumnType[] | ValidateColumnValueFunction;
 
 export type AggregateParameter =
   | {
-      columnTypes: Readonly<ValidateColumnTypes>;
+      columnTypes: readonly ColumnType[] | ValidateColumnValueFunction;
       kind: 'column';
       required: boolean;
       defaultValue?: string;
@@ -90,36 +99,17 @@ export type AggregationRefinement = string | undefined;
 // This type can be converted into a Field.field using generateFieldAsString()
 // When an alias is defined for a field, it will be shown as a column name in the table visualization.
 export type QueryFieldValue =
+  | {field: string; kind: 'field'; alias?: string}
+  | {field: string; kind: 'calculatedField'; alias?: string}
+  | {field: string; kind: 'equation'; alias?: string}
   | {
-      field: string;
-      kind: 'field';
-      alias?: string;
-    }
-  | {
-      field: string;
-      kind: 'calculatedField';
-      alias?: string;
-    }
-  | {
-      field: string;
-      kind: 'equation';
-      alias?: string;
-    }
-  | {
-      function: [
-        AggregationKeyWithAlias,
-        string,
-        AggregationRefinement,
-        AggregationRefinement,
-      ];
+      function: [AggregationKeyWithAlias, string, ...AggregationRefinement[]];
       kind: 'function';
       alias?: string;
     };
 
 // Column is just an alias of a Query value
 export type Column = QueryFieldValue;
-
-export type Alignments = 'left' | 'right';
 
 export type CountUnit = 'count';
 
@@ -188,6 +178,23 @@ export enum SizeUnit {
   EXABYTE = 'exabyte',
 }
 
+// NOTE: These units are treated as base 10 (SI) vs. base 2 (IEC). That
+// intuitively makes sense for units like "kilobyte" (vs. kibibyte) where the
+// unit itself indicates its base. If this list contains "byte" (the default
+// unit for size data in Sentry), "byte" becomes a base 10 unit everywhere. That
+// will force effectively all tables and chart to format size data multipliers
+// using base 10. This is not a problem, it's just an important implication to
+// be aware of.
+export const ABYTE_UNITS = [
+  'byte',
+  'kilobyte',
+  'megabyte',
+  'gigabyte',
+  'terabyte',
+  'petabyte',
+  'exabyte',
+];
+
 // Sizes normalized to byte unit
 export const SIZE_UNIT_MULTIPLIERS: Record<SizeUnit, number> = {
   bit: 1 / 8,
@@ -204,23 +211,6 @@ export const SIZE_UNIT_MULTIPLIERS: Record<SizeUnit, number> = {
   terabyte: 1000 ** 4,
   petabyte: 1000 ** 5,
   exabyte: 1000 ** 6,
-};
-
-export const SIZE_UNIT_LABELS: Record<SizeUnit, string> = {
-  bit: 'b',
-  byte: 'B',
-  kibibyte: 'KiB',
-  kilobyte: 'KB',
-  mebibyte: 'MiB',
-  megabyte: 'MB',
-  gibibyte: 'GiB',
-  gigabyte: 'GB',
-  tebibyte: 'TiB',
-  terabyte: 'TB',
-  pebibyte: 'PiB',
-  petabyte: 'PB',
-  exbibyte: 'EiB',
-  exabyte: 'EB',
 };
 
 export enum RateUnit {
@@ -248,7 +238,18 @@ export const RATE_UNIT_TITLE: Record<RateUnit, string> = {
   [RateUnit.PER_HOUR]: 'Per Hour',
 };
 
-export type DataUnit = DurationUnit | SizeUnit | RateUnit | null;
+export enum FractionUnit {
+  RATIO = 'ratio', // 1 means 100%
+  PERCENT = 'percent', // 100 means 100%
+}
+
+// Fractions normalized to a ratio of 1
+export const FRACTION_UNIT_MULTIPLIERS: Record<FractionUnit, number> = {
+  [FractionUnit.RATIO]: 1,
+  [FractionUnit.PERCENT]: 1 / 100,
+};
+
+export type DataUnit = DurationUnit | SizeUnit | RateUnit | FractionUnit | null;
 
 const getDocsAndOutputType = (key: AggregationKey) => {
   return {
@@ -261,7 +262,11 @@ const getDocsAndOutputType = (key: AggregationKey) => {
 // Try to keep functions logically sorted, ie. all the count functions are grouped together
 // When dealing with errors or transactions datasets, use getAggregations() instead because
 // there are dataset-specific overrides
-export const AGGREGATIONS = {
+export const AGGREGATIONS: Record<
+  Exclude<AggregationKey, AggregationKey.AVG_IF>,
+  Aggregation
+> &
+  Record<string, Aggregation> = {
   [AggregationKey.COUNT]: {
     ...getDocsAndOutputType(AggregationKey.COUNT),
     parameters: [],
@@ -287,9 +292,7 @@ export const AGGREGATIONS = {
       if (parameter.kind === 'column') {
         return {defaultValue: 'user'};
       }
-      return {
-        defaultValue: parameter.defaultValue,
-      };
+      return {defaultValue: parameter.defaultValue};
     },
     parameters: [
       {
@@ -298,12 +301,7 @@ export const AGGREGATIONS = {
         defaultValue: 'user',
         required: true,
       },
-      {
-        kind: 'value',
-        dataType: 'number',
-        defaultValue: '300',
-        required: true,
-      },
+      {kind: 'value', dataType: 'number', defaultValue: '300', required: true},
     ],
     isSortable: true,
     multiPlotType: 'area',
@@ -314,7 +312,7 @@ export const AGGREGATIONS = {
       {
         kind: 'column',
         columnTypes: validateDenyListColumns(
-          ['string', 'duration', 'number'],
+          ['string', 'duration', 'number', 'integer'],
           ['id', 'issue', 'user.display']
         ),
         defaultValue: 'transaction.duration',
@@ -327,12 +325,7 @@ export const AGGREGATIONS = {
         defaultValue: CONDITIONS_ARGUMENTS[0]!.value,
         required: true,
       },
-      {
-        kind: 'value',
-        dataType: 'string',
-        defaultValue: '300',
-        required: true,
-      },
+      {kind: 'value', dataType: 'string', defaultValue: '300', required: true},
     ],
     isSortable: true,
     multiPlotType: 'area',
@@ -371,6 +364,24 @@ export const AGGREGATIONS = {
   },
   [AggregationKey.EPM]: {
     ...getDocsAndOutputType(AggregationKey.EPM),
+    parameters: [],
+    isSortable: true,
+    multiPlotType: 'area',
+  },
+  [AggregationKey.SAMPLE_COUNT]: {
+    ...getDocsAndOutputType(AggregationKey.SAMPLE_COUNT),
+    parameters: [],
+    isSortable: true,
+    multiPlotType: 'area',
+  },
+  [AggregationKey.SAMPLE_EPS]: {
+    ...getDocsAndOutputType(AggregationKey.SAMPLE_EPS),
+    parameters: [],
+    isSortable: true,
+    multiPlotType: 'area',
+  },
+  [AggregationKey.SAMPLE_EPM]: {
+    ...getDocsAndOutputType(AggregationKey.SAMPLE_EPM),
     parameters: [],
     isSortable: true,
     multiPlotType: 'area',
@@ -493,7 +504,6 @@ export const AGGREGATIONS = {
         required: false,
       },
     ],
-    type: [],
     isSortable: true,
     multiPlotType: 'line',
   },
@@ -532,12 +542,7 @@ export const AGGREGATIONS = {
         defaultValue: 'transaction.duration',
         required: true,
       },
-      {
-        kind: 'value',
-        dataType: 'number',
-        defaultValue: '0.5',
-        required: true,
-      },
+      {kind: 'value', dataType: 'number', defaultValue: '0.5', required: true},
     ],
     isSortable: true,
     multiPlotType: 'line',
@@ -558,12 +563,7 @@ export const AGGREGATIONS = {
   [AggregationKey.APDEX]: {
     ...getDocsAndOutputType(AggregationKey.APDEX),
     parameters: [
-      {
-        kind: 'value',
-        dataType: 'number',
-        defaultValue: '300',
-        required: true,
-      },
+      {kind: 'value', dataType: 'number', defaultValue: '300', required: true},
     ],
     isSortable: true,
     multiPlotType: 'line',
@@ -571,12 +571,7 @@ export const AGGREGATIONS = {
   [AggregationKey.USER_MISERY]: {
     ...getDocsAndOutputType(AggregationKey.USER_MISERY),
     parameters: [
-      {
-        kind: 'value',
-        dataType: 'number',
-        defaultValue: '300',
-        required: true,
-      },
+      {kind: 'value', dataType: 'number', defaultValue: '300', required: true},
     ],
     isSortable: true,
     multiPlotType: 'line',
@@ -609,28 +604,53 @@ export const AGGREGATIONS = {
     isSortable: true,
     multiPlotType: 'line',
   },
+  [AggregationKey.OPPORTUNITY_SCORE]: {
+    ...getDocsAndOutputType(AggregationKey.OPPORTUNITY_SCORE),
+    parameters: [
+      {
+        kind: 'dropdown',
+        options: ['cls', 'fcp', 'inp', 'lcp', 'total', 'ttfb'].map(vital => ({
+          label: `measurements.score.${vital}`,
+          value: `measurements.score.${vital}`,
+        })),
+        dataType: 'number',
+        defaultValue: 'measurements.score.total',
+        required: true,
+      },
+    ],
+    isSortable: true,
+    multiPlotType: 'line',
+  },
 } as const;
 
 // TPM and TPS are aliases that are only used in Performance
-export const ALIASES = {
+type AggregationAlias = 'tpm' | 'tps';
+
+const ALIASES: Record<string, AggregationKey> = {
   tpm: AggregationKey.EPM,
   tps: AggregationKey.EPS,
-};
+} satisfies Record<AggregationAlias, AggregationKey>;
 
-assert(AGGREGATIONS as Readonly<{[key in AggregationKey]: Aggregation}>);
+assert(AGGREGATIONS);
 
-export type AggregationKeyWithAlias = `${AggregationKey}` | keyof typeof ALIASES | '';
+export type AggregationKeyWithAlias = `${AggregationKey}` | AggregationAlias | '';
 
 export type AggregationOutputType = Extract<
   ColumnType,
-  'number' | 'integer' | 'date' | 'duration' | 'percentage' | 'string' | 'size' | 'rate'
+  | 'number'
+  | 'integer'
+  | 'date'
+  | 'duration'
+  | 'percentage'
+  | 'string'
+  | 'size'
+  | 'rate'
+  | 'score'
 >;
 
 export type PlotType = 'bar' | 'line' | 'area';
 
-type DefaultValueInputs = {
-  parameter: AggregateParameter;
-};
+type DefaultValueInputs = {parameter: AggregateParameter; organization?: Organization};
 
 export type Aggregation = {
   /**
@@ -657,11 +677,6 @@ export type Aggregation = {
 
 export const DEPRECATED_FIELDS: string[] = [FieldKey.CULPRIT];
 
-export type FieldTag = {
-  key: FieldKey;
-  name: FieldKey;
-};
-
 export const FIELD_TAGS = Object.freeze(
   Object.fromEntries(DISCOVER_FIELDS.map(item => [item, {key: item, name: item}]))
 );
@@ -671,10 +686,7 @@ export const SEMVER_TAGS = {
     key: FieldKey.RELEASE_VERSION,
     name: FieldKey.RELEASE_VERSION,
   },
-  [FieldKey.RELEASE_BUILD]: {
-    key: FieldKey.RELEASE_BUILD,
-    name: FieldKey.RELEASE_BUILD,
-  },
+  [FieldKey.RELEASE_BUILD]: {key: FieldKey.RELEASE_BUILD, name: FieldKey.RELEASE_BUILD},
   [FieldKey.RELEASE_PACKAGE]: {
     key: FieldKey.RELEASE_PACKAGE,
     name: FieldKey.RELEASE_PACKAGE,
@@ -700,13 +712,16 @@ export function formatTagKey(key: string): string {
   if (key in FIELD_TAGS && !EXCLUDED_TAG_KEYS.has(key)) {
     return `tags[${key}]`;
   }
+
+  // Reserved keywords that conflict with discover search query
+  if (['project_id', 'project.name'].includes(key)) {
+    return `tags[${key}]`;
+  }
+
   return key;
 }
 
-// Allows for a less strict field key definition in cases we are returning custom strings as fields
-export type LooseFieldKey = FieldKey | string | '';
-
-export type MeasurementType =
+type MeasurementType =
   | FieldValueType.DURATION
   | FieldValueType.NUMBER
   | FieldValueType.INTEGER
@@ -717,7 +732,7 @@ export function isSpanOperationBreakdownField(field: string) {
 }
 
 // Returns the AGGREGATIONS object with the expected defaults for the given dataset
-export function getAggregations(dataset: DiscoverDatasets) {
+export function getAggregations(dataset: DiscoverDatasets): Record<string, Aggregation> {
   if (dataset === DiscoverDatasets.DISCOVER) {
     return AGGREGATIONS;
   }
@@ -730,7 +745,7 @@ export function getAggregations(dataset: DiscoverDatasets) {
         {
           kind: 'column',
           columnTypes: validateDenyListColumns(
-            ['string', 'duration', 'number'],
+            ['string', 'duration', 'number', 'integer'],
             ['id', 'issue', 'user.display']
           ),
           defaultValue:
@@ -765,7 +780,7 @@ export function isRelativeSpanOperationBreakdownField(field: string) {
 
 export const SPAN_OP_BREAKDOWN_FIELDS = Object.values(SpanOpBreakdown);
 
-// This list contains fields/functions that are available with performance-view feature.
+// Fields and functions available for tracing queries.
 export const TRACING_FIELDS = [
   AggregationKey.AVG,
   AggregationKey.SUM,
@@ -843,36 +858,64 @@ export const ERRORS_AGGREGATION_FUNCTIONS = [
   AggregationKey.LAST_SEEN,
 ];
 
+export const ERROR_UPSAMPLING_AGGREGATION_FUNCTIONS = [
+  AggregationKey.SAMPLE_COUNT,
+  AggregationKey.SAMPLE_EPS,
+  AggregationKey.SAMPLE_EPM,
+];
+
+export const TRANSACTIONS_AGGREGATION_FUNCTIONS = [
+  AggregationKey.COUNT,
+  AggregationKey.COUNT_IF,
+  AggregationKey.COUNT_UNIQUE,
+  AggregationKey.COUNT_MISERABLE,
+  AggregationKey.COUNT_WEB_VITALS,
+  AggregationKey.EPS,
+  AggregationKey.EPM,
+  AggregationKey.FAILURE_COUNT,
+  AggregationKey.MIN,
+  AggregationKey.MAX,
+  AggregationKey.SUM,
+  AggregationKey.ANY,
+  AggregationKey.P50,
+  AggregationKey.P75,
+  AggregationKey.P90,
+  AggregationKey.P95,
+  AggregationKey.P99,
+  AggregationKey.P100,
+  AggregationKey.PERCENTILE,
+  AggregationKey.AVG,
+  AggregationKey.APDEX,
+  AggregationKey.USER_MISERY,
+  AggregationKey.FAILURE_RATE,
+  AggregationKey.LAST_SEEN,
+];
+
 // This list contains fields/functions that are available with profiling feature.
 export const PROFILING_FIELDS: string[] = [FieldKey.PROFILE_ID];
 
-export const MEASUREMENT_PATTERN = /^measurements\.([a-zA-Z0-9-_.]+)$/;
-export const SPAN_OP_BREAKDOWN_PATTERN = /^spans\.([a-zA-Z0-9-_.]+)$/;
+const MEASUREMENT_PATTERN = /^measurements\.([\w-.]+)$/;
+const SPAN_OP_BREAKDOWN_PATTERN = /^spans\.([\w-.]+)$/;
 
 export function isMeasurement(field: string): boolean {
   return MEASUREMENT_PATTERN.test(field);
 }
 
+function isMeasurementField(field: string): field is keyof typeof MEASUREMENT_FIELDS {
+  return Object.hasOwn(MEASUREMENT_FIELDS, field);
+}
+
 export function measurementType(field: string): MeasurementType {
-  if (MEASUREMENT_FIELDS.hasOwnProperty(field)) {
-    // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
+  if (isMeasurementField(field)) {
     return MEASUREMENT_FIELDS[field].valueType as MeasurementType;
   }
 
   return FieldValueType.NUMBER;
 }
 
-export function getMeasurementSlug(field: string): string | null {
-  const results = field.match(MEASUREMENT_PATTERN);
-  if (results && results.length >= 2) {
-    return results[1]!;
-  }
-  return null;
-}
-
-const AGGREGATE_PATTERN = /^(\w+)\((.*)?\)$/;
+const AGGREGATE_PATTERN = /^(formula\.[^()]+|\w+)\((.*)\)$/;
 // Identical to AGGREGATE_PATTERN, but without the $ for newline, or ^ for start of line
-const AGGREGATE_BASE = /(\w+)\((.*)?\)/g;
+export const AGGREGATE_BASE = /(formula\.[^()]+|\w+)\((.*)\)/g;
 
 export function getAggregateArg(field: string): string | null {
   // only returns the first argument if field is an aggregate
@@ -885,13 +928,47 @@ export function getAggregateArg(field: string): string | null {
   return null;
 }
 
+function isSearchFilterArgument(value: string): boolean {
+  return value.length >= 2 && value.startsWith('`') && value.endsWith('`');
+}
+
+const IF_SUFFIX = '_if';
+
+function getBaseAggregateFromParsedFunction(result: ParsedFunction): {
+  arguments: string[];
+  name: string;
+} {
+  if (result.filter !== undefined && result.name.endsWith(IF_SUFFIX)) {
+    return {
+      name: result.name.slice(0, -IF_SUFFIX.length),
+      arguments: result.arguments.slice(1),
+    };
+  }
+
+  return {name: result.name, arguments: result.arguments};
+}
+
+/**
+ * Parse an aggregate into its name and arguments.
+ *
+ * When the first argument is backtick-wrapped, `filter` is set to the unwrapped search
+ * query. Name and arguments are left as written so Discover helpers (explode, alias,
+ * prettify) keep working unchanged:
+ * `avg_if(\`span.op:db\`,span.duration)` →
+ * `{name: 'avg_if', arguments: ['\`span.op:db\`', 'span.duration'], filter: 'span.op:db'}`.
+ * Discover style conditionals such as `count_if(span.duration,equals,300)` do not wrap
+ * their first argument in backticks, and are left untouched.
+ */
 export function parseFunction(field: string): ParsedFunction | null {
   const results = field.match(AGGREGATE_PATTERN);
-  if (results && results.length === 3) {
-    return {
-      name: results[1]!,
-      arguments: parseArguments(results[2]!),
-    };
+  if (results?.length === 3) {
+    const name = results[1]!;
+    const args = parseArguments(results[2]!);
+    const firstArgument = args[0];
+    if (isSearchFilterArgument(firstArgument ?? '') && name.endsWith(IF_SUFFIX)) {
+      return {name, arguments: args, filter: firstArgument!.slice(1, -1)};
+    }
+    return {name, arguments: args};
   }
 
   return null;
@@ -905,25 +982,35 @@ function _lookback(columnText: string, j: number, str: string) {
   return columnText.substring(j - str.length, j) === str;
 }
 
-export function parseArguments(columnText: string): string[] {
+function parseArguments(columnText: string): string[] {
   const args: string[] = [];
 
   let quoted = false;
   let inTag = false;
   let escaped = false;
+  let inFilter = false;
 
   let i = 0;
   let j = 0;
 
   while (j < columnText?.length) {
-    if (!inTag && i === j && columnText[j] === '"') {
+    if (!inFilter && !inTag && i === j && columnText[j] === '"') {
       // when we see a quote at the beginning of
       // an argument, then this is a quoted string
       quoted = true;
-    } else if (!quoted && columnText[j] === '[' && _lookback(columnText, j, 'tags')) {
+    } else if (
+      !inFilter &&
+      !quoted &&
+      columnText[j] === '[' &&
+      _lookback(columnText, j, 'tags')
+    ) {
       // when the argument begins with tags[,
       // then this is the beginning of the tag that may contain commas
       inTag = true;
+    } else if (!quoted && i === j && columnText[j] === '`') {
+      // when the argument begins with a backtick, it is a search filter for an
+      // `_if` aggregate and may contain any character other than a backtick
+      inFilter = true;
     } else if (i === j && columnText[j] === ' ') {
       // argument has leading spaces, skip over them
       i += 1;
@@ -939,6 +1026,9 @@ export function parseArguments(columnText: string): string[] {
       // when we see a non-escaped quote while inside
       // of a quoted string, we should end it
       inTag = false;
+    } else if (inFilter && columnText[j] === '`') {
+      // when we see a backtick while inside a search filter, we should end it
+      inFilter = false;
     } else if (quoted && escaped) {
       // when we are inside a quoted string and have
       // begun an escape character, we should end it
@@ -947,7 +1037,7 @@ export function parseArguments(columnText: string): string[] {
       // when we are inside a quoted string or tag and see
       // a comma, it should not be considered an
       // argument separator
-    } else if (columnText[j] === ',') {
+    } else if (!inFilter && columnText[j] === ',') {
       // when we see a comma outside of a quoted string
       // it is an argument separator
       args.push(columnText.substring(i, j).trim());
@@ -967,7 +1057,7 @@ export function parseArguments(columnText: string): string[] {
 // `|` is an invalid field character, so it is used to determine whether a field is an equation or not
 export const EQUATION_PREFIX = 'equation|';
 const EQUATION_ALIAS_PATTERN = /^equation\[(\d+)\]$/;
-export const CALCULATED_FIELD_PREFIX = 'calculated|';
+const CALCULATED_FIELD_PREFIX = 'calculated|';
 
 export function isEquation(field: string): boolean {
   return field.startsWith(EQUATION_PREFIX);
@@ -988,7 +1078,7 @@ export function stripEquationPrefix(field: string): string {
 export function getEquationAliasIndex(field: string): number {
   const results = field.match(EQUATION_ALIAS_PATTERN);
 
-  if (results && results.length === 2) {
+  if (results?.length === 2) {
     return parseInt(results[1]!, 10);
   }
   return -1;
@@ -1016,38 +1106,31 @@ export function isLegalEquationColumn(column: Column): boolean {
 
 export function generateAggregateFields(
   organization: Organization,
-  eventFields: readonly Field[] | Field[],
-  excludeFields: readonly string[] = []
+  eventFields: readonly Field[] | Field[]
 ): Field[] {
-  const functions = Object.keys(AGGREGATIONS);
   const fields = Object.values(eventFields).map(field => field.field);
-  functions.forEach(func => {
-    // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-    const parameters = AGGREGATIONS[func].parameters.map((param: any) => {
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-      const overrides = AGGREGATIONS[func].getFieldOverrides;
-      if (typeof overrides === 'undefined') {
+  Object.entries(AGGREGATIONS).forEach(([func, aggregation]) => {
+    const parameters = aggregation.parameters.map(param => {
+      const overrides = aggregation.getFieldOverrides;
+      if (overrides === undefined) {
         return param;
       }
-      return {
-        ...param,
-        ...overrides({parameter: param, organization}),
-      };
+      return {...param, ...overrides({parameter: param, organization})};
     });
 
-    if (parameters.every((param: any) => typeof param.defaultValue !== 'undefined')) {
+    if (parameters.every(param => param.defaultValue !== undefined)) {
       const newField = `${func}(${parameters
-        .map((param: any) => param.defaultValue)
+        .map(param => param.defaultValue)
         .join(',')})`;
-      if (!fields.includes(newField) && !excludeFields.includes(newField)) {
+      if (!fields.includes(newField)) {
         fields.push(newField);
       }
     }
   });
-  return fields.map(field => ({field})) as Field[];
+  return fields.map(field => ({field}));
 }
 
-export function isDerivedMetric(field: string): boolean {
+function isDerivedMetric(field: string): boolean {
   return field.startsWith(CALCULATED_FIELD_PREFIX);
 }
 
@@ -1067,19 +1150,46 @@ export function explodeFieldString(field: string, alias?: string): Column {
   const results = parseFunction(field);
 
   if (results) {
+    const args = results.arguments.map(normalizeFunctionArgument);
     return {
       kind: 'function',
-      function: [
-        results.name as AggregationKey,
-        results.arguments[0] ?? '',
-        results.arguments[1] as AggregationRefinement,
-        results.arguments[2] as AggregationRefinement,
-      ],
+      function: [results.name as AggregationKey, args[0] ?? '', ...args.slice(1)],
       alias,
     };
   }
 
   return {kind: 'field', field, alias};
+}
+
+const UNSAFE_FUNCTION_ARGUMENT = /[\s"(),]/;
+const EXPLICIT_TAG_FUNCTION_ARGUMENT = /^(?:sentry_tags|tags)\[.*\]$/;
+const MIN_SEPARATE_WORDS = 2;
+
+function isQuotedFunctionArgument(value: string): boolean {
+  return (
+    value.length >= MIN_SEPARATE_WORDS && value.startsWith('"') && value.endsWith('"')
+  );
+}
+
+function normalizeFunctionArgument(value: string): string {
+  if (!isQuotedFunctionArgument(value)) {
+    return value;
+  }
+
+  return value.slice(1, -1).replace(/\\"/g, '"');
+}
+
+function generateFunctionArgument(value: string): string {
+  if (
+    isQuotedFunctionArgument(value) ||
+    isSearchFilterArgument(value) ||
+    EXPLICIT_TAG_FUNCTION_ARGUMENT.test(value) ||
+    !UNSAFE_FUNCTION_ARGUMENT.test(value)
+  ) {
+    return value;
+  }
+
+  return `"${escapeDoubleQuotes(value)}"`;
 }
 
 export function generateFieldAsString(value: QueryFieldValue): string {
@@ -1096,8 +1206,18 @@ export function generateFieldAsString(value: QueryFieldValue): string {
   }
 
   const aggregation = value.function[0];
-  const parameters = value.function.slice(1).filter(i => i);
+  const slicedFunction = value.function.slice(1);
+  const parameters: string[] = [];
+  for (const parameter of slicedFunction) {
+    if (parameter) {
+      parameters.push(generateFunctionArgument(parameter));
+    }
+  }
   return `${aggregation}(${parameters.join(',')})`;
+}
+
+export function generateEquationFieldAsString(value: QueryFieldValue): string {
+  return generateFieldAsString(value);
 }
 
 export function explodeField(field: Field): Column {
@@ -1114,13 +1234,17 @@ export function getAggregateAlias(field: string): string {
     return field;
   }
 
-  let alias = result.name;
+  // Keep the search filter in the alias. Dropping it makes every count_if on the
+  // same column share count(span.duration)'s orderby.
+  const {name, arguments: args} = result;
 
-  if (result.arguments.length > 0) {
-    alias += '_' + result.arguments.join('_');
+  let alias = name;
+
+  if (args.length > 0) {
+    alias += '_' + args.join('_');
   }
 
-  return alias.replace(/[^\w]/g, '_').replace(/^_+/g, '').replace(/_+$/, '');
+  return alias.replace(/\W/g, '_').replace(/^_+/g, '').replace(/_+$/, '');
 }
 
 /**
@@ -1138,7 +1262,7 @@ export function isAggregateFieldOrEquation(field: string): boolean {
  * Temporary hardcoded hack to enable testing derived metrics.
  * Can be removed after we get rid of getAggregateFields
  */
-export function isNumericMetrics(field: string): boolean {
+function isNumericMetrics(field: string): boolean {
   return [
     'session.crash_free_rate',
     'session.crashed',
@@ -1148,7 +1272,7 @@ export function isNumericMetrics(field: string): boolean {
   ].includes(field);
 }
 
-export function getAggregateFields(fields: string[]): string[] {
+function getAggregateFields(fields: string[]): string[] {
   return fields.filter(
     field =>
       isAggregateField(field) || isAggregateEquation(field) || isNumericMetrics(field)
@@ -1164,36 +1288,6 @@ export function getColumnsAndAggregates(fields: string[]): {
   return {columns, aggregates};
 }
 
-export function getColumnsAndAggregatesAsStrings(fields: QueryFieldValue[]): {
-  aggregates: string[];
-  columns: string[];
-  fieldAliases: string[];
-} {
-  // TODO(dam): distinguish between metrics, derived metrics and tags
-  const aggregateFields: string[] = [];
-  const nonAggregateFields: string[] = [];
-  const fieldAliases: string[] = [];
-
-  for (const field of fields) {
-    const fieldString = generateFieldAsString(field);
-    if (field.kind === 'function' || field.kind === 'calculatedField') {
-      aggregateFields.push(fieldString);
-    } else if (field.kind === 'equation') {
-      if (isAggregateEquation(fieldString)) {
-        aggregateFields.push(fieldString);
-      } else {
-        nonAggregateFields.push(fieldString);
-      }
-    } else {
-      nonAggregateFields.push(fieldString);
-    }
-
-    fieldAliases.push(field.alias ?? '');
-  }
-
-  return {aggregates: aggregateFields, columns: nonAggregateFields, fieldAliases};
-}
-
 /**
  * Convert a function string into type it will output.
  * This is useful when you need to format values in tooltips,
@@ -1207,7 +1301,8 @@ export function aggregateOutputType(field: string | undefined): AggregationOutpu
   if (!result) {
     return 'number';
   }
-  const outputType = aggregateFunctionOutputType(result.name, result.arguments[0]);
+  const {name, arguments: args} = getBaseAggregateFromParsedFunction(result);
+  const outputType = aggregateFunctionOutputType(name, args[0]);
   if (outputType === null) {
     return 'number';
   }
@@ -1228,7 +1323,6 @@ export function aggregateFunctionOutputType(
   firstArg: string | undefined
 ): AggregationOutputType | null {
   const aggregate =
-    // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
     AGGREGATIONS[ALIASES[funcName] || funcName] ?? SESSIONS_OPERATIONS[funcName];
 
   // Attempt to use the function's outputType.
@@ -1239,23 +1333,20 @@ export function aggregateFunctionOutputType(
   // If the first argument is undefined and it is not required,
   // then we attempt to get the default value.
   if (!firstArg && aggregate?.parameters?.[0]) {
-    if (aggregate.parameters[0].required === false) {
+    if (!aggregate.parameters[0].required) {
       firstArg = aggregate.parameters[0].defaultValue;
     }
   }
 
-  if (firstArg && SESSIONS_FIELDS.hasOwnProperty(firstArg)) {
-    // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-    return SESSIONS_FIELDS[firstArg].type as AggregationOutputType;
+  if (firstArg && Object.hasOwn(SESSIONS_FIELDS, firstArg)) {
+    return SESSIONS_FIELDS[firstArg]!.type as AggregationOutputType;
   }
 
   if (firstArg && STARFISH_FIELDS[firstArg]) {
     return STARFISH_FIELDS[firstArg]!.outputType;
   }
 
-  // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
   if (STARFISH_AGGREGATION_FIELDS[funcName]) {
-    // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
     return STARFISH_AGGREGATION_FIELDS[funcName].defaultOutputType;
   }
 
@@ -1278,11 +1369,10 @@ export function aggregateFunctionOutputType(
   return null;
 }
 
-export function errorsAndTransactionsAggregateFunctionOutputType(
+export function eventsAggregateFunctionOutputType(
   funcName: string,
   firstArg: string | undefined
 ): AggregationOutputType | null {
-  // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
   const aggregate = AGGREGATIONS[ALIASES[funcName] || funcName];
 
   // Attempt to use the function's outputType.
@@ -1293,7 +1383,7 @@ export function errorsAndTransactionsAggregateFunctionOutputType(
   // If the first argument is undefined and it is not required,
   // then we attempt to get the default value.
   if (!firstArg && aggregate?.parameters?.[0]) {
-    if (aggregate.parameters[0].required === false) {
+    if (!aggregate.parameters[0].required) {
       firstArg = aggregate.parameters[0].defaultValue;
     }
   }
@@ -1317,38 +1407,10 @@ export function errorsAndTransactionsAggregateFunctionOutputType(
   return null;
 }
 
-export function sessionsAggregateFunctionOutputType(
-  funcName: string,
-  firstArg: string | undefined
-): AggregationOutputType | null {
-  // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-  const aggregate = SESSIONS_OPERATIONS[funcName];
-
-  // Attempt to use the function's outputType.
-  if (aggregate?.outputType) {
-    return aggregate.outputType;
-  }
-
-  // If the first argument is undefined and it is not required,
-  // then we attempt to get the default value.
-  if (!firstArg && aggregate?.parameters?.[0]) {
-    if (aggregate.parameters[0].required === false) {
-      firstArg = aggregate.parameters[0].defaultValue;
-    }
-  }
-
-  if (firstArg && SESSIONS_FIELDS.hasOwnProperty(firstArg)) {
-    // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-    return SESSIONS_FIELDS[firstArg].type as AggregationOutputType;
-  }
-
-  return null;
-}
-
 /**
  * Get the multi-series chart type for an aggregate function.
  */
-export function aggregateMultiPlotType(field: string): PlotType {
+export function aggregateMultiPlotType(field: string): PlotType | undefined {
   if (isEquation(field)) {
     return 'line';
   }
@@ -1357,11 +1419,11 @@ export function aggregateMultiPlotType(field: string): PlotType {
   if (!result) {
     return 'area';
   }
-  if (!AGGREGATIONS.hasOwnProperty(result.name)) {
+  const {name} = getBaseAggregateFromParsedFunction(result);
+  if (!Object.hasOwn(AGGREGATIONS, name)) {
     return 'area';
   }
-  // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-  return AGGREGATIONS[result.name].multiPlotType;
+  return AGGREGATIONS[name]!.multiPlotType;
 }
 
 function validateForNumericAggregate(
@@ -1407,14 +1469,19 @@ const alignedTypes: ColumnValueType[] = [
   'percent_change',
   'rate',
   'size',
+  'currency',
 ];
 
 export function fieldAlignment(
   columnName: string,
-  columnType?: undefined | ColumnValueType,
+  columnType?: ColumnValueType,
   metadata?: Record<string, ColumnValueType>
-): Alignments {
-  let align: Alignments = 'left';
+): ColumnAlign {
+  if (columnName === SpanFields.IS_STARRED_TRANSACTION) {
+    return 'right';
+  }
+
+  let align: ColumnAlign = 'left';
 
   if (columnType) {
     align = alignedTypes.includes(columnType) ? 'right' : 'left';
@@ -1434,7 +1501,7 @@ export function fieldAlignment(
  * Match on types that are legal to show on a timeseries chart.
  */
 export function isLegalYAxisType(match: ColumnType) {
-  return ['number', 'integer', 'duration', 'percentage'].includes(match);
+  return ['number', 'integer', 'duration', 'percentage', 'score'].includes(match);
 }
 
 export function getSpanOperationName(field: string): string | null {
@@ -1445,7 +1512,7 @@ export function getSpanOperationName(field: string): string | null {
   return null;
 }
 
-export function getColumnType(column: Column): ColumnType {
+function getColumnType(column: Column): ColumnType {
   if (column.kind === 'function') {
     const outputType = aggregateFunctionOutputType(
       column.function[0],
@@ -1480,7 +1547,7 @@ export function hasDuplicate(columnList: Column[], column: Column): boolean {
 // Search categorizations for the new `SearchQueryBuilder` component.
 // Each Insights module page will have different points of interest for searching, so use these on a case-by-case basis
 
-export const TRANSACTION_FILTERS: FilterKeySection = {
+const TRANSACTION_FILTERS: FilterKeySection = {
   value: 'transaction_event_filters',
   label: 'Event',
   children: [
@@ -1496,7 +1563,7 @@ export const TRANSACTION_FILTERS: FilterKeySection = {
   ],
 };
 
-export const USER_FILTERS: FilterKeySection = {
+const USER_FILTERS: FilterKeySection = {
   value: 'user_filters',
   label: 'User',
   children: [
@@ -1509,7 +1576,7 @@ export const USER_FILTERS: FilterKeySection = {
   ],
 };
 
-export const GEO_FILTERS: FilterKeySection = {
+const GEO_FILTERS: FilterKeySection = {
   value: 'geo_filters',
   label: 'Geo',
   children: [
@@ -1520,7 +1587,7 @@ export const GEO_FILTERS: FilterKeySection = {
   ],
 };
 
-export const HTTP_FILTERS: FilterKeySection = {
+const HTTP_FILTERS: FilterKeySection = {
   value: 'http_filters',
   label: 'HTTP',
   children: [
@@ -1531,7 +1598,7 @@ export const HTTP_FILTERS: FilterKeySection = {
   ],
 };
 
-export const WEB_VITAL_FILTERS: FilterKeySection = {
+const WEB_VITAL_FILTERS: FilterKeySection = {
   value: 'web_filters',
   label: 'Web Vitals',
   children: [
@@ -1545,7 +1612,7 @@ export const WEB_VITAL_FILTERS: FilterKeySection = {
   ],
 };
 
-export const MOBILE_VITAL_FILTERS: FilterKeySection = {
+const MOBILE_VITAL_FILTERS: FilterKeySection = {
   value: 'mobile_vitals_filters',
   label: 'Mobile Vitals',
   children: [
@@ -1565,7 +1632,7 @@ export const MOBILE_VITAL_FILTERS: FilterKeySection = {
   ],
 };
 
-export const DEVICE_FILTERS: FilterKeySection = {
+const DEVICE_FILTERS: FilterKeySection = {
   value: 'device_filters',
   label: 'Device',
   children: [
@@ -1589,7 +1656,7 @@ export const DEVICE_FILTERS: FilterKeySection = {
   ],
 };
 
-export const RELEASE_FILTERS: FilterKeySection = {
+const RELEASE_FILTERS: FilterKeySection = {
   value: 'release_filters',
   label: 'Release',
   children: [
@@ -1601,23 +1668,7 @@ export const RELEASE_FILTERS: FilterKeySection = {
   ],
 };
 
-export const STACKTRACE_FILTERS: FilterKeySection = {
-  value: 'stacktrace_filters',
-  label: 'Stacktrace',
-  children: [
-    FieldKey.STACK_ABS_PATH,
-    FieldKey.STACK_COLNO,
-    FieldKey.STACK_FILENAME,
-    FieldKey.STACK_FUNCTION,
-    FieldKey.STACK_IN_APP,
-    FieldKey.STACK_LINENO,
-    FieldKey.STACK_MODULE,
-    FieldKey.STACK_PACKAGE,
-    FieldKey.STACK_STACK_LEVEL,
-  ],
-};
-
-export const ERROR_DETAIL_FILTERS: FilterKeySection = {
+const ERROR_DETAIL_FILTERS: FilterKeySection = {
   value: 'error_detail_filters',
   label: 'Error',
   children: [
@@ -1633,23 +1684,7 @@ export const ERROR_DETAIL_FILTERS: FilterKeySection = {
   ],
 };
 
-export const MISC_FILTERS: FilterKeySection = {
-  value: 'misc_filters',
-  label: 'Misc',
-  children: [FieldKey.HAS, FieldKey.DIST],
-};
-
-export const TRANSACTION_EVENT_FILTERS: FilterKeySection = {
-  value: 'transaction_event_filters',
-  label: 'Event',
-  children: [
-    ...TRANSACTION_FILTERS.children,
-    ...HTTP_FILTERS.children,
-    ...RELEASE_FILTERS.children,
-  ],
-};
-
-export const ERROR_EVENT_FILTERS: FilterKeySection = {
+const ERROR_EVENT_FILTERS: FilterKeySection = {
   value: 'error_event_filters',
   label: 'Event',
   children: [
@@ -1659,7 +1694,7 @@ export const ERROR_EVENT_FILTERS: FilterKeySection = {
   ],
 };
 
-export const COMBINED_EVENT_FILTERS: FilterKeySection = {
+const COMBINED_EVENT_FILTERS: FilterKeySection = {
   value: 'combined_event_filters',
   label: 'Event',
   children: [
@@ -1670,7 +1705,7 @@ export const COMBINED_EVENT_FILTERS: FilterKeySection = {
   ],
 };
 
-export const USER_CONTEXT_FILTERS: FilterKeySection = {
+const USER_CONTEXT_FILTERS: FilterKeySection = {
   value: 'user_context_filters',
   label: 'User',
   children: [
@@ -1680,7 +1715,7 @@ export const USER_CONTEXT_FILTERS: FilterKeySection = {
   ],
 };
 
-export const PERFORMANCE_FILTERS: FilterKeySection = {
+const PERFORMANCE_FILTERS: FilterKeySection = {
   value: 'performance_filters',
   label: 'Performance',
   children: [...WEB_VITAL_FILTERS.children, ...MOBILE_VITAL_FILTERS.children],
@@ -1708,19 +1743,60 @@ export const COMBINED_DATASET_FILTER_KEY_SECTIONS: FilterKeySection[] = [
 // will take in a project platform key, and output only the relevant filter key sections.
 // This way, users will not be suggested mobile fields for a backend transaction, for example.
 
-export const TYPED_TAG_KEY_RE = /tags\[([^\s]*),([^\s]*)\]/;
-
-export function classifyTagKey(key: string): FieldKind {
-  const result = key.match(TYPED_TAG_KEY_RE);
-  return result?.[2] === 'number' ? FieldKind.MEASUREMENT : FieldKind.TAG;
-}
-
-export function prettifyTagKey(key: string): string {
-  const result = key.match(TYPED_TAG_KEY_RE);
-  return result?.[1] ?? key;
-}
-
 export function prettifyParsedFunction(func: ParsedFunction) {
-  const args = func.arguments.map(prettifyTagKey);
+  // special case for `count(span.duration)` as we want to say `count(spans)`
+  if (
+    func.name === 'count' &&
+    func.arguments.length === 1 &&
+    func.arguments[0] === 'span.duration'
+  ) {
+    return 'count(spans)';
+  }
+
+  if (
+    func.name === 'count' &&
+    func.arguments.length === 1 &&
+    func.arguments[0] === 'message'
+  ) {
+    return 'count(logs)';
+  }
+
+  // special case for trace metrics format: function(value,metricName,metricType,unit)
+  // display as function(metricName). `_if` aggregates keep their leading filter.
+  const filterArg = func.filter === undefined ? undefined : func.arguments[0];
+  const metricArgs = filterArg === undefined ? func.arguments : func.arguments.slice(1);
+  if (metricArgs.length === 4) {
+    const [attribute = '', metricName = ''] = metricArgs;
+    const filter =
+      filterArg === undefined ? '' : `${prettifyFunctionArgument(filterArg)},`;
+    if (attribute === 'value') {
+      return `${func.name}(${filter}${prettifyTagKey(metricName)})`;
+    }
+    // aggregates that read a virtual metric's attribute, e.g.
+    // avg(tags[score.ratio.lcp,percentage],browser.web_vital.lcp,distribution,millisecond),
+    // display as function(virtualMetricName)
+    const virtualMetricName = findVirtualTraceMetricName(attribute, metricName);
+    if (virtualMetricName) {
+      return `${func.name}(${filter}${virtualMetricName})`;
+    }
+  }
+
+  const args = func.arguments.map(prettifyFunctionArgument);
   return `${func.name}(${args.join(',')})`;
+}
+
+/**
+ * Prettify a function argument for display. Search-filter args (backtick-wrapped)
+ * must not go through {@link prettifyTagKey} directly — that regex is unanchored and
+ * would collapse `` `tags[Limit,number]:>5` `` to `Limit`. Instead, rewrite typed tag
+ * keys inside the filter while keeping the rest of the query intact.
+ */
+function prettifyFunctionArgument(arg: string): string {
+  if (isSearchFilterArgument(arg)) {
+    const filter = arg
+      .slice(1, -1)
+      .replace(/tags\[(\S*),(\S*)\]/g, match => prettifyTagKey(match));
+    return `\`${filter}\``;
+  }
+  return prettifyTagKey(arg);
 }

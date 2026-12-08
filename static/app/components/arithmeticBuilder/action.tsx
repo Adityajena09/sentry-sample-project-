@@ -1,17 +1,14 @@
 import {useCallback, useMemo, useState} from 'react';
 import type {Key} from '@react-types/shared';
 
-import {Expression} from 'sentry/components/arithmeticBuilder/expression';
-import type {Token} from 'sentry/components/arithmeticBuilder/token';
-import {defined} from 'sentry/utils';
+import {defined} from 'sentry/utils/defined';
 
-type ArithmeticBuilderUpdateResetFocusOverrideAction = {
-  type: 'RESET_FOCUS_OVERRIDE';
-};
+import {Expression} from './expression';
+import type {Token} from './token';
 
-export type FocusOverride = {
-  itemKey: Key;
-};
+type ArithmeticBuilderUpdateResetFocusOverrideAction = {type: 'RESET_FOCUS_OVERRIDE'};
+
+export type FocusOverride = {itemKey: Key};
 
 type ArithmeticBuilderDeleteAction = {
   token: Token;
@@ -49,71 +46,72 @@ function isArithmeticBuilderReplaceAction(
   return action.type === 'REPLACE_TOKEN';
 }
 
-export interface ArithmeticBuilderState {
-  expression: string;
-  focusOverride: FocusOverride | null;
-}
-
 interface UseArithmeticBuilderActionOptions {
   initialExpression: string;
+  references?: Set<string>;
   updateExpression?: (expression: Expression) => void;
 }
 
 export function useArithmeticBuilderAction({
   initialExpression,
+  references,
   updateExpression,
 }: UseArithmeticBuilderActionOptions): {
   dispatch: (action: ArithmeticBuilderAction) => void;
-  state: {
-    expression: Expression;
-    focusOverride: FocusOverride | null;
-  };
+  state: {expression: Expression; focusOverride: FocusOverride | null};
 } {
-  const [expression, setExpression] = useState(() => new Expression(initialExpression));
+  const [expressionString, setExpressionString] = useState(initialExpression);
+  const [prevInitialExpression, setPrevInitialExpression] = useState(initialExpression);
+  if (prevInitialExpression !== initialExpression) {
+    setPrevInitialExpression(initialExpression);
+    setExpressionString(initialExpression);
+  }
   const [focusOverride, setFocusOverride] = useState<FocusOverride | null>(null);
+
+  // Recreate the Expression when the string or references change because
+  // a reference change may invalidate some of the current references and turn
+  // them into free text tokens.
+  const expression = useMemo(
+    () => new Expression(expressionString, references),
+    [expressionString, references]
+  );
 
   const dispatch = useCallback(
     (action: ArithmeticBuilderAction) => {
       if (isArithmeticBuilderUpdateResetFocusOverrideAction(action)) {
         setFocusOverride(null);
       } else if (isArithmeticBuilderDeleteAction(action)) {
-        const newExpression = deleteToken(expression.text, action);
-        updateExpression?.(newExpression);
-        setExpression(newExpression);
+        const newText = deleteTokenText(expressionString, action);
+        setExpressionString(newText);
+        updateExpression?.(new Expression(newText, references));
         if (defined(action.focusOverride)) {
           setFocusOverride(action.focusOverride);
         }
       } else if (isArithmeticBuilderReplaceAction(action)) {
-        const newExpression = replaceToken(expression.text, action);
-        updateExpression?.(newExpression);
-        setExpression(newExpression);
+        const newText = replaceTokenText(expressionString, action);
+        setExpressionString(newText);
+        updateExpression?.(new Expression(newText, references));
         if (defined(action.focusOverride)) {
           setFocusOverride(action.focusOverride);
         }
       }
     },
-    [expression.text, updateExpression]
+    [expressionString, references, updateExpression]
   );
 
-  const state = useMemo(
-    () => ({
-      expression,
-      focusOverride,
-    }),
-    [expression, focusOverride]
-  );
+  const state = useMemo(() => ({expression, focusOverride}), [expression, focusOverride]);
 
   return {state, dispatch};
 }
 
-function deleteToken(text: string, action: ArithmeticBuilderDeleteAction) {
+function deleteTokenText(text: string, action: ArithmeticBuilderDeleteAction): string {
   const [head, tail] = queryHeadTail(text, action.token);
-  return new Expression(removeExcessWhitespaceFromParts(head, tail));
+  return removeExcessWhitespaceFromParts(head, tail);
 }
 
-function replaceToken(text: string, action: ArithmeticBuilderReplaceAction) {
+function replaceTokenText(text: string, action: ArithmeticBuilderReplaceAction): string {
   const [head, tail] = queryHeadTail(text, action.token);
-  return new Expression(removeExcessWhitespaceFromParts(head, action.text, tail));
+  return removeExcessWhitespaceFromParts(head, action.text, tail);
 }
 
 function queryHeadTail(expression: string, token: Token): [string, string] {

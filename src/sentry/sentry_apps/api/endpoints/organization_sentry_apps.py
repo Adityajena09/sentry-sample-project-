@@ -1,4 +1,5 @@
 from drf_spectacular.utils import extend_schema
+from rest_framework.exceptions import ParseError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -24,13 +25,15 @@ from sentry.sentry_apps.models.sentry_app import SentryApp
 @extend_schema(tags=["Integration"])
 @control_silo_endpoint
 class OrganizationSentryAppsEndpoint(ControlSiloOrganizationEndpoint):
-    owner = ApiOwner.ECOSYSTEM
+    owner = ApiOwner.INTEGRATION_PLATFORM
     publish_status = {
         "GET": ApiPublishStatus.PUBLIC,
     }
+    project_scope = {"GET": "org-metadata"}
 
     @extend_schema(
-        operation_id="Retrieve the custom integrations created by an organization",
+        operation_id="listOrganizationSentryApps",
+        summary="Retrieve the custom integrations created by an organization",
         parameters=[
             GlobalParams.ORG_ID_OR_SLUG,
         ],
@@ -46,7 +49,7 @@ class OrganizationSentryAppsEndpoint(ControlSiloOrganizationEndpoint):
         request: Request,
         organization_context: RpcUserOrganizationContext,
         organization: RpcOrganization,
-    ) -> Response:
+    ) -> Response[list[SentryAppSerializerResponse]]:
         """
         Retrieve the custom integrations for an organization
         """
@@ -54,7 +57,11 @@ class OrganizationSentryAppsEndpoint(ControlSiloOrganizationEndpoint):
 
         status = request.GET.get("status")
         if status is not None:
-            queryset = queryset.filter(status=SentryAppStatus.as_int(status))
+            try:
+                app_status = SentryAppStatus.as_int(status)
+            except ValueError:
+                raise ParseError("Invalid status")
+            queryset = queryset.filter(status=app_status)
 
         return self.paginate(
             request=request,

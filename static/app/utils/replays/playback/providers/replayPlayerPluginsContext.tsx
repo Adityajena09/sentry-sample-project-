@@ -1,11 +1,11 @@
 import {createContext, useCallback, useContext} from 'react';
-import type {eventWithTime, ReplayPlugin} from '@sentry-internal/rrweb';
+import type {eventWithTime, ReplayPlugin} from '@sentry/rrweb';
 
-import {CanvasReplayerPlugin} from 'sentry/components/replays/canvasReplayerPlugin';
+import {canvasReplayerPlugin} from 'sentry/components/replays/canvasReplayerPlugin';
 import type {Organization} from 'sentry/types/organization';
-import useOrganization from 'sentry/utils/useOrganization';
+import {useOrganization} from 'sentry/utils/useOrganization';
 
-const context = createContext<(events: eventWithTime[]) => ReplayPlugin[]>(() => []);
+const Context = createContext<(events: eventWithTime[]) => ReplayPlugin[]>(() => []);
 
 export function ReplayPlayerPluginsContextProvider({
   children,
@@ -21,13 +21,13 @@ export function ReplayPlayerPluginsContextProvider({
     [organization]
   );
 
-  return <context.Provider value={getter}>{children}</context.Provider>;
+  return <Context value={getter}>{children}</Context>;
 }
 
 export function useReplayPlayerPlugins() {
-  return useContext(context);
+  return useContext(Context);
 }
 
 function getPlugins(_organization: Organization, events: eventWithTime[]) {
-  return [CanvasReplayerPlugin(events)];
+  return [canvasReplayerPlugin(events)];
 }

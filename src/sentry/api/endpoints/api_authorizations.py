@@ -9,6 +9,7 @@ from sentry.api.base import Endpoint, control_silo_endpoint
 from sentry.api.paginator import OffsetPaginator
 from sentry.api.permissions import SentryIsAuthenticated
 from sentry.api.serializers import serialize
+from sentry.auth.principal import is_owned_by_acting_user
 from sentry.hybridcloud.models.outbox import outbox_context
 from sentry.models.apiapplication import ApiApplicationStatus
 from sentry.models.apiauthorization import ApiAuthorization
@@ -22,13 +23,16 @@ class ApiAuthorizationsEndpoint(Endpoint):
         "DELETE": ApiPublishStatus.PRIVATE,
         "GET": ApiPublishStatus.PRIVATE,
     }
-    owner = ApiOwner.ENTERPRISE
+    owner = ApiOwner.FOUNDATIONS
     authentication_classes = (SessionAuthentication,)
     permission_classes = (SentryIsAuthenticated,)
 
     def get(self, request: Request) -> Response:
+        if not request.user.is_authenticated:
+            return Response(status=400)
+
         queryset = ApiAuthorization.objects.filter(
-            user_id=request.user.id, application__status=ApiApplicationStatus.active
+            is_owned_by_acting_user(request.user), application__status=ApiApplicationStatus.active
         ).select_related("application")
 
         return self.paginate(
@@ -40,20 +44,23 @@ class ApiAuthorizationsEndpoint(Endpoint):
         )
 
     def delete(self, request: Request) -> Response:
+        if not request.user.is_authenticated:
+            return Response(status=400)
+
         authorization = request.data.get("authorization")
         if not authorization:
             return Response({"authorization": ""}, status=400)
 
         try:
             api_authorization = ApiAuthorization.objects.get(
-                user_id=request.user.id, id=authorization
+                is_owned_by_acting_user(request.user), id=authorization
             )
         except ApiAuthorization.DoesNotExist:
             return Response(status=404)
 
         with outbox_context(transaction.atomic(using=router.db_for_write(ApiToken)), flush=False):
             for token in ApiToken.objects.filter(
-                user_id=request.user.id,
+                is_owned_by_acting_user(request.user),
                 application=api_authorization.application_id,
                 scoping_organization_id=api_authorization.organization_id,
             ):
@@ -63,7 +70,7 @@ class ApiAuthorizationsEndpoint(Endpoint):
         # that may not have been exchanged for a token yet
         with outbox_context(transaction.atomic(using=router.db_for_write(ApiGrant)), flush=False):
             for grant in ApiGrant.objects.filter(
-                user_id=request.user.id,
+                is_owned_by_acting_user(request.user),
                 application=api_authorization.application_id,
                 organization_id=api_authorization.organization_id,
             ):

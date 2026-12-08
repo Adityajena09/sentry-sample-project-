@@ -1,40 +1,35 @@
-import {Fragment, useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {css, useTheme} from '@emotion/react';
 import styled from '@emotion/styled';
-import {AnimatePresence, motion} from 'framer-motion';
+import {IconCheckmark} from '@sentry/icons/checkmark';
+import {IconChevron} from '@sentry/icons/chevron';
+import {IconNot} from '@sentry/icons/not';
 import partition from 'lodash/partition';
 
-import {openHelpSearchModal} from 'sentry/actionCreators/modal';
+import {Alert} from '@sentry/scraps/alert';
+import {Button, LinkButton} from '@sentry/scraps/button';
+import {Container, Flex, Grid, Stack, type GridProps} from '@sentry/scraps/layout';
+import {Text} from '@sentry/scraps/text';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
 import {navigateTo} from 'sentry/actionCreators/navigation';
-import {updateOnboardingTask} from 'sentry/actionCreators/onboardingTasks';
-import {Chevron} from 'sentry/components/chevron';
-import {Button} from 'sentry/components/core/button';
-import {DropdownMenu} from 'sentry/components/dropdownMenu';
-import InteractionStateLayer from 'sentry/components/interactionStateLayer';
-import {useOnboardingTasks} from 'sentry/components/onboardingWizard/useOnboardingTasks';
-import {findCompleteTasks, taskIsDone} from 'sentry/components/onboardingWizard/utils';
-import ProgressRing from 'sentry/components/progressRing';
-import {Tooltip} from 'sentry/components/tooltip';
-import {
-  IconCheckmark,
-  IconChevron,
-  IconClose,
-  IconNot,
-  IconSupport,
-  IconSync,
-} from 'sentry/icons';
+import {InteractionStateLayer} from 'sentry/components/interactionStateLayer';
+import {useMutateOnboardingTasks} from 'sentry/components/onboarding/useMutateOnboardingTasks';
+import {ProgressRing} from 'sentry/components/progressRing';
 import {t, tct} from 'sentry/locale';
-import ConfigStore from 'sentry/stores/configStore';
-import DemoWalkthroughStore from 'sentry/stores/demoWalkthroughStore';
-import {space} from 'sentry/styles/space';
-import {type OnboardingTask, OnboardingTaskKey} from 'sentry/types/onboarding';
+import {OnboardingTaskKey, type OnboardingTask} from 'sentry/types/onboarding';
 import {trackAnalytics} from 'sentry/utils/analytics';
 import {isDemoModeActive} from 'sentry/utils/demoMode';
-import testableTransition from 'sentry/utils/testableTransition';
-import useApi from 'sentry/utils/useApi';
+import {DemoTour, useDemoTours} from 'sentry/utils/demoMode/demoTours';
+import {updateDemoWalkthroughTask} from 'sentry/utils/demoMode/guides';
 import {useLocalStorageState} from 'sentry/utils/useLocalStorageState';
-import useOrganization from 'sentry/utils/useOrganization';
-import useRouter from 'sentry/utils/useRouter';
+import {useLocation} from 'sentry/utils/useLocation';
+import {useNavigate} from 'sentry/utils/useNavigate';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useNavigationTour} from 'sentry/views/navigation/navigationTour';
+
+import {useOnboardingTasks} from './useOnboardingTasks';
+import {findCompleteTasks, taskIsDone} from './utils';
 
 /**
  * How long (in ms) to delay before beginning to mark tasks complete
@@ -62,10 +57,7 @@ function groupTasksByCompletion(tasks: OnboardingTask[]) {
   const [completedTasks, incompletedTasks] = partition(tasks, task =>
     findCompleteTasks(task)
   );
-  return {
-    completedTasks,
-    incompletedTasks,
-  };
+  return {completedTasks, incompletedTasks};
 }
 
 interface TaskCardProps {
@@ -73,6 +65,7 @@ interface TaskCardProps {
   title: React.ReactNode;
   actions?: React.ReactNode;
   className?: string;
+  columns?: GridProps['columns'];
   description?: React.ReactNode;
   onClick?: (e: React.MouseEvent) => void;
 }
@@ -84,72 +77,58 @@ function TaskCard({
   actions,
   onClick,
   className,
+  columns = '22px minmax(0, 1fr) max-content',
 }: TaskCardProps) {
   return (
     <TaskCardWrapper
+      position="relative"
+      columns={columns}
+      gap="lg"
+      radius="md"
+      padding="md"
       role={onClick ? 'button' : undefined}
       onClick={onClick}
       className={className}
     >
       {onClick && <InteractionStateLayer />}
-      <TaskCardIcon>{icon}</TaskCardIcon>
+      <Flex justify="center" align="center" height="20px">
+        {icon}
+      </Flex>
       <TaskCardDescription>
         {title}
         {description && <p>{description}</p>}
       </TaskCardDescription>
-      <TaskCardActions>{actions}</TaskCardActions>
+      <Grid align="start" gap="md" autoColumns="max-content" flow="column">
+        {actions}
+      </Grid>
     </TaskCardWrapper>
   );
 }
 
 interface TaskStatusIconProps {
-  status: 'complete' | 'inProgress' | 'skipped' | 'pending';
-  progress?: number;
+  status?: 'complete' | 'skipped';
   tooltipText?: string;
 }
 
-function TaskStatusIcon({status, tooltipText, progress}: TaskStatusIconProps) {
+function TaskStatusIcon({status, tooltipText}: TaskStatusIconProps) {
   const theme = useTheme();
-
-  const progressValue = progress ?? 0;
-
   return (
     <Tooltip title={tooltipText} disabled={!tooltipText} containerDisplayMode="flex">
       {status === 'complete' ? (
         <IconCheckmark
           data-test-id="task-status-icon-complete"
           css={css`
-            color: ${theme.success};
-            height: ${theme.fontSizeLarge};
-            width: ${theme.fontSizeLarge};
+            color: ${theme.tokens.content.accent};
           `}
-          isCircled
+          size="sm"
         />
-      ) : status === 'skipped' ? (
+      ) : (
         <IconNot
           data-test-id="task-status-icon-skipped"
           css={css`
-            color: ${theme.disabled};
-            height: ${theme.fontSizeLarge};
-            width: ${theme.fontSizeLarge};
+            color: ${theme.tokens.content.accent};
           `}
-        />
-      ) : status === 'pending' ? (
-        <IconSync
-          data-test-id="task-status-icon-pending"
-          css={css`
-            color: ${theme.pink400};
-            height: ${theme.fontSizeLarge};
-            width: ${theme.fontSizeLarge};
-          `}
-        />
-      ) : (
-        <ProgressRing
-          data-test-id="task-status-icon-progress"
-          value={progressValue * 100}
-          progressEndcaps="round"
-          size={16}
-          barWidth={2}
+          size="sm"
         />
       )}
     </Tooltip>
@@ -162,103 +141,55 @@ interface SkipConfirmationProps {
 }
 
 function SkipConfirmation({onConfirm, onDismiss}: SkipConfirmationProps) {
-  const organization = useOrganization();
-  const theme = useTheme();
-
   return (
-    <SkipConfirmationWrapper>
-      <TaskCard
-        title={t('Not sure what to do? We’re here for you!')}
-        icon={
-          <IconChevron
-            direction="up"
-            css={css`
-              color: ${theme.disabled};
-              height: ${theme.fontSizeLarge};
-              width: ${theme.fontSizeLarge};
-            `}
-            isCircled
-          />
-        }
-        actions={
-          <Fragment>
+    <Alert variant="info">
+      <Stack gap="md">
+        {t("Not sure what to do? We're here for you!")}
+        <Flex justify="between" gap="xs" flex={1}>
+          <LinkButton external href="https://sentry.io/support/" size="xs">
+            {t('Contact Support')}
+          </LinkButton>
+          <Grid flow="column" align="center" gap="xs">
             <Button
-              borderless
-              size="zero"
-              aria-label={t('Just Skip')}
-              title={t('Just Skip')}
-              icon={<IconClose color="gray300" isCircled />}
-              onClick={event => {
-                event.stopPropagation();
-                onConfirm();
-              }}
-            />
-            <DropdownMenu
-              position="top-start"
-              triggerProps={{
-                'aria-label': t('Help'),
-                title: t('Help'),
-                icon: <IconSupport color="gray300" />,
-                showChevron: false,
-                size: 'zero',
-                borderless: true,
-              }}
-              items={[
-                {
-                  key: 'search',
-                  label: t('Search Support, Docs and More'),
-                  onAction() {
-                    openHelpSearchModal({organization});
-                  },
-                },
-                {
-                  key: 'help',
-                  label: t('Visit Help Center'),
-                  // TODO(Telemetry): Make it open in a new tab
-                  to: 'https://sentry.zendesk.com/hc/en-us',
-                },
-                {
-                  key: 'discord',
-                  label: t('Join our Discord'),
-                  to: 'https://discord.com/invite/sentry',
-                },
-                {
-                  key: 'support',
-                  label: t('Contact Support'),
-                  to: `mailto:${ConfigStore.get('supportEmail')}`,
-                },
-              ]}
-            />
-            <Button
-              borderless
-              size="zero"
-              aria-label={t('Dismiss Skip')}
-              title={t('Dismiss Skip')}
-              icon={<IconClose color="gray300" />}
               onClick={event => {
                 event.stopPropagation();
                 onDismiss();
               }}
-            />
-          </Fragment>
-        }
-      />
-    </SkipConfirmationWrapper>
+              size="xs"
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              onClick={event => {
+                event.stopPropagation();
+                onConfirm();
+              }}
+              size="xs"
+            >
+              {t('Just Skip')}
+            </Button>
+          </Grid>
+        </Flex>
+      </Stack>
+    </Alert>
   );
 }
 
 interface TaskProps {
   hidePanel: () => void;
   task: OnboardingTask;
-  completed?: boolean;
-  showWaitingIndicator?: boolean;
 }
 
-function Task({task, hidePanel, showWaitingIndicator}: TaskProps) {
-  const api = useApi();
+function Task({task, hidePanel}: TaskProps) {
   const organization = useOrganization();
-  const router = useRouter();
+  const mutateOnboardingTasks = useMutateOnboardingTasks();
+  const navigate = useNavigate();
+  const location = useLocation();
   const [showSkipConfirmation, setShowSkipConfirmation] = useState(false);
+
+  const tours = useDemoTours();
+  const sidebarTour = useNavigationTour();
 
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
@@ -272,7 +203,16 @@ function Task({task, hidePanel, showWaitingIndicator}: TaskProps) {
       e.stopPropagation();
 
       if (isDemoModeActive()) {
-        DemoWalkthroughStore.activateGuideAnchor(task.task);
+        if (task.task === OnboardingTaskKey.PERFORMANCE_GUIDE) {
+          tours?.[DemoTour.PERFORMANCE]?.startTour();
+        } else if (task.task === OnboardingTaskKey.SIDEBAR_GUIDE) {
+          // Demo mode uses existing sidebar tour
+          sidebarTour.startTour();
+        } else if (task.task === OnboardingTaskKey.RELEASE_GUIDE) {
+          tours?.[DemoTour.RELEASES]?.startTour();
+        } else if (task.task === OnboardingTaskKey.ISSUE_GUIDE) {
+          tours?.[DemoTour.ISSUES]?.startTour();
+        }
       }
 
       if (task.actionType === 'external') {
@@ -280,7 +220,7 @@ function Task({task, hidePanel, showWaitingIndicator}: TaskProps) {
       }
 
       if (task.actionType === 'action') {
-        task.action(router);
+        task.action({navigate, location});
       }
 
       if (task.actionType === 'app') {
@@ -290,106 +230,93 @@ function Task({task, hidePanel, showWaitingIndicator}: TaskProps) {
         // Add referrer to all links
         to = {...to, query: {...to.query, referrer: 'onboarding_task'}};
 
-        navigateTo(to, router);
+        navigateTo(to, navigate, location);
       }
       hidePanel();
     },
-    [task, organization, router, hidePanel]
+    [task, organization, navigate, location, hidePanel, tours, sidebarTour]
   );
 
-  const handleMarkSkipped = useCallback(
-    (taskKey: OnboardingTaskKey) => {
-      trackAnalytics('quick_start.task_card_clicked', {
-        organization,
-        todo_id: task.task,
-        todo_title: task.title,
-        action: 'skipped',
-      });
-      updateOnboardingTask(api, organization, {
-        task: taskKey,
-        status: 'skipped',
-        completionSeen: true,
-      });
-    },
-    [task, organization, api]
-  );
+  const handleMarkSkipped = () => {
+    // all demos tasks are not skippable,
+    // so this apply for the quick start only.
+    // Adding this check here just in case it changes in the future
+    if (isDemoModeActive()) {
+      return;
+    }
+
+    trackAnalytics('quick_start.task_card_clicked', {
+      organization,
+      todo_id: task.task,
+      todo_title: task.title,
+      action: 'skipped',
+    });
+
+    mutateOnboardingTasks.mutate([
+      {task: task.task, status: 'skipped', completionSeen: true},
+    ]);
+  };
 
   const iconTooltipText = useMemo(() => {
     switch (task.status) {
       case 'complete':
         return t('Task completed');
-      case 'pending':
-        return task.pendingTitle ?? t('Task in progress\u2026');
       case 'skipped':
         return t('Task skipped');
       default:
-        return undefined;
+        return;
     }
-  }, [task.status, task.pendingTitle]);
+  }, [task.status]);
+
+  if (task.status === 'complete' || task.status === 'skipped') {
+    return (
+      <TaskWrapper
+        css={css`
+          opacity: 50%;
+        `}
+      >
+        <TaskCard
+          columns="subgrid"
+          icon={<TaskStatusIcon status={task.status} tooltipText={iconTooltipText} />}
+          description={task.description}
+          title={<strong>{<s>{task.title}</s>}</strong>}
+        />
+      </TaskWrapper>
+    );
+  }
 
   return (
-    <TaskWrapper
-      initial
-      animate="animate"
-      layout={showSkipConfirmation ? false : true}
-      variants={{
-        initial: {
-          opacity: 0,
-          y: 40,
-        },
-        animate: {
-          opacity: 1,
-          y: 0,
-          transition: testableTransition({
-            delay: 0.8,
-            when: 'beforeChildren',
-            staggerChildren: 0.3,
-          }),
-        },
-      }}
-    >
+    <TaskWrapper>
       <TaskCard
-        onClick={
-          task.status === 'complete' || task.status === 'skipped'
-            ? undefined
-            : handleClick
+        columns="subgrid"
+        onClick={handleClick}
+        icon={
+          task.skippable ? (
+            <Button
+              icon={<IconNot size="sm" variant="muted" />}
+              aria-label={t('Skip Task')}
+              onClick={event => {
+                event.stopPropagation();
+                setShowSkipConfirmation(!showSkipConfirmation);
+              }}
+              size="zero"
+              variant="transparent"
+              tooltipProps={{title: t('Skip Task')}}
+            />
+          ) : undefined
         }
-        icon={<TaskStatusIcon status={task.status} tooltipText={iconTooltipText} />}
         description={task.description}
         title={<strong>{task.title}</strong>}
         actions={
-          task.status === 'complete' || task.status === 'skipped' ? undefined : (
-            <TaskActions>
-              {task.skippable && (
-                <Button
-                  borderless
-                  size="zero"
-                  aria-label={t('Skip Task')}
-                  title={t('Skip Task')}
-                  icon={<IconClose color="gray300" isCircled />}
-                  onClick={event => {
-                    event.stopPropagation();
-                    setShowSkipConfirmation(!showSkipConfirmation);
-                  }}
-                  css={css`
-                    /* If the pulsing indicator is active, the close button
-                        * should be above it so it's clickable.
-                        */
-                    z-index: 1;
-                  `}
-                />
-              )}
-              {task.SupplementComponent && showWaitingIndicator && (
-                <task.SupplementComponent task={task} />
-              )}
-            </TaskActions>
-          )
+          <Flex justify="center" align="center" width="24px" height="100%">
+            <IconChevron direction="right" size="xs" variant="muted" />
+          </Flex>
         }
       />
       {showSkipConfirmation && (
         <SkipConfirmation
           onConfirm={() => {
-            handleMarkSkipped(task.task);
+            handleMarkSkipped();
             setShowSkipConfirmation(false);
           }}
           onDismiss={() => setShowSkipConfirmation(false)}
@@ -401,19 +328,18 @@ function Task({task, hidePanel, showWaitingIndicator}: TaskProps) {
 
 interface ExpandedTaskGroupProps {
   hidePanel: () => void;
-  sortedTasks: OnboardingTask[];
-  taskKeyForWaitingIndicator: OnboardingTaskKey | undefined;
+  tasks: OnboardingTask[];
 }
 
-function ExpandedTaskGroup({
-  sortedTasks,
-  hidePanel,
-  taskKeyForWaitingIndicator,
-}: ExpandedTaskGroupProps) {
-  const api = useApi();
-  const organization = useOrganization();
+function ExpandedTaskGroup({tasks, hidePanel}: ExpandedTaskGroupProps) {
+  const mutateOnboardingTasks = useMutateOnboardingTasks();
 
   const markCompletionTimeout = useRef<number | undefined>(undefined);
+
+  const unseenDoneTasks = useMemo(
+    () => tasks.filter(task => taskIsDone(task) && !task.completionSeen),
+    [tasks]
+  );
 
   function completionTimeout(time: number): Promise<void> {
     window.clearTimeout(markCompletionTimeout.current);
@@ -423,51 +349,43 @@ function ExpandedTaskGroup({
   }
 
   const markTasksAsSeen = useCallback(() => {
-    const unseenDoneTasks = sortedTasks
+    const tasksToMarkComplete = tasks
       .filter(task => taskIsDone(task) && !task.completionSeen)
-      .map(task => task.task);
+      .map(task => ({...task, completionSeen: true}));
 
-    for (const unseenDoneTask of unseenDoneTasks) {
-      updateOnboardingTask(api, organization, {
-        task: unseenDoneTask,
-        completionSeen: true,
-      });
+    if (isDemoModeActive()) {
+      for (const task of tasksToMarkComplete) {
+        updateDemoWalkthroughTask(task);
+      }
+    } else {
+      mutateOnboardingTasks.mutate(tasksToMarkComplete);
     }
-  }, [api, organization, sortedTasks]);
+  }, [mutateOnboardingTasks, tasks]);
 
-  const markSeenOnOpen = useCallback(
-    async function () {
-      // Add a minor delay to marking tasks complete to account for the animation
-      // opening of the group
-      await completionTimeout(INITIAL_MARK_COMPLETE_TIMEOUT);
-      markTasksAsSeen();
-    },
-    [markTasksAsSeen]
-  );
+  const markSeenOnOpen = useCallback(async () => {
+    // Add a minor delay to marking tasks complete to account for the animation
+    // opening of the group
+    await completionTimeout(INITIAL_MARK_COMPLETE_TIMEOUT);
+    markTasksAsSeen();
+    // oxlint-disable-next-line react/memo-dependencies
+  }, [markTasksAsSeen]);
 
   useEffect(() => {
-    markSeenOnOpen();
+    if (unseenDoneTasks.length > 0) {
+      markSeenOnOpen();
+    }
+
     return () => {
       window.clearTimeout(markCompletionTimeout.current);
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [unseenDoneTasks, markSeenOnOpen]);
 
   return (
-    <Fragment>
-      <hr />
-      <TaskGroupBody>
-        <AnimatePresence initial={false}>
-          {sortedTasks.map(sortedTask => (
-            <Task
-              key={sortedTask.task}
-              task={sortedTask}
-              hidePanel={hidePanel}
-              showWaitingIndicator={taskKeyForWaitingIndicator === sortedTask.task}
-            />
-          ))}
-        </AnimatePresence>
-      </TaskGroupBody>
-    </Fragment>
+    <TaskGroupBody>
+      {tasks.map(task => (
+        <Task key={task.task} task={task} hidePanel={hidePanel} />
+      ))}
+    </TaskGroupBody>
   );
 }
 
@@ -477,7 +395,7 @@ interface TaskGroupProps {
    */
   group: 'getting_started' | 'beyond_basics';
   hidePanel: () => void;
-  taskKeyForWaitingIndicator: OnboardingTaskKey | undefined;
+  separator: boolean;
   tasks: OnboardingTask[];
   title: string;
   expanded?: boolean;
@@ -488,14 +406,15 @@ function TaskGroup({
   title,
   tasks,
   expanded,
+  separator,
   hidePanel,
-  taskKeyForWaitingIndicator,
   toggleable = true,
   group,
 }: TaskGroupProps) {
+  const theme = useTheme();
   const organization = useOrganization();
   const [isExpanded, setIsExpanded] = useState(expanded);
-  const {completedTasks, incompletedTasks} = groupTasksByCompletion(tasks);
+  const {completedTasks} = groupTasksByCompletion(tasks);
 
   const [taskGroupComplete, setTaskGroupComplete] = useLocalStorageState(
     `quick-start:${organization.slug}:${group}-completed`,
@@ -507,6 +426,7 @@ function TaskGroup({
   }, [tasks]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-you-might-not-need-an-effect/no-derived-state, react/set-state-in-effect, react/no-deriving-state-in-effects
     setIsExpanded(expanded);
   }, [expanded]);
 
@@ -515,10 +435,7 @@ function TaskGroup({
       return;
     }
 
-    trackAnalytics('quick_start.task_group_completed', {
-      organization,
-      group,
-    });
+    trackAnalytics('quick_start.task_group_completed', {organization, group});
 
     setTaskGroupComplete(true);
   }, [
@@ -531,7 +448,7 @@ function TaskGroup({
   ]);
 
   return (
-    <TaskGroupWrapper>
+    <Stack paddingBottom="0" gap="md">
       <TaskGroupHeader
         title={<strong>{title}</strong>}
         description={
@@ -548,29 +465,32 @@ function TaskGroup({
         hasProgress={doneTasks.length > 0}
         onClick={toggleable ? () => setIsExpanded(!isExpanded) : undefined}
         icon={
-          <TaskStatusIcon
-            status={doneTasks.length === tasks.length ? 'complete' : 'inProgress'}
-            progress={doneTasks.length / tasks.length}
-          />
+          doneTasks.length === tasks.length ? (
+            <TaskStatusIcon status="complete" />
+          ) : (
+            <ProgressRing
+              value={(doneTasks.length / tasks.length) * 100}
+              backgroundColor={theme.colors.gray200}
+              progressEndcaps="round"
+              progressColor={theme.tokens.content.accent}
+              size={22}
+              barWidth={4}
+            />
+          )
         }
         actions={
           <Button
-            icon={<Chevron direction={isExpanded ? 'up' : 'down'} />}
+            icon={<IconChevron direction={isExpanded ? 'up' : 'down'} size="sm" />}
             aria-label={isExpanded ? t('Collapse') : t('Expand')}
             aria-expanded={isExpanded}
             size="zero"
-            borderless
+            variant="transparent"
           />
         }
       />
-      {isExpanded && (
-        <ExpandedTaskGroup
-          sortedTasks={[...incompletedTasks, ...completedTasks]}
-          hidePanel={hidePanel}
-          taskKeyForWaitingIndicator={taskKeyForWaitingIndicator}
-        />
-      )}
-    </TaskGroupWrapper>
+      {isExpanded ? <ExpandedTaskGroup tasks={tasks} hidePanel={hidePanel} /> : null}
+      {separator && <Stack.Separator />}
+    </Stack>
   );
 }
 
@@ -593,14 +513,8 @@ export function OnboardingSidebarContent({onClose}: OnboardingSidebarContentProp
       orderedBeyondBasicsTasks.indexOf(a.task) - orderedBeyondBasicsTasks.indexOf(b.task)
   );
 
-  const taskKeyForWaitingIndicator = useMemo(() => {
-    return [...sortedGettingStartedTasks, ...sortedBeyondBasicsTasks].find(
-      task => !taskIsDone(task) && !!task.SupplementComponent
-    )?.task;
-  }, [sortedGettingStartedTasks, sortedBeyondBasicsTasks]);
-
   return (
-    <Content data-test-id="quick-start-content">
+    <Stack overscrollBehavior="none" gap="md" data-test-id="quick-start-content">
       <TaskGroup
         title={t('Getting Started')}
         tasks={sortedGettingStartedTasks}
@@ -609,8 +523,8 @@ export function OnboardingSidebarContent({onClose}: OnboardingSidebarContentProp
           groupTasksByCompletion(sortedGettingStartedTasks).incompletedTasks.length > 0
         }
         toggleable={sortedBeyondBasicsTasks.length > 0}
-        taskKeyForWaitingIndicator={taskKeyForWaitingIndicator}
         group="getting_started"
+        separator={sortedBeyondBasicsTasks.length > 0}
       />
       {sortedBeyondBasicsTasks.length > 0 && (
         <TaskGroup
@@ -622,108 +536,75 @@ export function OnboardingSidebarContent({onClose}: OnboardingSidebarContentProp
               0 &&
             groupTasksByCompletion(sortedBeyondBasicsTasks).incompletedTasks.length > 0
           }
-          taskKeyForWaitingIndicator={taskKeyForWaitingIndicator}
           group="beyond_basics"
+          separator={allTasks.length === doneTasks.length}
         />
       )}
       {allTasks.length === doneTasks.length && (
-        <CompletionCelebrationText>
-          <div>{t('Good job, you’re all done here!')}</div>
-          {t('Now get out of here and write some broken code.')}
-        </CompletionCelebrationText>
+        <Container padding="2xl" paddingBottom="2xl">
+          <Text as="p" size="md" align="center">
+            {t(
+              'Good job, you’re all done here! Now get out of here and write some broken code.'
+            )}
+          </Text>
+        </Container>
       )}
-    </Content>
+    </Stack>
   );
 }
 
-const CompletionCelebrationText = styled('div')`
-  margin-top: ${space(1.5)};
-  text-align: center;
-`;
-
-const Content = styled('div')`
-  padding: ${space(3)};
-  display: flex;
-  flex-direction: column;
-  gap: ${space(1)};
-  flex: 1;
-
-  p {
-    margin-bottom: ${space(1)};
-  }
-`;
-
-const TaskGroupWrapper = styled('div')`
-  border: 1px solid ${p => p.theme.border};
-  border-radius: ${p => p.theme.borderRadius};
-  padding: ${space(1)};
-
-  background-color: ${p => p.theme.background};
-
-  hr {
-    border-color: ${p => p.theme.translucentBorder};
-    margin: ${space(1)} -${space(1)};
-  }
-`;
-
 const TaskGroupHeader = styled(TaskCard)<{hasProgress: boolean}>`
   p {
-    color: ${p => (p.hasProgress ? p.theme.successText : p.theme.subText)};
+    color: ${p =>
+      p.hasProgress ? p.theme.tokens.content.accent : p.theme.tokens.content.secondary};
   }
 `;
 
 const TaskGroupBody = styled('ul')`
-  border-radius: ${p => p.theme.borderRadius};
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  column-gap: ${p => p.theme.space.lg};
+  border-radius: ${p => p.theme.radius.md};
   list-style-type: none;
   padding: 0;
   margin: 0;
 `;
 
-const TaskWrapper = styled(motion.li)`
-  gap: ${space(1)};
-`;
-
-const TaskActions = styled('div')`
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: ${space(1)};
-`;
-
-const TaskCardWrapper = styled('div')`
-  position: relative;
+const TaskWrapper = styled('li')`
   display: grid;
-  grid-template-columns: max-content 1fr max-content;
-  gap: ${space(1.5)};
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  row-gap: ${p => p.theme.space.md};
+  column-gap: inherit;
+
+  > * {
+    grid-column: 1 / -1;
+  }
+
+  p {
+    color: ${p => p.theme.tokens.content.secondary};
+  }
+`;
+
+const TaskCardWrapper = styled(Grid)`
   cursor: ${p => (p.onClick ? 'pointer' : 'default')};
-  border-radius: ${p => p.theme.borderRadius};
-  padding: ${space(1)} ${space(1.5)};
   p {
     margin: 0;
-    font-size: ${p => p.theme.fontSizeSmall};
+    font-size: ${p => p.theme.font.size.sm};
+  }
+  button {
+    visibility: hidden;
+  }
+  :hover {
+    button {
+      visibility: visible;
+    }
   }
 `;
 
 const TaskCardDescription = styled('div')`
   line-height: 20px;
-`;
-
-const TaskCardIcon = styled('div')`
-  display: flex;
-  align-items: center;
-  height: 20px;
-`;
-
-const TaskCardActions = styled('div')`
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: 20px;
-  gap: ${space(1)};
-  align-items: flex-start;
-`;
-
-const SkipConfirmationWrapper = styled('div')`
-  margin: ${space(1)} 0;
-  border: 1px solid ${p => p.theme.border};
-  border-radius: ${p => p.theme.borderRadius};
+  strong {
+    color: ${p => p.theme.tokens.content.primary};
+  }
 `;

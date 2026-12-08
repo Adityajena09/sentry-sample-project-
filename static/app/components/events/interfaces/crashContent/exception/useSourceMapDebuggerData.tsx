@@ -1,10 +1,11 @@
+import {skipToken, type SkipToken} from '@tanstack/react-query';
+
 import type {FrameSourceMapDebuggerData} from 'sentry/components/events/interfaces/sourceMapsDebuggerModal';
 import type {Event} from 'sentry/types/event';
-import type {PlatformKey} from 'sentry/types/project';
-import {useApiQuery} from 'sentry/utils/queryClient';
-import useOrganization from 'sentry/utils/useOrganization';
+import type {PlatformKey} from 'sentry/types/platform';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
 
-interface SourceMapDebugBlueThunderResponseFrame {
+export interface SourceMapDebugResponseFrame {
   debug_id_process: {
     debug_id: string | null;
     uploaded_source_file_with_correct_debug_id: boolean;
@@ -32,11 +33,9 @@ interface SourceMapDebugBlueThunderResponseFrame {
   };
 }
 
-interface SourceMapDebugBlueThunderResponse {
+export interface SourceMapDebugResponse {
   dist: string | null;
-  exceptions: Array<{
-    frames: SourceMapDebugBlueThunderResponseFrame[];
-  }>;
+  exceptions: Array<{frames: SourceMapDebugResponseFrame[]}>;
   has_debug_ids: boolean;
   has_uploaded_some_artifact_with_a_debug_id: boolean;
   project_has_some_artifact_bundle: boolean;
@@ -48,29 +47,40 @@ interface SourceMapDebugBlueThunderResponse {
   min_debug_id_sdk_version?: string | null;
 }
 
-export function useSourceMapDebuggerData(event: Event, projectSlug: string) {
-  const isSdkThatShouldShowSourceMapsDebugger =
-    !!event.sdk?.name?.startsWith('sentry.javascript.');
-  const organization = useOrganization({allowNull: true});
-  const {data: sourceMapDebuggerData} = useApiQuery<SourceMapDebugBlueThunderResponse>(
-    [
-      `/projects/${organization!.slug}/${projectSlug}/events/${
-        event.id
-      }/source-map-debug-blue-thunder-edition/`,
-    ],
-    {
-      enabled: isSdkThatShouldShowSourceMapsDebugger && organization !== null,
-      staleTime: Infinity,
-      retry: false,
-      refetchOnWindowFocus: false,
-    }
-  );
-  return sourceMapDebuggerData;
+interface SourceMapDebugParams {
+  eventId: string;
+  organizationSlug: string | undefined;
+  projectSlug: string;
+  sdkName: string | null;
+}
+
+export function sourceMapDebugApiOptions(params: SourceMapDebugParams | SkipToken) {
+  const path =
+    params === skipToken ||
+    !params.organizationSlug ||
+    !params.projectSlug ||
+    !params.eventId ||
+    !params.sdkName?.startsWith('sentry.javascript.')
+      ? skipToken
+      : {
+          organizationIdOrSlug: params.organizationSlug,
+          projectIdOrSlug: params.projectSlug,
+          eventId: params.eventId,
+        };
+
+  return {
+    ...apiOptions.as<SourceMapDebugResponse>()(
+      '/projects/$organizationIdOrSlug/$projectIdOrSlug/events/$eventId/source-map-debug/',
+      {path, staleTime: Infinity}
+    ),
+    retry: false,
+    refetchOnWindowFocus: false,
+  };
 }
 
 function getDebugIdProgress(
-  sourceMapDebuggerData: SourceMapDebugBlueThunderResponse,
-  debuggerFrame: SourceMapDebugBlueThunderResponseFrame
+  sourceMapDebuggerData: SourceMapDebugResponse,
+  debuggerFrame: SourceMapDebugResponseFrame
 ) {
   let debugIdProgress = 0;
   if (sourceMapDebuggerData.sdk_debug_id_support === 'full') {
@@ -89,8 +99,8 @@ function getDebugIdProgress(
 }
 
 function getReleaseProgress(
-  sourceMapDebuggerData: SourceMapDebugBlueThunderResponse,
-  debuggerFrame: SourceMapDebugBlueThunderResponseFrame
+  sourceMapDebuggerData: SourceMapDebugResponse,
+  debuggerFrame: SourceMapDebugResponseFrame
 ) {
   let releaseProgress = 0;
   if (sourceMapDebuggerData.release !== null) {
@@ -108,7 +118,7 @@ function getReleaseProgress(
   return {releaseProgress, releaseProgressPercent: releaseProgress / 4};
 }
 
-function getScrapingProgress(debuggerFrame: SourceMapDebugBlueThunderResponseFrame) {
+function getScrapingProgress(debuggerFrame: SourceMapDebugResponseFrame) {
   let scrapingProgress = 0;
 
   if (debuggerFrame.scraping_process?.source_file?.status === 'success') {
@@ -127,8 +137,8 @@ function getScrapingProgress(debuggerFrame: SourceMapDebugBlueThunderResponseFra
 }
 
 export function prepareSourceMapDebuggerFrameInformation(
-  sourceMapDebuggerData: SourceMapDebugBlueThunderResponse,
-  debuggerFrame: SourceMapDebugBlueThunderResponseFrame,
+  sourceMapDebuggerData: SourceMapDebugResponse,
+  debuggerFrame: SourceMapDebugResponseFrame,
   event: Event,
   projectPlatform: PlatformKey | undefined
 ): FrameSourceMapDebuggerData {

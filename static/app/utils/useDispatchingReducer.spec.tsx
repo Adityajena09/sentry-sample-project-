@@ -1,13 +1,15 @@
 import {act, renderHook, waitFor} from 'sentry-test/reactTestingLibrary';
 
-import {makeCombinedReducers} from 'sentry/utils/useCombinedReducer';
-import {useDispatchingReducer} from 'sentry/utils/useDispatchingReducer';
+import {makeCombinedReducers} from './makeCombinedReducer';
+import {useDispatchingReducer} from './useDispatchingReducer';
 
 describe('useDispatchingReducer', () => {
   beforeEach(() => {
-    window.requestAnimationFrame = jest.fn().mockImplementation(cb => {
-      return setTimeout(cb, 0);
-    });
+    window.requestAnimationFrame = jest
+      .fn()
+      .mockImplementation((cb: FrameRequestCallback) => {
+        return setTimeout(cb, 0);
+      });
     window.cancelAnimationFrame = jest.fn().mockImplementation(id => {
       return clearTimeout(id);
     });
@@ -20,15 +22,6 @@ describe('useDispatchingReducer', () => {
     const reducer = jest.fn().mockImplementation(s => s);
     const initialState = {type: 'initial'};
     const {result} = renderHook(() => useDispatchingReducer(reducer, initialState));
-
-    expect(result.current[0]).toBe(initialState);
-  });
-  it('initializes state with fn initializer arg', () => {
-    const reducer = jest.fn().mockImplementation(s => s);
-    const initialState = {type: 'initial'};
-    const {result} = renderHook(() =>
-      useDispatchingReducer(reducer, undefined, () => initialState)
-    );
 
     expect(result.current[0]).toBe(initialState);
   });
@@ -54,21 +47,6 @@ describe('useDispatchingReducer', () => {
         expect(reducer).toHaveBeenCalledTimes(1);
       });
       expect(result.current[0]).toEqual({type: 'action'});
-    });
-    it('calls before action with state and action args', () => {
-      const initialState = {type: 'initial'};
-      const {result} = renderHook(() => useDispatchingReducer(reducer, initialState));
-
-      const beforeAction = jest.fn();
-      result.current[2].on('before action', beforeAction);
-
-      act(() => result.current[1]('action'));
-      act(() => {
-        jest.runAllTimers();
-      });
-
-      expect(beforeAction).toHaveBeenCalledTimes(1);
-      expect(beforeAction).toHaveBeenCalledWith(initialState, 'action');
     });
     it('calls after action with previous, new state and action args', () => {
       const initialState = {type: 'initial'};
@@ -97,10 +75,7 @@ describe('useDispatchingReducer', () => {
         .mockImplementation((state, action: string) => {
           switch (action) {
             default:
-              return {
-                ...state,
-                [action]: 1,
-              };
+              return {...state, [action]: 1};
           }
         });
       const {result} = renderHook(() =>
@@ -134,10 +109,7 @@ describe('useDispatchingReducer', () => {
       return {...state, [action]: 1};
     }
 
-    const finalReducer = makeCombinedReducers({
-      a: reducerA,
-      b: reducerB,
-    });
+    const finalReducer = makeCombinedReducers({a: reducerA, b: reducerB});
 
     const initialState = {a: {}, b: {}};
     const {result} = renderHook(() => useDispatchingReducer(finalReducer, initialState));
@@ -155,22 +127,24 @@ describe('useDispatchingReducer', () => {
   });
 
   it('emitter supports side effect dispatching', () => {
-    const reducer = jest.fn().mockImplementation(function reducer(
-      state: Record<any, any>,
-      action: string
-    ) {
-      const nextState = {...state, [action]: 1};
-      return nextState;
-    });
+    const reducer = jest
+      .fn()
+      .mockImplementation((state: Record<any, any>, action: string) => {
+        const nextState = {...state, [action]: 1};
+        return nextState;
+      });
 
     const initialState = {};
     const {result} = renderHook(() => useDispatchingReducer(reducer, initialState));
 
-    result.current[2].on('before action', (_state: any, action: any) => {
-      if (action === 'a') {
-        result.current[1]('b');
+    result.current[2].on(
+      'before next state',
+      (_prevState: any, _nextState: any, action: any) => {
+        if (action === 'a') {
+          result.current[1]('b');
+        }
       }
-    });
+    );
 
     act(() => result.current[1]('a'));
     act(() => {

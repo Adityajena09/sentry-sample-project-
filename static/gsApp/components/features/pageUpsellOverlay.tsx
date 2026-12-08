@@ -1,19 +1,19 @@
 import {Fragment} from 'react';
 import styled from '@emotion/styled';
 
-import {Button} from 'sentry/components/core/button';
-import {ButtonBar} from 'sentry/components/core/button/buttonBar';
-import PageOverlay from 'sentry/components/pageOverlay';
+import {Button} from '@sentry/scraps/button';
+import {Grid, type GridProps} from '@sentry/scraps/layout';
+
+import {PageOverlay} from 'sentry/components/pageOverlay';
 import {t, tct} from 'sentry/locale';
 import type {Organization} from 'sentry/types/organization';
 
 import {openUpsellModal} from 'getsentry/actionCreators/modal';
-import UpsellProvider from 'getsentry/components/upsellProvider';
-import withSubscription from 'getsentry/components/withSubscription';
-import type {Subscription} from 'getsentry/types';
+import {UpsellProvider} from 'getsentry/components/upsellProvider';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
 import {displayPlanName} from 'getsentry/utils/billing';
 
-import PlanFeature from './planFeature';
+import {PlanFeature} from './planFeature';
 
 type Props = Omit<React.ComponentProps<typeof PageOverlay>, 'text'> & {
   description: React.ReactNode;
@@ -22,9 +22,7 @@ type Props = Omit<React.ComponentProps<typeof PageOverlay>, 'text'> & {
   organization: Organization;
   requiredPlan: React.ReactNode;
   source: string;
-  subscription: Subscription;
   customSecondaryCTA?: React.ReactNode;
-  defaultUpsellSelection?: string;
 };
 
 /**
@@ -33,18 +31,22 @@ type Props = Omit<React.ComponentProps<typeof PageOverlay>, 'text'> & {
  *
  * This uses the PageOverlay component and makes it more "upselly".
  */
-function PageUpsellOverlay({
+export function PageUpsellOverlay({
   organization,
-  subscription,
   features,
   name,
   description,
   source,
   requiredPlan,
   customSecondaryCTA,
-  defaultUpsellSelection,
   ...props
 }: Props) {
+  const subscription = useSubscription({organization});
+
+  if (!subscription) {
+    return null;
+  }
+
   const requiredPlanContents =
     requiredPlan ??
     tct("You'll need the [plan] or up to access [name]", {
@@ -66,35 +68,26 @@ function PageUpsellOverlay({
         <Fragment>
           <Header>{name}</Header>
           <Body>{description}</Body>
-          <Body css={theme => `font-size: ${theme.fontSizeMedium}`}>
+          <Body css={theme => `font-size: ${theme.font.size.md}`}>
             {requiredPlanContents}
           </Body>
           <Body>
-            <StyledButtonBar gap={1}>
-              {subscription?.canSelfServe && (
+            <StyledButtonBar>
+              {subscription.canSelfServe && (
                 <UpsellProvider
                   source={source}
                   organization={organization}
                   triggerMemberRequests
                 >
                   {({defaultButtonText, onClick}) => (
-                    <Button priority="primary" size="sm" onClick={onClick}>
+                    <Button variant="primary" size="sm" onClick={onClick}>
                       {defaultButtonText}
                     </Button>
                   )}
                 </UpsellProvider>
               )}
               {customSecondaryCTA ?? (
-                <Button
-                  onClick={() =>
-                    openUpsellModal({
-                      organization,
-                      source,
-                      defaultSelection: defaultUpsellSelection,
-                    })
-                  }
-                  size="sm"
-                >
+                <Button onClick={() => openUpsellModal({organization, source})} size="sm">
                   {t('Learn More')}
                 </Button>
               )}
@@ -107,8 +100,8 @@ function PageUpsellOverlay({
   );
 }
 
-const StyledButtonBar = styled(ButtonBar)`
+const StyledButtonBar = styled((props: GridProps) => (
+  <Grid flow="column" align="center" gap="md" {...props} />
+))`
   width: fit-content;
 `;
-
-export default withSubscription(PageUpsellOverlay, {noLoader: true});

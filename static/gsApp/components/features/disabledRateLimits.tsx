@@ -1,29 +1,27 @@
 import styled from '@emotion/styled';
+import {IconBusiness} from '@sentry/icons/business';
 
-import {Button} from 'sentry/components/core/button';
-import PanelAlert from 'sentry/components/panels/panelAlert';
-import {IconBusiness} from 'sentry/icons';
+import {Button} from '@sentry/scraps/button';
+import {Grid} from '@sentry/scraps/layout';
+
+import {PanelAlert} from 'sentry/components/panels/panelAlert';
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import type {Hooks} from 'sentry/types/hooks';
 import type {Organization} from 'sentry/types/organization';
+import type {Overrides} from 'sentry/types/overrides';
 
 import {openUpsellModal} from 'getsentry/actionCreators/modal';
-import LearnMoreButton from 'getsentry/components/features/learnMoreButton';
-import PlanFeature from 'getsentry/components/features/planFeature';
+import {LearnMoreButton} from 'getsentry/components/features/learnMoreButton';
+import {PlanFeature} from 'getsentry/components/features/planFeature';
 import {displayPlanName} from 'getsentry/utils/billing';
 
-type Props = {
-  features: string[];
-  organization: Organization;
-};
+type Props = {features: string[]; organization: Organization};
 
 function DisabledAlert({organization, features}: Props) {
   return (
     <PlanFeature {...{organization, features}}>
       {({plan}) => (
-        <StyledPanelAlert type="muted">
-          <Container>
+        <StyledPanelAlert variant="muted">
+          <Grid align="center" gap="md" columns="1fr max-content max-content">
             <span>
               {plan === null
                 ? t('Custom Rate Limits are not available on your plan.')
@@ -38,15 +36,11 @@ function DisabledAlert({organization, features}: Props) {
             </span>
             <Button
               size="sm"
-              priority="primary"
+              variant="primary"
               icon={<IconBusiness />}
               data-test-id="rate-limit-upsell"
               onClick={() =>
-                openUpsellModal({
-                  organization,
-                  source: 'feature.rate_limits',
-                  defaultSelection: 'event-volume',
-                })
+                openUpsellModal({organization, source: 'feature.rate_limits'})
               }
             >
               {t('Learn More')}
@@ -60,7 +54,7 @@ function DisabledAlert({organization, features}: Props) {
             >
               {t('Documentation')}
             </LearnMoreButton>
-          </Container>
+          </Grid>
         </StyledPanelAlert>
       )}
     </PlanFeature>
@@ -71,23 +65,11 @@ const StyledPanelAlert = styled(PanelAlert)`
   align-items: center;
 `;
 
-const Container = styled('div')`
-  display: grid;
-  grid-template-columns: 1fr max-content max-content;
-  gap: ${space(1)};
-  align-items: center;
-`;
+type OverrideProps = Parameters<Overrides['feature-disabled:rate-limits']>[0];
 
-type HookProps = Parameters<Hooks['feature-disabled:rate-limits']>[0];
-
-function DisabledRateLimits(props: HookProps) {
+export function DisabledRateLimits(props: OverrideProps) {
   if (typeof props.children === 'function') {
-    return props.children({
-      ...props,
-      renderDisabled: DisabledAlert,
-    });
+    return props.children({...props, renderDisabled: DisabledAlert});
   }
   return props.children;
 }
-
-export default DisabledRateLimits;

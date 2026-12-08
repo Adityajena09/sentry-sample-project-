@@ -1,41 +1,30 @@
 import {Fragment} from 'react';
-import styled from '@emotion/styled';
 
-import {Button} from 'sentry/components/core/button';
+import {Grid} from '@sentry/scraps/layout';
+
 import {LazyRender} from 'sentry/components/lazyRender';
-import {IconDelete} from 'sentry/icons/iconDelete';
-import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import {useChartInterval} from 'sentry/utils/useChartInterval';
 import {Mode} from 'sentry/views/explore/contexts/pageParamsContext/mode';
 import {useCompareAnalytics} from 'sentry/views/explore/hooks/useAnalytics';
-import {useChartInterval} from 'sentry/views/explore/hooks/useChartInterval';
+
 import {
   useMultiQueryTableAggregateMode,
   useMultiQueryTableSampleMode,
-} from 'sentry/views/explore/multiQueryMode/hooks/useMultiQueryTable';
-import {useMultiQueryTimeseries} from 'sentry/views/explore/multiQueryMode/hooks/useMultiQueryTimeseries';
-import {
-  getQueryMode,
-  type ReadableExploreQueryParts,
-  useDeleteQueryAtIndex,
-} from 'sentry/views/explore/multiQueryMode/locationUtils';
-import {GroupBySection} from 'sentry/views/explore/multiQueryMode/queryConstructors/groupBy';
-import {SearchBarSection} from 'sentry/views/explore/multiQueryMode/queryConstructors/search';
-import {SortBySection} from 'sentry/views/explore/multiQueryMode/queryConstructors/sortBy';
-import {VisualizeSection} from 'sentry/views/explore/multiQueryMode/queryConstructors/visualize';
-import {MultiQueryModeChart} from 'sentry/views/explore/multiQueryMode/queryVisualizations/chart';
-import {MultiQueryTable} from 'sentry/views/explore/multiQueryMode/queryVisualizations/table';
+} from './hooks/useMultiQueryTable';
+import {useMultiQueryTimeseries} from './hooks/useMultiQueryTimeseries';
+import {GroupBySection} from './queryConstructors/groupBy';
+import {MenuSection} from './queryConstructors/menu';
+import {SearchBarSection} from './queryConstructors/search';
+import {SortBySection} from './queryConstructors/sortBy';
+import {VisualizeSection} from './queryConstructors/visualize';
+import {MultiQueryModeChart} from './queryVisualizations/chart';
+import {MultiQueryTable} from './queryVisualizations/table';
+import {getQueryMode, type ReadableExploreQueryParts} from './locationUtils';
 
-type Props = {
-  index: number;
-  query: ReadableExploreQueryParts;
-  totalQueryRows: number;
-};
+type Props = {index: number; query: ReadableExploreQueryParts; totalQueryRows: number};
 
 export function QueryRow({query: queryParts, index, totalQueryRows}: Props) {
-  const deleteQuery = useDeleteQueryAtIndex();
-
-  const {groupBys, query, yAxes, sortBys} = queryParts;
+  const {groupBys, query, yAxes, sortBys, caseInsensitive} = queryParts;
   const mode = getQueryMode(groupBys);
 
   const aggregatesTableResult = useMultiQueryTableAggregateMode({
@@ -44,6 +33,7 @@ export function QueryRow({query: queryParts, index, totalQueryRows}: Props) {
     yAxes,
     sortBys,
     enabled: mode === Mode.AGGREGATE,
+    queryExtras: {caseInsensitive: caseInsensitive === '1' ? true : undefined},
   });
 
   const spansTableResult = useMultiQueryTableSampleMode({
@@ -52,54 +42,56 @@ export function QueryRow({query: queryParts, index, totalQueryRows}: Props) {
     yAxes,
     sortBys,
     enabled: mode === Mode.SAMPLES,
+    queryExtras: {caseInsensitive: caseInsensitive === '1' ? true : undefined},
   });
 
-  const {timeseriesResult, canUsePreviousResults} = useMultiQueryTimeseries({
+  const {result: timeseriesResult} = useMultiQueryTimeseries({
     index,
     enabled: true,
+    queryExtras: {caseInsensitive: caseInsensitive === '1' ? true : undefined},
   });
 
   const [interval] = useChartInterval();
 
   useCompareAnalytics({
     aggregatesTableResult,
-    index,
     query: queryParts,
     spansTableResult,
     timeseriesResult,
     queryType: mode === Mode.AGGREGATE ? 'aggregate' : 'samples',
     interval,
+    isTopN: mode === Mode.AGGREGATE,
   });
 
   return (
     <Fragment>
-      <QueryConstructionSection>
+      <Grid
+        gap="md"
+        marginBottom="md"
+        columns={{zero: '1fr', '4xl': 'minmax(400px, 1fr) 1fr'}}
+      >
         <SearchBarSection query={queryParts} index={index} />
-        <DropDownGrid>
+        <Grid columns="repeat(3, minmax(0, auto)) min-content" align="end" gap="md">
           <VisualizeSection query={queryParts} index={index} />
           <GroupBySection query={queryParts} index={index} />
           <SortBySection query={queryParts} index={index} />
-          <DeleteButton
-            borderless
-            icon={<IconDelete />}
-            size="zero"
-            disabled={totalQueryRows === 1}
-            onClick={() => deleteQuery(index)}
-            aria-label={t('Delete Query')}
-          />
-        </DropDownGrid>
-      </QueryConstructionSection>
-      <QueryVisualizationSection data-test-id={`section-visualization-${index}`}>
+          <MenuSection index={index} totalQueryRows={totalQueryRows} />
+        </Grid>
+      </Grid>
+      <Grid
+        columns="2fr 1.2fr"
+        gap="md"
+        marginBottom="xl"
+        data-test-id={`section-visualization-${index}`}
+      >
         <LazyRender containerHeight={260} withoutContainer>
           <MultiQueryModeChart
             index={index}
             mode={mode}
             query={queryParts}
             timeseriesResult={timeseriesResult}
-            canUsePreviousResults={canUsePreviousResults}
           />
           <MultiQueryTable
-            confidences={[]}
             mode={mode}
             query={queryParts}
             index={index}
@@ -107,35 +99,7 @@ export function QueryRow({query: queryParts, index, totalQueryRows}: Props) {
             spansTableResult={spansTableResult}
           />
         </LazyRender>
-      </QueryVisualizationSection>
+      </Grid>
     </Fragment>
   );
 }
-
-const QueryConstructionSection = styled('div')`
-  display: grid;
-  gap: ${space(1)};
-  margin-bottom: ${space(1)};
-
-  @media (min-width: ${p => p.theme.breakpoints.large}) {
-    grid-template-columns: minmax(400px, 1fr) 1fr;
-  }
-`;
-
-const DropDownGrid = styled('div')`
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, auto)) ${space(2)};
-  align-items: center;
-  gap: ${space(1)};
-`;
-
-const DeleteButton = styled(Button)`
-  margin-top: ${space(2)};
-`;
-
-const QueryVisualizationSection = styled('div')`
-  display: grid;
-  grid-template-columns: 2fr 1.2fr;
-  gap: ${space(1)};
-  margin-bottom: ${space(2)};
-`;

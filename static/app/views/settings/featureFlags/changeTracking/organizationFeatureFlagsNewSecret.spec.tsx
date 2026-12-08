@@ -3,36 +3,34 @@ import {SecretFixture} from 'sentry-fixture/secret';
 import {initializeOrg} from 'sentry-test/initializeOrg';
 import {render, screen, userEvent} from 'sentry-test/reactTestingLibrary';
 
-import * as indicators from 'sentry/actionCreators/indicator';
-import OrganizationsStore from 'sentry/stores/organizationsStore';
-import OrganizationFeatureFlagsNewSecet from 'sentry/views/settings/featureFlags/changeTracking/organizationFeatureFlagsNewSecret';
+import {OrganizationsStore} from 'sentry/stores/organizationsStore';
 
-describe('OrganizationFeatureFlagsNewSecret', function () {
+import OrganizationFeatureFlagsNewSecret from './organizationFeatureFlagsNewSecret';
+
+describe('OrganizationFeatureFlagsNewSecret', () => {
   const ENDPOINT = '/organizations/org-slug/flags/signing-secrets/';
   const {organization} = initializeOrg();
 
-  beforeEach(function () {
+  beforeEach(() => {
     OrganizationsStore.addOrReplace(organization);
   });
 
-  afterEach(function () {
+  afterEach(() => {
     MockApiClient.clearMockResponses();
   });
 
-  it('can create secret', async function () {
-    render(<OrganizationFeatureFlagsNewSecet />);
+  it('can create secret', async () => {
+    // Mock the GET request for existing secrets
+    MockApiClient.addMockResponse({url: ENDPOINT, method: 'GET', body: {data: []}});
 
-    const mock = MockApiClient.addMockResponse({
-      url: ENDPOINT,
-      method: 'POST',
-    });
+    render(<OrganizationFeatureFlagsNewSecret />);
+
+    const mock = MockApiClient.addMockResponse({url: ENDPOINT, method: 'POST'});
 
     await userEvent.type(screen.getByLabelText('Secret'), SecretFixture().secret);
-    const providerDropdown = screen.getByRole('textbox', {
-      name: 'Provider',
-    });
+    const providerDropdown = screen.getByRole('combobox', {name: 'Provider'});
     await userEvent.click(providerDropdown);
-    await userEvent.click(screen.getByRole('menuitemradio', {name: 'LaunchDarkly'}));
+    await userEvent.click(screen.getByRole('option', {name: 'LaunchDarkly'}));
     await userEvent.click(screen.getByRole('button', {name: 'Add Provider'}));
 
     expect(screen.getByRole('textbox', {name: 'Secret'})).toHaveValue(
@@ -42,47 +40,37 @@ describe('OrganizationFeatureFlagsNewSecret', function () {
     expect(mock).toHaveBeenCalledWith(
       ENDPOINT,
       expect.objectContaining({
-        data: {
-          provider: 'launchdarkly',
-          secret: SecretFixture().secret,
-        },
+        data: {provider: 'launchdarkly', secret: SecretFixture().secret},
       })
     );
   });
 
-  it('handles API errors when creating secret', async function () {
-    jest.spyOn(indicators, 'addErrorMessage');
+  it('handles API errors when creating secret', async () => {
+    // Mock the GET request for existing secrets
+    MockApiClient.addMockResponse({url: ENDPOINT, method: 'GET', body: {data: []}});
 
-    render(<OrganizationFeatureFlagsNewSecet />);
+    render(<OrganizationFeatureFlagsNewSecret />);
 
     const mock = MockApiClient.addMockResponse({
       url: ENDPOINT,
       method: 'POST',
-      body: {
-        detail: 'Test API error occurred.',
-      },
+      body: 'Test API error occurred.',
       statusCode: 403,
     });
 
     await userEvent.type(screen.getByLabelText('Secret'), SecretFixture().secret);
-    const providerDropdown = screen.getByRole('textbox', {
-      name: 'Provider',
-    });
+    const providerDropdown = screen.getByRole('combobox', {name: 'Provider'});
     await userEvent.click(providerDropdown);
-    await userEvent.click(screen.getByRole('menuitemradio', {name: 'LaunchDarkly'}));
+    await userEvent.click(screen.getByRole('option', {name: 'LaunchDarkly'}));
     await userEvent.click(screen.getByRole('button', {name: 'Add Provider'}));
 
-    expect(indicators.addErrorMessage).toHaveBeenCalledWith(
-      'Failed to add provider or secret.'
-    );
+    // Check that the error is displayed in an Alert component
+    expect(await screen.findByText('Test API error occurred.')).toBeInTheDocument();
 
     expect(mock).toHaveBeenCalledWith(
       ENDPOINT,
       expect.objectContaining({
-        data: {
-          provider: 'launchdarkly',
-          secret: SecretFixture().secret,
-        },
+        data: {provider: 'launchdarkly', secret: SecretFixture().secret},
       })
     );
   });

@@ -7,23 +7,24 @@ import {
   useRef,
   useState,
 } from 'react';
-import {Observer} from 'mobx-react';
+import {Observer} from 'mobx-react-lite';
 
-import type {AlertProps} from 'sentry/components/core/alert';
-import {Button} from 'sentry/components/core/button';
-import PanelAlert from 'sentry/components/panels/panelAlert';
+import type {AlertProps} from '@sentry/scraps/alert';
+import {Button} from '@sentry/scraps/button';
+
+import {FieldGroup} from 'sentry/components/forms/fieldGroup';
+import type {FieldGroupProps} from 'sentry/components/forms/fieldGroup/types';
+import {FormContext} from 'sentry/components/forms/formContext';
+import type {FormModel} from 'sentry/components/forms/model';
+import {MockModel} from 'sentry/components/forms/model';
+import {FormState} from 'sentry/components/forms/state';
+import type {FieldValue} from 'sentry/components/forms/types';
+import {PanelAlert} from 'sentry/components/panels/panelAlert';
 import {t} from 'sentry/locale';
-import {defined} from 'sentry/utils';
+import {defined} from 'sentry/utils/defined';
 import {sanitizeQuerySelector} from 'sentry/utils/sanitizeQuerySelector';
 
-import FieldGroup from '../fieldGroup';
-import type {FieldGroupProps} from '../fieldGroup/types';
-import FormContext from '../formContext';
-import type FormModel from '../model';
-import {MockModel} from '../model';
-import type {FieldValue} from '../types';
-
-import FormFieldControlState from './controlState';
+import {FormFieldControlState} from './controlState';
 
 /**
  * Some fields don't need to implement their own onChange handlers, in
@@ -115,6 +116,12 @@ interface BaseProps {
    */
   getData?: (value: any) => any;
   /**
+   * Transform field value for form submission via getTransformedData().
+   * Unlike getData (which only works for save-on-blur), this is used
+   * when the full form is submitted via saveForm().
+   */
+  getValue?: (value: any) => any;
+  /**
    * Should hide error message?
    */
   hideErrorMessage?: boolean;
@@ -122,6 +129,15 @@ interface BaseProps {
   onChange?: (value: any, event: any) => void;
   onKeyDown?: (value: any, event: any) => void;
   placeholder?: ObservedFnOrValue<React.ReactNode>;
+
+  /**
+   * If this is true, the field value is preserved in the form model when the
+   * field is unmounted. This is useful for fields that might disappear and
+   * reappear.
+   *
+   * see {@link FormModel.softRemoveField}
+   */
+  preserveOnUnmount?: boolean;
 
   resetOnError?: boolean;
   /**
@@ -133,19 +149,13 @@ interface BaseProps {
   /**
    * The alert type to use when saveOnBlur is false
    */
-  saveMessageAlertType?: AlertProps['type'];
+  saveMessageAlertVariant?: AlertProps['variant'];
   /**
    * When the field is blurred should it automatically persist its value into
    * the model. Will show a confirm button 'save' otherwise.
    */
   saveOnBlur?: boolean;
 
-  /**
-   * A function producing an optional component with extra information.
-   */
-  selectionInfoFunction?: (
-    props: PassthroughProps & {value: FieldValue; error?: string}
-  ) => React.ReactNode;
   /**
    * Used in the form model to transform the value
    */
@@ -163,7 +173,8 @@ interface BaseProps {
 }
 
 export interface FormFieldProps
-  extends BaseProps,
+  extends
+    BaseProps,
     ObservableProps,
     Omit<FieldGroupProps, keyof ResolvedObservableProps | 'children'> {}
 
@@ -182,13 +193,12 @@ type PassthroughProps = Omit<
   | 'flexibleControlStateSize'
   | 'saveOnBlur'
   | 'saveMessage'
-  | 'saveMessageAlertType'
-  | 'selectionInfoFunction'
+  | 'saveMessageAlertVariant'
   | 'hideControlState'
   | 'defaultValue'
 >;
 
-function FormField(props: FormFieldProps) {
+export function FormField(props: FormFieldProps) {
   const initialProps = useRef(props);
 
   const {name, onBlur, onChange, onKeyDown} = props;
@@ -216,6 +226,7 @@ function FormField(props: FormFieldProps) {
   // wrapping FormField without it being wrapped in a Form. There's just too
   // many things that break.
   if (context.form === undefined) {
+    // oxlint-disable-next-line react/immutability
     (model as any).props = props;
   }
 
@@ -319,8 +330,7 @@ function FormField(props: FormFieldProps) {
         hideErrorMessage,
         flexibleControlStateSize,
         saveMessage,
-        saveMessageAlertType,
-        selectionInfoFunction,
+        saveMessageAlertVariant,
         // Don't pass `defaultValue` down to input fields, will be handled in
         // form model
         defaultValue: _defaultValue,
@@ -330,8 +340,7 @@ function FormField(props: FormFieldProps) {
 
       const fieldProps = {...otherProps, ...resolvedObservedProps} as PassthroughProps;
 
-      const saveOnBlurFieldOverride =
-        typeof props.saveOnBlur !== 'undefined' && !props.saveOnBlur;
+      const saveOnBlurFieldOverride = props.saveOnBlur !== undefined && !props.saveOnBlur;
 
       return (
         <Fragment>
@@ -352,6 +361,7 @@ function FormField(props: FormFieldProps) {
               {() => {
                 const error = model.getError(name);
                 const value = model.getValue(name);
+                const isSaving = model.getFieldState(name, FormState.SAVING);
 
                 return (
                   <Fragment>
@@ -361,6 +371,7 @@ function FormField(props: FormFieldProps) {
                       model,
                       name,
                       id,
+                      disabled: fieldProps.disabled || isSaving,
                       onKeyDown: handleKeyDown,
                       onChange: handleChange,
                       onBlur: handleBlur,
@@ -380,22 +391,6 @@ function FormField(props: FormFieldProps) {
               }}
             </Observer>
           </FieldGroup>
-          {selectionInfoFunction && (
-            <Observer>
-              {() => {
-                const error = model.getError(name);
-                const value = model.getValue(name);
-
-                return (
-                  <Fragment>
-                    {fieldProps.visible
-                      ? selectionInfoFunction({...fieldProps, error, value})
-                      : null}
-                  </Fragment>
-                );
-              }}
-            </Observer>
-          )}
           {saveOnBlurFieldOverride && (
             <Observer>
               {() => {
@@ -408,13 +403,13 @@ function FormField(props: FormFieldProps) {
 
                 return (
                   <PanelAlert
-                    type={saveMessageAlertType ?? 'info'}
+                    variant={saveMessageAlertVariant ?? 'info'}
                     trailingItems={
                       <Fragment>
                         <Button onClick={handleCancelField} size="xs">
                           {t('Cancel')}
                         </Button>
-                        <Button priority="primary" size="xs" onClick={handleSaveField}>
+                        <Button variant="primary" size="xs" onClick={handleSaveField}>
                           {t('Save')}
                         </Button>
                       </Fragment>
@@ -461,14 +456,9 @@ function FormField(props: FormFieldProps) {
   const resolveObservedProps = (
     resolvedProps: ResolvedObservableProps,
     [propName, resolve]: ObservedPropResolver
-  ) => ({
-    ...resolvedProps,
-    [propName]: resolve(),
-  });
+  ) => ({...resolvedProps, [propName]: resolve()});
 
   return (
     <Observer>{() => makeField(observedProps.reduce(resolveObservedProps, {}))}</Observer>
   );
 }
-
-export default FormField;

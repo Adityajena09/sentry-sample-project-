@@ -1,9 +1,7 @@
 import pytest
 from jsonschema import ValidationError
 
-from sentry.rules.conditions.level import LevelCondition
-from sentry.rules.filters.level import LevelFilter
-from sentry.rules.match import MatchType
+from sentry.workflow_engine.handlers.condition.utils.match import MatchType
 from sentry.workflow_engine.models.data_condition import Condition
 from sentry.workflow_engine.types import WorkflowEventData
 from tests.sentry.workflow_engine.handlers.condition.test_base import ConditionTestCase
@@ -11,17 +9,12 @@ from tests.sentry.workflow_engine.handlers.condition.test_base import ConditionT
 
 class TestLevelCondition(ConditionTestCase):
     condition = Condition.LEVEL
-    payload = {
-        "id": LevelCondition.id,
-        "match": MatchType.EQUAL,
-        "level": "20",
-    }
 
-    def setup_group_event_and_job(self):
+    def setup_group_event_and_job(self) -> None:
         self.group_event = self.event.for_group(self.group)
-        self.job = WorkflowEventData(event=self.group_event)
+        self.event_data = WorkflowEventData(event=self.group_event, group=self.group)
 
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.event = self.store_event(data={"level": "info"}, project_id=self.project.id)
         self.group = self.create_group(project=self.project)
@@ -32,34 +25,13 @@ class TestLevelCondition(ConditionTestCase):
             condition_result=True,
         )
 
-    def test_dual_write(self):
-        dcg = self.create_data_condition_group()
-        dc = self.translate_to_data_condition(self.payload, dcg)
-
-        assert dc.type == self.condition
-        assert dc.comparison == {
-            "match": MatchType.EQUAL,
-            "level": 20,
-        }
-        assert dc.condition_result is True
-        assert dc.condition_group == dcg
-
-    def test_dual_write_filter(self):
-        self.payload["id"] = LevelFilter.id
-        dcg = self.create_data_condition_group()
-        dc = self.translate_to_data_condition(self.payload, dcg)
-
-        assert dc.type == self.condition
-        assert dc.comparison == {
-            "match": MatchType.EQUAL,
-            "level": 20,
-        }
-        assert dc.condition_result is True
-        assert dc.condition_group == dcg
-
-    def test_json_schema(self):
+    def test_json_schema(self) -> None:
         self.dc.comparison.update({"match": MatchType.EQUAL, "level": 30})
         self.dc.save()
+
+        self.dc.comparison.update({"match": MatchType.CONTAINS, "level": 30})
+        with pytest.raises(ValidationError):
+            self.dc.save()
 
         self.dc.comparison.update({"hi": "bye"})
         with pytest.raises(ValidationError):
@@ -81,38 +53,38 @@ class TestLevelCondition(ConditionTestCase):
         with pytest.raises(ValidationError):
             self.dc.save()
 
-    def test_equals(self):
+    def test_equals(self) -> None:
         self.dc.comparison.update({"match": MatchType.EQUAL, "level": 20})
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update({"match": MatchType.EQUAL, "level": 30})
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_greater_than(self):
+    def test_greater_than(self) -> None:
         self.dc.comparison.update({"match": MatchType.GREATER_OR_EQUAL, "level": 40})
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
         self.dc.comparison.update({"match": MatchType.GREATER_OR_EQUAL, "level": 20})
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update({"match": MatchType.GREATER_OR_EQUAL, "level": 10})
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
-    def test_less_than(self):
+    def test_less_than(self) -> None:
         self.dc.comparison.update({"match": MatchType.LESS_OR_EQUAL, "level": 40})
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update({"match": MatchType.LESS_OR_EQUAL, "level": 20})
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update({"match": MatchType.LESS_OR_EQUAL, "level": 10})
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_without_tag(self):
+    def test_without_tag(self) -> None:
         self.event = self.store_event(data={}, project_id=self.project.id)
         self.setup_group_event_and_job()
         self.dc.comparison.update({"match": MatchType.EQUAL, "level": 20})
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
     # This simulates the following case:
     # - Rule is setup to accept >= error
@@ -122,7 +94,7 @@ class TestLevelCondition(ConditionTestCase):
     #   has a warning level set
     #
     # Specifically here to make sure the check is properly checking the event's level
-    def test_differing_levels(self):
+    def test_differing_levels(self) -> None:
         eevent = self.store_event(data={"level": "error"}, project_id=self.project.id)
         wevent = self.store_event(data={"level": "warning"}, project_id=self.project.id)
         assert wevent.event_id != eevent.event_id
@@ -134,8 +106,8 @@ class TestLevelCondition(ConditionTestCase):
 
         self.event = wevent
         self.setup_group_event_and_job()
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
         self.event = eevent
         self.setup_group_event_and_job()
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)

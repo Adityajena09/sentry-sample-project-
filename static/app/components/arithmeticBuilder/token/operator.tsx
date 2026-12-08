@@ -1,13 +1,14 @@
 import type {ListState} from '@react-stately/list';
 import type {Node} from '@react-types/shared';
+import {IconAdd} from '@sentry/icons/add';
+import {IconClose} from '@sentry/icons/close';
+import {IconDivide} from '@sentry/icons/divide';
+import {IconSubtract} from '@sentry/icons/subtract';
 
 import type {Token, TokenOperator} from 'sentry/components/arithmeticBuilder/token';
 import {Operator} from 'sentry/components/arithmeticBuilder/token';
-import {DeletableToken} from 'sentry/components/arithmeticBuilder/token/deletableToken';
-import {IconAdd} from 'sentry/icons/iconAdd';
-import {IconClose} from 'sentry/icons/iconClose';
-import {IconDivide} from 'sentry/icons/iconDivide';
-import {IconSubtract} from 'sentry/icons/iconSubtract';
+
+import {DeletableToken} from './deletableToken';
 
 interface ArithmeticTokenOperatorProps {
   item: Node<Token>;
@@ -22,13 +23,13 @@ export function ArithmeticTokenOperator({
 }: ArithmeticTokenOperatorProps) {
   const operator =
     token.operator === Operator.PLUS ? (
-      <IconAdd height={26} />
+      <IconAdd size="xs" />
     ) : token.operator === Operator.MINUS ? (
-      <IconSubtract height={26} />
+      <IconSubtract size="xs" />
     ) : token.operator === Operator.MULTIPLY ? (
-      <IconClose height={26} data-test-id="icon-multiply" />
+      <IconClose size="xs" data-test-id="icon-multiply" />
     ) : token.operator === Operator.DIVIDE ? (
-      <IconDivide height={26} />
+      <IconDivide size="xs" />
     ) : null;
 
   if (!operator) {

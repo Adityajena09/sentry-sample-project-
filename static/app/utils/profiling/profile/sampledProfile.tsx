@@ -1,8 +1,7 @@
 import {CallTreeNode} from 'sentry/utils/profiling/callTreeNode';
+import {Frame} from 'sentry/utils/profiling/frame';
+import {assertValidProfilingUnit} from 'sentry/utils/profiling/units/units';
 
-import {assertValidProfilingUnit} from '../units/units';
-
-import {Frame} from './../frame';
 import {Profile} from './profile';
 import type {createFrameIndex} from './utils';
 import {resolveFlamegraphSamplesProfileIds} from './utils';
@@ -45,7 +44,7 @@ type Sample = {
 
 function stacksWithWeights(
   profile: Readonly<Profiling.SampledProfile>,
-  profileIds: Profiling.ProfileReference[][] = [],
+  profiles: Profiling.ProfileReference[][] = [],
   frameFilter?: (i: number) => boolean
 ): Sample[] {
   return profile.samples.map((stack, index) => {
@@ -53,31 +52,17 @@ function stacksWithWeights(
       stack: frameFilter ? stack.filter(frameFilter) : stack,
       weight: profile.weights[index],
       aggregate_sample_duration: profile.sample_durations_ns?.[index] ?? 0,
-      references: profileIds[index] || [],
+      references: profiles[index] || [],
     };
   });
 }
 
 function sortSamples(
   profile: Readonly<Profiling.SampledProfile>,
-  profileIds: Profiling.ProfileReference[][] = [],
+  profiles: Profiling.ProfileReference[][] = [],
   frameFilter?: (i: number) => boolean
 ): Sample[] {
-  return stacksWithWeights(profile, profileIds, frameFilter).sort(sortStacks);
-}
-
-function mergeProfileExamples(
-  profileIds: Readonly<Profiling.SampledProfile['samples_profiles']>,
-  profileReferences: Readonly<Profiling.SampledProfile['samples_examples']>
-): number[][] {
-  const merged: number[][] = [];
-
-  const l = Math.max(profileIds?.length ?? 0, profileReferences?.length ?? 0);
-  for (let i = 0; i < l; i++) {
-    merged[i] = (profileIds?.[i] ?? []).concat(profileReferences?.[i] ?? []);
-  }
-
-  return merged;
+  return stacksWithWeights(profile, profiles, frameFilter).sort(sortStacks);
 }
 
 // We should try and remove these as we adopt our own profile format and only rely on the sampled format.
@@ -88,9 +73,7 @@ export class SampledProfile extends Profile {
     options: {
       type: 'flamechart' | 'flamegraph';
       frameFilter?: (frame: Frame) => boolean;
-      profileIds?:
-        | Profiling.Schema['shared']['profile_ids']
-        | Profiling.Schema['shared']['profiles'];
+      profiles?: Profiling.Schema['shared']['profiles'];
     }
   ): Profile {
     assertValidProfilingUnit(sampledProfile.unit);
@@ -113,15 +96,12 @@ export class SampledProfile extends Profile {
     let resolvedProfileIds: Profiling.ProfileReference[][] = [];
     if (
       options.type === 'flamegraph' &&
-      (sampledProfile.samples_profiles || sampledProfile.samples_examples) &&
-      options.profileIds
+      sampledProfile.samples_examples &&
+      options.profiles
     ) {
       resolvedProfileIds = resolveFlamegraphSamplesProfileIds(
-        mergeProfileExamples(
-          sampledProfile.samples_profiles,
-          sampledProfile.samples_examples
-        ),
-        options.profileIds as Profiling.ProfileReference[]
+        sampledProfile.samples_examples,
+        options.profiles.slice()
       );
     }
 
@@ -154,7 +134,7 @@ export class SampledProfile extends Profile {
     // and size of the stack to process. The size indicates how many items from the buffer we want
     // to process.
 
-    const resolvedStack: Frame[] = new Array(256); // stack size limit
+    const resolvedStack = Array.from<Frame>({length: 256}); // stack size limit
     let size = 0;
     let frame: Frame | null = null;
 
@@ -328,11 +308,7 @@ export class SampledProfile extends Profile {
       child.lock();
     }
 
-    node.frame.selfWeight += weight;
-
     for (const stackNode of framesInStack) {
-      stackNode.frame.totalWeight += weight;
-      stackNode.frame.aggregateDuration += aggregate_duration_ns ?? 0;
       stackNode.count++;
     }
 
@@ -345,7 +321,7 @@ export class SampledProfile extends Profile {
     }
   }
 
-  build(): Profile {
+  build(): this {
     this.duration = Math.max(
       this.duration,
       this.weights.reduce((a, b) => a + b, 0)

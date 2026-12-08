@@ -1,20 +1,25 @@
 import styled from '@emotion/styled';
+import {IconClose} from '@sentry/icons/close';
 import businessUpgrade from 'getsentry-images/product_trial/business-upgrade-notrial.svg';
 import businessTrial from 'getsentry-images/product_trial/try-sentry-business-present.svg';
 
+import {Button} from '@sentry/scraps/button';
+import {Container} from '@sentry/scraps/layout';
+
 import {usePrompt} from 'sentry/actionCreators/prompts';
-import {Button} from 'sentry/components/core/button';
-import {IconClose} from 'sentry/icons';
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {Organization} from 'sentry/types/organization';
 
 import {openUpsellModal} from 'getsentry/actionCreators/modal';
-import UpgradeOrTrialButton from 'getsentry/components/upgradeOrTrialButton';
-import {usePlanMigrations} from 'getsentry/hooks/usePlanMigrations';
+import {UpgradeOrTrialButton} from 'getsentry/components/upgradeOrTrialButton';
 import type {Subscription} from 'getsentry/types';
-import {hasPerformance, isBizPlanFamily} from 'getsentry/utils/billing';
-import TrialBadge from 'getsentry/views/subscriptionPage/trial/badge';
+import {
+  hasPartnerMigrationFeature,
+  hasPerformance,
+  isBizPlanFamily,
+  isTrial,
+} from 'getsentry/utils/billing';
+import {TrialBadge} from 'getsentry/views/subscriptionPage/trial/badge';
 
 const getSubscriptionBannerText = (
   organization: Organization,
@@ -33,7 +38,7 @@ const getSubscriptionBannerText = (
           ? t('Try Sentry Business for Free')
           : t('Try Performance for Free'),
         tct(
-          `Activate your trial to take advantage of Sentry's [featuresName] features.`,
+          "Activate your trial to take advantage of Sentry's [featuresName] features.",
           {featuresName}
         ),
       ];
@@ -44,10 +49,7 @@ const getSubscriptionBannerText = (
         : t('Request a Free Sentry Performance Trial'),
       tct(
         '[italicized] your Organization’s owner to start a [featuresName] trial (See what I did there?).',
-        {
-          italicized: <i>{t('Bug')}</i>,
-          featuresName,
-        }
+        {italicized: <i>{t('Bug')}</i>, featuresName}
       ),
     ];
   }
@@ -63,9 +65,7 @@ const getSubscriptionBannerText = (
         t('Request an Upgrade to Business'),
         tct(
           '[italicized] your Organization’s owner to upgrade Sentry (See what I did there?).',
-          {
-            italicized: <i>{t('Bug')}</i>,
-          }
+          {italicized: <i>{t('Bug')}</i>}
         ),
       ];
 };
@@ -74,30 +74,21 @@ function useIsSubscriptionUpsellHidden(
   subscription: Subscription,
   organization: Organization
 ): boolean {
-  const {planMigrations, isLoading} = usePlanMigrations();
-  // Hide while loading
-  if (isLoading) {
-    return true;
-  }
-
-  // hide upsell for mmx plans and forced plan migrations
+  // hide upsell for mmx plans
   const isLegacyUpsell =
-    (!hasPerformance(subscription.planDetails) || planMigrations.length > 0) &&
-    !subscription.canTrial;
+    !hasPerformance(subscription.planDetails) && !subscription.canTrial;
 
   // hide upsell for customers on partner plans with flag
-  const hasPartnerMigrationFeature = organization.features.includes(
-    'partner-billing-migration'
-  );
+  const hasEndingPartnerPlan = hasPartnerMigrationFeature(organization);
 
   // exclude current tiers business, non-self serve, current trial orgs, legacy upsells, and orgs with pending business upgrade
   if (
     !subscription.canSelfServe ||
     (hasPerformance(subscription.planDetails) &&
       isBizPlanFamily(subscription.planDetails)) ||
-    subscription.isTrial ||
+    isTrial(subscription) ||
     isLegacyUpsell ||
-    hasPartnerMigrationFeature ||
+    hasEndingPartnerPlan ||
     isBizPlanFamily(subscription.pendingChanges?.planDetails)
   ) {
     return true;
@@ -139,18 +130,18 @@ export function SubscriptionUpsellBanner({
             <TrialBadge subscription={subscription} organization={organization} />
           )}
         </IntegationBannerTitle>
-        <IntegationBannerDescription>
+        <Container marginBottom="lg" maxWidth="440px">
           {description}{' '}
           <Button
             size="zero"
-            priority="link"
+            variant="link"
             onClick={() =>
               openUpsellModal({organization, source: 'subscription_overview'})
             }
           >
             {t('Learn More')}
           </Button>
-        </IntegationBannerDescription>
+        </Container>
         <UpgradeOrTrialButton
           subscription={subscription}
           organization={organization}
@@ -166,12 +157,18 @@ export function SubscriptionUpsellBanner({
           }}
         </UpgradeOrTrialButton>
       </div>
-      <BannerImage src={subscription.canTrial ? businessTrial : businessUpgrade} />
+      <Container display={{zero: 'none', '5xl': 'block'}}>
+        {containerProps => (
+          <BannerImage
+            {...containerProps}
+            src={subscription.canTrial ? businessTrial : businessUpgrade}
+          />
+        )}
+      </Container>
       <CloseBannerButton
-        borderless
-        priority="link"
+        variant="link"
         aria-label={t('Dismiss')}
-        icon={<IconClose color="subText" />}
+        icon={<IconClose variant="muted" />}
         size="xs"
         onClick={dismissPrompt}
       />
@@ -181,52 +178,41 @@ export function SubscriptionUpsellBanner({
 
 const BusinessTrialBannerWrapper = styled('div')`
   position: relative;
-  border: 1px solid ${p => p.theme.border};
-  border-radius: ${p => p.theme.borderRadius};
-  padding: ${space(2)};
-  margin: ${space(1)} 0;
+  border: 1px solid ${p => p.theme.tokens.border.primary};
+  border-radius: ${p => p.theme.radius.md};
+  padding: ${p => p.theme.space.xl};
   background: linear-gradient(
     90deg,
-    ${p => p.theme.backgroundSecondary}00 0%,
-    ${p => p.theme.backgroundSecondary}FF 70%,
-    ${p => p.theme.backgroundSecondary}FF 100%
+    color-mix(in srgb, ${p => p.theme.tokens.background.secondary} 0%, transparent) 0%,
+    ${p => p.theme.tokens.background.secondary} 70%,
+    ${p => p.theme.tokens.background.secondary} 100%
   );
-  margin-bottom: 24px;
+  margin-bottom: 0;
 `;
 
 const IntegationBannerTitle = styled('div')`
   display: flex;
   align-items: baseline;
-  gap: ${space(1)};
-  font-size: ${p => p.theme.fontSizeExtraLarge};
-  margin-bottom: ${space(1)};
+  gap: ${p => p.theme.space.md};
+  font-size: ${p => p.theme.font.size.xl};
+  margin-bottom: ${p => p.theme.space.md};
   font-weight: 600;
-`;
-
-const IntegationBannerDescription = styled('div')`
-  margin-bottom: ${space(1.5)};
-  max-width: 440px;
 `;
 
 const CloseBannerButton = styled(Button)`
   position: absolute;
   display: block;
-  top: ${space(2)};
-  right: ${space(2)};
-  color: ${p => p.theme.white};
+  top: ${p => p.theme.space.xl};
+  right: ${p => p.theme.space.xl};
+  color: ${p => p.theme.colors.white};
   cursor: pointer;
   z-index: 1;
 `;
 
 const BannerImage = styled('img')`
   position: absolute;
-  display: none;
   bottom: 0px;
   right: 4rem;
   pointer-events: none;
   max-height: 90%;
-
-  @media (min-width: ${p => p.theme.breakpoints.xlarge}) {
-    display: block;
-  }
 `;

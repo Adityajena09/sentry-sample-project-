@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime, timedelta
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from datetime import datetime
 from re import Match
-from typing import Any, Union, cast
+from typing import Any
 
 import sentry_sdk
-from django.utils.functional import cached_property
 from parsimonious.exceptions import ParseError
+from sentry_sdk import traces
 from snuba_sdk import (
     AliasedExpression,
     And,
@@ -28,8 +29,8 @@ from snuba_sdk import (
     Query,
     Request,
 )
+from snuba_sdk.expressions import InvalidExpressionError
 
-from sentry import features
 from sentry.api import event_search
 from sentry.discover.arithmetic import (
     OperandType,
@@ -57,9 +58,9 @@ from sentry.search.events.types import (
     WhereType,
 )
 from sentry.snuba.dataset import Dataset, EntityKey
-from sentry.snuba.metrics.utils import MetricMeta
 from sentry.snuba.query_sources import QuerySource
 from sentry.users.services.user.service import user_service
+from sentry.utils import metrics
 from sentry.utils.dates import outside_retention_with_modified_start
 from sentry.utils.env import in_test_environment
 from sentry.utils.snuba import (
@@ -79,15 +80,31 @@ from sentry.utils.validators import INVALID_ID_DETAILS, INVALID_SPAN_ID, WILDCAR
 DATASET_TO_ENTITY_MAP: Mapping[Dataset, EntityKey] = {
     Dataset.Events: EntityKey.Events,
     Dataset.Transactions: EntityKey.Transactions,
-    Dataset.EventsAnalyticsPlatform: EntityKey.EAPSpans,
+    Dataset.EventsAnalyticsPlatform: EntityKey.EAPItems,
 }
+
+
+@contextmanager
+def invalid_expression_as_search_query(description: str) -> Iterator[None]:
+    """Convert snuba-sdk expression validation errors raised while resolving user
+    input into InvalidSearchQuery, so the API returns a 400 instead of a 500.
+
+    :param description: Identifies the user input being resolved, e.g. 'field "count()"'.
+    """
+    try:
+        yield
+    except InvalidExpressionError as error:
+        metrics.incr(
+            "search.events.builder.invalid_expression",
+            tags={"error_type": type(error).__name__},
+        )
+        raise InvalidSearchQuery(f"Invalid {description}: {error}") from error
 
 
 class BaseQueryBuilder:
     requires_organization_condition: bool = False
     organization_column: str = "organization.id"
     function_alias_prefix: str | None = None
-    spans_metrics_builder = False
     entity: Entity | None = None
     config_class: type[DatasetConfig] | None = None
     duration_fields: set[str] = set()
@@ -95,13 +112,13 @@ class BaseQueryBuilder:
     uuid_fields: set[str] = set()
     span_id_fields: set[str] = set()
 
-    def get_middle(self):
+    def get_middle(self) -> datetime:
         """Get the middle for comparison functions"""
         if self.start is None or self.end is None:
             raise InvalidSearchQuery("Need both start & end to use percent_change")
         return self.start + (self.end - self.start) / 2
 
-    def first_half_condition(self):
+    def first_half_condition(self) -> Function:
         """Create the first half condition for percent_change functions"""
         return Function(
             "less",
@@ -111,7 +128,7 @@ class BaseQueryBuilder:
             ],
         )
 
-    def second_half_condition(self):
+    def second_half_condition(self) -> Function:
         """Create the second half condition for percent_change functions"""
         return Function(
             "greaterOrEquals",
@@ -139,14 +156,14 @@ class BaseQueryBuilder:
             projects = []
 
         if "organization_id" in params and isinstance(params["organization_id"], int):
-            organization = Organization.objects.filter(id=params["organization_id"]).first()
+            organization = Organization.objects.get_or_none(id=params["organization_id"])
         else:
             organization = projects[0].organization if projects else None
 
         # Yes this is a little janky, but its temporary until we can have everyone passing the dataclass directly
         environments: Sequence[Environment | None] = []
         if "environment_objects" in params:
-            environments = cast(Sequence[Union[Environment, None]], params["environment_objects"])
+            environments = params["environment_objects"]
         if "environment" in params and organization is not None:
             if isinstance(params["environment"], list):
                 environments = list(
@@ -166,15 +183,15 @@ class BaseQueryBuilder:
                 environments = []  # type: ignore[unreachable]
 
         user_id = params.get("user_id")
-        user = user_service.get_user(user_id=user_id) if user_id is not None else None  # type: ignore[arg-type]
+        user = user_service.get_user(user_id=user_id) if user_id is not None else None
         teams = (
             Team.objects.filter(id__in=params["team_id"])
             if "team_id" in params and isinstance(params["team_id"], list)
             else []
         )
         return SnubaParams(
-            start=cast(datetime, params.get("start")),
-            end=cast(datetime, params.get("end")),
+            start=params.get("start"),
+            end=params.get("end"),
             environments=environments,
             projects=projects,
             user=user,
@@ -202,6 +219,7 @@ class BaseQueryBuilder:
         entity: Entity | None = None,
     ):
         sentry_sdk.set_tag("querybuilder.name", type(self).__name__)
+        sentry_sdk.set_attribute("querybuilder.name", type(self).__name__)
         if config is None:
             self.builder_config = QueryBuilderConfig()
         else:
@@ -308,7 +326,11 @@ class BaseQueryBuilder:
 
     def resolve_column_name(self, col: str) -> str:
         # TODO: when utils/snuba.py becomes typed don't need this extra annotation
-        column_resolver: Callable[[str], str] = resolve_column(self.dataset)
+        column_resolver: Callable[[str], str] = (
+            self.builder_config.column_resolver
+            if self.builder_config.column_resolver is not None
+            else resolve_column(self.dataset)
+        )
         column_name = column_resolver(col)
         # If the original column was passed in as tag[X], then there won't be a conflict
         # and there's no need to prefix the tag
@@ -328,20 +350,30 @@ class BaseQueryBuilder:
         equations: list[str] | None = None,
         orderby: list[str] | str | None = None,
     ) -> None:
-        with sentry_sdk.start_span(op="QueryBuilder", name="resolve_query"):
-            with sentry_sdk.start_span(op="QueryBuilder", name="resolve_time_conditions"):
+        with traces.start_span(name="resolve_query", attributes={"sentry.op": "QueryBuilder"}):
+            with traces.start_span(
+                name="resolve_time_conditions", attributes={"sentry.op": "QueryBuilder"}
+            ):
                 # Has to be done early, since other conditions depend on start and end
                 self.resolve_time_conditions()
-            with sentry_sdk.start_span(op="QueryBuilder", name="resolve_conditions"):
+            with traces.start_span(
+                name="resolve_conditions", attributes={"sentry.op": "QueryBuilder"}
+            ):
                 self.where, self.having = self.resolve_conditions(query)
-            with sentry_sdk.start_span(op="QueryBuilder", name="resolve_params"):
+            with traces.start_span(name="resolve_params", attributes={"sentry.op": "QueryBuilder"}):
                 # params depends on parse_query, and conditions being resolved first since there may be projects in conditions
                 self.where += self.resolve_params()
-            with sentry_sdk.start_span(op="QueryBuilder", name="resolve_columns"):
+            with traces.start_span(
+                name="resolve_columns", attributes={"sentry.op": "QueryBuilder"}
+            ):
                 self.columns = self.resolve_select(selected_columns, equations)
-            with sentry_sdk.start_span(op="QueryBuilder", name="resolve_orderby"):
+            with traces.start_span(
+                name="resolve_orderby", attributes={"sentry.op": "QueryBuilder"}
+            ):
                 self.orderby = self.resolve_orderby(orderby)
-            with sentry_sdk.start_span(op="QueryBuilder", name="resolve_groupby"):
+            with traces.start_span(
+                name="resolve_groupby", attributes={"sentry.op": "QueryBuilder"}
+            ):
                 self.groupby = self.resolve_groupby(groupby_columns)
 
     def parse_config(self) -> None:
@@ -386,8 +418,7 @@ class BaseQueryBuilder:
         where_conditions: list[WhereType] = []
         for term in parsed_terms:
             if isinstance(term, event_search.SearchFilter):
-                # I have no idea why but mypy thinks this is SearchFilter | SearchFilter, which is incompatible with SearchFilter...
-                condition = self.format_search_filter(cast(event_search.SearchFilter, term))
+                condition = self.format_search_filter(term)
                 if condition:
                     where_conditions.append(condition)
 
@@ -403,10 +434,7 @@ class BaseQueryBuilder:
         having_conditions: list[WhereType] = []
         for term in parsed_terms:
             if isinstance(term, event_search.AggregateFilter):
-                # I have no idea why but mypy thinks this is AggregateFilter | AggregateFilter, which is incompatible with AggregateFilter...
-                condition = self.convert_aggregate_filter_to_condition(
-                    cast(event_search.AggregateFilter, term)
-                )
+                condition = self.convert_aggregate_filter_to_condition(term)
                 if condition:
                     having_conditions.append(condition)
 
@@ -417,7 +445,12 @@ class BaseQueryBuilder:
         query: str | None,
     ) -> tuple[list[WhereType], list[WhereType]]:
         sentry_sdk.set_tag("query.query_string", query if query else "<No Query>")
+        sentry_sdk.set_attribute("query.query_string", query if query else "<No Query>")
         sentry_sdk.set_tag(
+            "query.use_aggregate_conditions",
+            self.builder_config.use_aggregate_conditions,
+        )
+        sentry_sdk.set_attribute(
             "query.use_aggregate_conditions", self.builder_config.use_aggregate_conditions
         )
         parsed_terms = self.parse_query(query)
@@ -426,19 +459,23 @@ class BaseQueryBuilder:
             event_search.SearchBoolean.is_or_operator(term) for term in parsed_terms
         )
         sentry_sdk.set_tag("query.has_or_condition", self.has_or_condition)
+        sentry_sdk.set_attribute("query.has_or_condition", self.has_or_condition)
 
-        if any(
-            isinstance(term, event_search.ParenExpression)
-            or event_search.SearchBoolean.is_operator(term)
-            for term in parsed_terms
-        ):
-            where, having = self.resolve_boolean_conditions(parsed_terms)
-        else:
-            where = self.resolve_where(parsed_terms)
-            having = self.resolve_having(parsed_terms)
+        with invalid_expression_as_search_query("query"):
+            if any(
+                isinstance(term, event_search.ParenExpression)
+                or event_search.SearchBoolean.is_operator(term)
+                for term in parsed_terms
+            ):
+                where, having = self.resolve_boolean_conditions(parsed_terms)
+            else:
+                where = self.resolve_where(parsed_terms)
+                having = self.resolve_having(parsed_terms)
 
         sentry_sdk.set_tag("query.has_having_conditions", len(having) > 0)
+        sentry_sdk.set_attribute("query.has_having_conditions", len(having) > 0)
         sentry_sdk.set_tag("query.has_where_conditions", len(where) > 0)
+        sentry_sdk.set_attribute("query.has_where_conditions", len(where) > 0)
 
         return where, having
 
@@ -535,11 +572,10 @@ class BaseQueryBuilder:
 
         where, having = [], []
 
-        # I have no idea why but mypy thinks this is SearchFilter | SearchFilter, which is incompatible with SearchFilter...
         if isinstance(term, event_search.SearchFilter):
-            where = self.resolve_where([cast(event_search.SearchFilter, term)])
+            where = self.resolve_where([term])
         elif isinstance(term, event_search.AggregateFilter):
-            having = self.resolve_having([cast(event_search.AggregateFilter, term)])
+            having = self.resolve_having([term])
 
         return where, having
 
@@ -629,6 +665,9 @@ class BaseQueryBuilder:
         stripped_columns = [column.strip() for column in set(selected_columns)]
 
         sentry_sdk.set_tag("query.has_equations", equations is not None and len(equations) > 0)
+        sentry_sdk.set_attribute(
+            "query.has_equations", equations is not None and len(equations) > 0
+        )
         if equations:
             stripped_columns, parsed_equations = resolve_equation_list(
                 equations,
@@ -638,12 +677,12 @@ class BaseQueryBuilder:
                     if self.builder_config.equation_config
                     else {}
                 ),
-                custom_measurements=self.get_custom_measurement_names_set(),
             )
             for index, parsed_equation in enumerate(parsed_equations):
-                resolved_equation = self.resolve_equation(
-                    parsed_equation.equation, f"equation[{index}]"
-                )
+                with invalid_expression_as_search_query(f'equation "{equations[index]}"'):
+                    resolved_equation = self.resolve_equation(
+                        parsed_equation.equation, f"equation[{index}]"
+                    )
                 self.equation_alias_map[equations[index]] = resolved_equation
                 resolved_columns.append(resolved_equation)
                 if parsed_equation.contains_functions:
@@ -664,7 +703,8 @@ class BaseQueryBuilder:
                 continue
             # need to make sure the column is resolved with the appropriate alias
             # because the resolved snuba name may be different
-            resolved_column = self.resolve_column(column, alias=True)
+            with invalid_expression_as_search_query(f'field "{column}"'):
+                resolved_column = self.resolve_column(column, alias=True)
 
             if resolved_column not in self.columns:
                 resolved_columns.append(resolved_column)
@@ -843,7 +883,14 @@ class BaseQueryBuilder:
 
             orderby = [orderby]
 
-        orderby_columns: list[str] = orderby if orderby else []
+        # An empty orderby means "no sort", not "sort by the column named ''". The str form is
+        # handled above, but endpoints pass the raw request value as a list, so `?orderby=`
+        # arrives here as [""].
+        orderby_columns: list[str] = [
+            orderby_column
+            for orderby_column in (orderby or [])
+            if orderby_column.lstrip("-").strip()
+        ]
 
         resolved_orderby: str | SelectType | None
         for orderby in orderby_columns:
@@ -860,7 +907,8 @@ class BaseQueryBuilder:
                     resolved_orderby = self.equation_alias_map[strip_equation(bare_orderby)]
                     bare_orderby = resolved_orderby.alias
                 else:
-                    resolved_orderby = self.resolve_column(bare_orderby)
+                    with invalid_expression_as_search_query(f'orderby "{orderby}"'):
+                        resolved_orderby = self.resolve_column(bare_orderby)
             except (NotImplementedError, IncompatibleMetricsQuery):
                 resolved_orderby = None
 
@@ -898,7 +946,8 @@ class BaseQueryBuilder:
                 ):
                     if bare_orderby in self.orderby_converter:
                         validated.append(self.orderby_converter[bare_orderby](direction))
-                    validated.append(OrderBy(selected_column, direction))
+                    else:
+                        validated.append(OrderBy(selected_column, direction))
                     break
 
         if len(validated) == len(orderby_columns):
@@ -933,7 +982,7 @@ class BaseQueryBuilder:
         self.validate_aggregate_arguments()
         if self.aggregates:
             groupby_columns = (
-                [self.resolve_column(column) for column in groupby_columns]
+                [self.resolve_groupby_column(column) for column in groupby_columns]
                 if groupby_columns
                 else []
             )
@@ -950,6 +999,10 @@ class BaseQueryBuilder:
             ]
         else:
             return []
+
+    def resolve_groupby_column(self, column: str) -> SelectType:
+        with invalid_expression_as_search_query(f'groupby "{column}"'):
+            return self.resolve_column(column)
 
     @property
     def flattened_having(self) -> list[Condition]:
@@ -976,53 +1029,6 @@ class BaseQueryBuilder:
 
         return flattened
 
-    @cached_property
-    def custom_measurement_map(self) -> Sequence[MetricMeta]:
-        # Both projects & org are required, but might be missing for the search parser
-        if self.organization_id is None or not self.builder_config.has_metrics:
-            return []
-
-        from sentry.snuba.metrics.datasource import get_custom_measurements
-
-        should_use_user_time_range = self.params.organization is not None and features.has(
-            "organizations:performance-discover-get-custom-measurements-reduced-range",
-            self.params.organization,
-            actor=None,
-        )
-
-        start = (
-            self.params.start
-            if should_use_user_time_range
-            else datetime.today() - timedelta(days=90)
-        )
-        end = self.params.end if should_use_user_time_range else datetime.today()
-
-        try:
-            result = get_custom_measurements(
-                project_ids=self.params.project_ids,
-                organization_id=self.organization_id,
-                start=start,
-                end=end,
-            )
-        # Don't fully fail if we can't get the CM, but still capture the exception
-        except Exception as error:
-            sentry_sdk.capture_exception(error)
-            return []
-        return result
-
-    def get_custom_measurement_names_set(self) -> set[str]:
-        return {measurement["name"] for measurement in self.custom_measurement_map}
-
-    def get_measurement_by_name(self, name: str) -> MetricMeta | None:
-        # Skip the iteration if its not a measurement, which can save a custom measurement query entirely
-        if not is_measurement(name):
-            return None
-
-        for measurement in self.custom_measurement_map:
-            if measurement["name"] == name:
-                return measurement
-        return None
-
     def get_field_type(self, field: str) -> str | None:
         if field in self.meta_resolver_map:
             return self.meta_resolver_map[field]
@@ -1041,20 +1047,8 @@ class BaseQueryBuilder:
         if unit := self.size_fields.get(field):
             return unit
 
-        measurement = self.get_measurement_by_name(field)
         # let the caller decide what to do
-        if measurement is None:
-            return None
-
-        unit = measurement["unit"]
-        if unit in constants.SIZE_UNITS or unit in constants.DURATION_UNITS:
-            return unit
-        elif unit == "none":
-            return "integer"
-        elif unit in constants.PERCENT_UNITS:
-            return "percentage"
-        else:
-            return "number"
+        return None
 
     def validate_having_clause(self) -> None:
         """Validate that the functions in having are selected columns
@@ -1082,10 +1076,7 @@ class BaseQueryBuilder:
                 lhs = condition.lhs
                 if isinstance(lhs, CurriedFunction) and lhs not in self.columns:
                     raise InvalidSearchQuery(
-                        "Aggregate {} used in a condition but is not a selected column{}.".format(
-                            lhs.alias,
-                            error_extra,
-                        )
+                        f"Aggregate {lhs.alias} used in a condition but is not a selected column{error_extra}."
                     )
 
     def validate_aggregate_arguments(self) -> None:
@@ -1206,9 +1197,9 @@ class BaseQueryBuilder:
 
     def resolve_measurement_value(self, unit: str, value: float) -> float:
         if unit in constants.SIZE_UNITS:
-            return constants.SIZE_UNITS[cast(constants.SizeUnit, unit)] * value
+            return constants.SIZE_UNITS[unit] * value
         elif unit in constants.DURATION_UNITS:
-            return constants.DURATION_UNITS[cast(constants.DurationUnit, unit)] * value
+            return constants.DURATION_UNITS[unit] * value
         return value
 
     def convert_aggregate_filter_to_condition(
@@ -1243,7 +1234,9 @@ class BaseQueryBuilder:
             if unit in constants.SIZE_UNITS or unit in constants.DURATION_UNITS:
                 value = self.resolve_measurement_value(unit, value)
                 search_filter = event_search.SearchFilter(
-                    search_filter.key, search_filter.operator, event_search.SearchValue(value)
+                    search_filter.key,
+                    search_filter.operator,
+                    event_search.SearchValue(value),
                 )
 
         if name in constants.NO_CONVERSION_FIELDS:
@@ -1252,7 +1245,7 @@ class BaseQueryBuilder:
         converter = self.search_filter_converter.get(name, self.default_filter_converter)
         return converter(search_filter)
 
-    def validate_uuid_like_filters(self, search_filter: event_search.SearchFilter):
+    def validate_uuid_like_filters(self, search_filter: event_search.SearchFilter) -> None:
         name = search_filter.key.name
         value = search_filter.value
 
@@ -1262,7 +1255,7 @@ class BaseQueryBuilder:
             if not value.is_event_id():
                 raise InvalidSearchQuery(INVALID_ID_DETAILS.format(name))
 
-    def validate_span_id_like_filters(self, search_filter: event_search.SearchFilter):
+    def validate_span_id_like_filters(self, search_filter: event_search.SearchFilter) -> None:
         name = search_filter.key.name
         value = search_filter.value
 
@@ -1281,6 +1274,41 @@ class BaseQueryBuilder:
         name = search_filter.key.name
         operator = search_filter.operator
         value = search_filter.value.value
+
+        strs = search_filter.value.split_wildcards()
+        if strs is not None:
+            # If we have a mixture of wildcards and non-wildcards in a [] set, we must
+            # group them into their own sets to apply the appropriate operators, and
+            # then 'OR' them together.
+            # It's also the case that queries can look like 'foo:[A*]', meaning a single
+            # wildcard in a set.  Handle that case as well.
+            (non_wildcards, wildcards) = strs
+            if len(wildcards) > 0:
+                operator = "="
+                if search_filter.operator == "NOT IN":
+                    operator = "!="
+                filters = [
+                    self.default_filter_converter(
+                        event_search.SearchFilter(
+                            search_filter.key, operator, event_search.SearchValue(wc)
+                        )
+                    )
+                    for wc in wildcards
+                ]
+
+                if len(non_wildcards) > 0:
+                    lhs = self.default_filter_converter(
+                        event_search.SearchFilter(
+                            search_filter.key,
+                            search_filter.operator,
+                            event_search.SearchValue(non_wildcards),
+                        )
+                    )
+                    filters.append(lhs)
+                if len(filters) > 1:
+                    return Or(filters)
+                else:
+                    return filters[0]
 
         # Some fields aren't valid queries
         if name in constants.SKIP_FILTER_RESOLUTION:
@@ -1334,9 +1362,6 @@ class BaseQueryBuilder:
         if is_tag or is_attr:
             subscriptable = lhs.subscriptable
             if operator not in ["IN", "NOT IN"] and not isinstance(value, str):
-                sentry_sdk.set_tag("query.lhs", lhs)
-                sentry_sdk.set_tag("query.rhs", value)
-                sentry_sdk.capture_message("Tag value was not a string", level="error")
                 value = str(value)
             lhs = Function("ifNull", [lhs, ""])
         else:
@@ -1355,7 +1380,9 @@ class BaseQueryBuilder:
             elif is_measurement(name):
                 # Measurements can be a `Column` (e.g., `"lcp"`) or a `Function` (e.g., `"frames_frozen_rate"`). In either cause, since they are nullable, return a simple null check
                 return Condition(
-                    Function("isNull", [lhs]), Op.EQ, 1 if search_filter.operator == "=" else 0
+                    Function("isNull", [lhs]),
+                    Op.EQ,
+                    1 if search_filter.operator == "=" else 0,
                 )
             elif isinstance(lhs, Column):
                 # If not a tag, we can just check that the column is null.
@@ -1461,8 +1488,19 @@ class BaseQueryBuilder:
             operator = Op.IS_NULL if search_filter.operator == "=" else Op.IS_NOT_NULL
             env_conditions.append(Condition(environment, operator))
         if len(values) == 1:
-            operator = Op.EQ if search_filter.operator in constants.EQUALITY_OPERATORS else Op.NEQ
-            env_conditions.append(Condition(environment, operator, values.pop()))
+            if search_filter.value.is_wildcard():
+                env_conditions.append(
+                    Condition(
+                        Function("match", [environment, f"(?i){value}"]),
+                        Op(search_filter.operator),
+                        1,
+                    )
+                )
+            else:
+                operator = (
+                    Op.EQ if search_filter.operator in constants.EQUALITY_OPERATORS else Op.NEQ
+                )
+                env_conditions.append(Condition(environment, operator, values.pop()))
         elif values:
             operator = (
                 Op.IN if search_filter.operator in constants.EQUALITY_OPERATORS else Op.NOT_IN
@@ -1554,15 +1592,23 @@ class BaseQueryBuilder:
         )
 
     def run_query(
-        self, referrer: str | None, use_cache: bool = False, query_source: QuerySource | None = None
+        self,
+        referrer: str,
+        use_cache: bool = False,
+        query_source: QuerySource | None = None,
     ) -> Any:
         if not referrer:
             InvalidSearchQuery("Query missing referrer.")
         return raw_snql_query(self.get_snql_query(), referrer, use_cache, query_source)
 
     def process_results(self, results: Any) -> EventsResponse:
-        with sentry_sdk.start_span(op="QueryBuilder", name="process_results") as span:
-            span.set_data("result_count", len(results.get("data", [])))
+        with traces.start_span(
+            name="process_results",
+            attributes={
+                "sentry.op": "QueryBuilder",
+                "result_count": len(results.get("data", [])),
+            },
+        ):
             translated_columns = self.alias_to_typed_tag_map
             if self.builder_config.transform_alias_to_input_format:
                 translated_columns.update(

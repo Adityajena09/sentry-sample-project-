@@ -1,78 +1,56 @@
-import type {Client} from 'sentry/api';
-import {CodeSnippet} from 'sentry/components/codeSnippet';
-import DeprecatedAsyncComponent from 'sentry/components/deprecatedAsyncComponent';
-import {IconFile} from 'sentry/icons/iconFile';
-import ConfigStore from 'sentry/stores/configStore';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
+import {IconFile} from '@sentry/icons/file';
+import {useQuery} from '@tanstack/react-query';
 
-import DetailsPage from 'admin/components/detailsPage';
+import {CodeBlock} from '@sentry/scraps/codeBlock';
 
-type Props = DeprecatedAsyncComponent['props'] &
-  RouteComponentProps<
-    {artifactKind: string; fileName: string; regionName: string; relocationUuid: string},
-    unknown
-  > & {
-    api: Client;
-  };
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {getLocalities} from 'sentry/utils/cells';
+import {useParams} from 'sentry/utils/useParams';
 
-type State = DeprecatedAsyncComponent['state'] & {
-  data: any;
-};
+import {DetailsPage} from 'admin/components/detailsPage';
 
-class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
-  getEndpoints(): ReturnType<DeprecatedAsyncComponent['getEndpoints']> {
-    const region = ConfigStore.get('regions').find(
-      (r: any) => r.name === this.props.params.regionName
-    );
-    return [
-      [
-        'data',
-        `/relocations/${this.props.params.relocationUuid}/artifacts/${this.props.params.artifactKind}/${this.props.params.fileName}`,
+type RelocationData = {contents: string};
+
+export function RelocationArtifactDetails() {
+  const {artifactKind, fileName, regionName, relocationUuid} = useParams<{
+    artifactKind: string;
+    fileName: string;
+    regionName: string;
+    relocationUuid: string;
+  }>();
+  const locality = getLocalities().find(l => l.name === regionName);
+
+  const {data, isPending, isError} = useQuery(
+    apiOptions.as<RelocationData>()(
+      '/relocations/$relocationUuid/artifacts/$artifactKind/$fileName',
+      {path: {relocationUuid, artifactKind, fileName}, host: locality?.url, staleTime: 0}
+    )
+  );
+
+  if (isPending) {
+    return <LoadingIndicator />;
+  }
+
+  if (isError) {
+    return <LoadingError />;
+  }
+
+  return (
+    <DetailsPage
+      rootName="Relocation"
+      name={`${artifactKind}/${fileName}`}
+      crumbs={[relocationUuid]}
+      sections={[
         {
-          host: region ? region.url : '',
+          content: (
+            <CodeBlock dark filename={fileName} hideCopyButton icon={<IconFile />}>
+              {data?.contents ?? ''}
+            </CodeBlock>
+          ),
         },
-      ],
-    ];
-  }
-
-  componentDidMount() {
-    super.componentDidMount();
-    this.setState({
-      data: {contents: ''},
-    });
-  }
-
-  onRequestSuccess = ({stateKey, data}: any) => {
-    if (stateKey === 'data') {
-      this.setState({
-        data,
-      });
-    }
-  };
-
-  renderBody() {
-    return (
-      <DetailsPage
-        rootName="Relocation"
-        name={`${this.props.params.artifactKind}/${this.props.params.fileName}`}
-        crumbs={[this.props.params.relocationUuid]}
-        sections={[
-          {
-            content: (
-              <CodeSnippet
-                dark
-                filename={this.props.params.fileName}
-                hideCopyButton
-                icon={<IconFile />}
-              >
-                {this.state.data.contents}
-              </CodeSnippet>
-            ),
-          },
-        ]}
-      />
-    );
-  }
+      ]}
+    />
+  );
 }
-
-export default RelocationDetails;

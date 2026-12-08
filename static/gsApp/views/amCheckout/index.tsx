@@ -1,290 +1,163 @@
-import {Component, Fragment} from 'react';
+import {Fragment, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import styled from '@emotion/styled';
+import {IconChevron} from '@sentry/icons/chevron';
 import * as Sentry from '@sentry/react';
-import type {QueryObserverResult} from '@tanstack/react-query';
+import {loadStripe} from '@stripe/stripe-js';
+import type {Location} from 'history';
 import isEqual from 'lodash/isEqual';
 import moment from 'moment-timezone';
+import {parseAsString, useQueryState} from 'nuqs';
 
-import type {Client} from 'sentry/api';
-import {Alert} from 'sentry/components/core/alert';
-import {LinkButton} from 'sentry/components/core/button';
-import ExternalLink from 'sentry/components/links/externalLink';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import Panel from 'sentry/components/panels/panel';
-import SentryDocumentTitle from 'sentry/components/sentryDocumentTitle';
-import TextOverflow from 'sentry/components/textOverflow';
+import {Alert} from '@sentry/scraps/alert';
+import {Button, LinkButton} from '@sentry/scraps/button';
+import {Flex, Grid, Stack} from '@sentry/scraps/layout';
+import {ExternalLink} from '@sentry/scraps/link';
+import {Text} from '@sentry/scraps/text';
+
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {LogoSentry} from 'sentry/components/logoSentry';
+import {SentryDocumentTitle} from 'sentry/components/sentryDocumentTitle';
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
+import {ConfigStore} from 'sentry/stores/configStore';
+import {DataCategory} from 'sentry/types/core';
 import type {Organization} from 'sentry/types/organization';
-import type {QueryClient} from 'sentry/utils/queryClient';
-import normalizeUrl from 'sentry/utils/url/normalizeUrl';
-import withApi from 'sentry/utils/withApi';
-import withOrganization from 'sentry/utils/withOrganization';
-import SettingsPageHeader from 'sentry/views/settings/components/settingsPageHeader';
-import TextBlock from 'sentry/views/settings/components/text/textBlock';
+import {showIntercom} from 'sentry/utils/intercom';
+import {normalizeUrl} from 'sentry/utils/url/normalizeUrl';
+import {useApi} from 'sentry/utils/useApi';
+import type {ReactRouter3Navigate} from 'sentry/utils/useNavigate';
+import {useOrganization} from 'sentry/utils/useOrganization';
 
-import withSubscription from 'getsentry/components/withSubscription';
-import ZendeskLink from 'getsentry/components/zendeskLink';
+import {SubscriptionLoadingFallback} from 'getsentry/components/subscriptionLoadingFallback';
 import {
   ANNUAL,
-  MONTHLY,
+  BillingConfigTier,
   PAYG_BUSINESS_DEFAULT,
   PAYG_TEAM_DEFAULT,
 } from 'getsentry/constants';
-import {
-  type BillingConfig,
-  CheckoutType,
-  type DataCategories,
-  OnDemandBudgetMode,
-  type OnDemandBudgets,
-  type Plan,
-  PlanName,
-  PlanTier,
-  type PromotionData,
-  type Subscription,
+import {useSubscription} from 'getsentry/hooks/useSubscription';
+import {OnDemandBudgetMode, PlanName} from 'getsentry/types';
+import type {
+  BillingConfig,
+  EventBucket,
+  Invoice,
+  OnDemandBudgets,
+  Plan,
+  PreviewData,
+  Subscription,
 } from 'getsentry/types';
 import {
   hasActiveVCFeature,
   hasPartnerMigrationFeature,
   hasPerformance,
-  isAmPlan,
   isBizPlanFamily,
   isNewPayingCustomer,
+  isTrial,
 } from 'getsentry/utils/billing';
-import {getCompletedOrActivePromotion} from 'getsentry/utils/promotions';
-import {showSubscriptionDiscount} from 'getsentry/utils/promotionUtils';
-import {loadStripe} from 'getsentry/utils/stripe';
-import trackGetsentryAnalytics from 'getsentry/utils/trackGetsentryAnalytics';
-import withPromotions from 'getsentry/utils/withPromotions';
-import CheckoutOverview from 'getsentry/views/amCheckout/checkoutOverview';
-import CheckoutOverviewV2 from 'getsentry/views/amCheckout/checkoutOverviewV2';
-import AddBillingDetails from 'getsentry/views/amCheckout/steps/addBillingDetails';
-import AddDataVolume from 'getsentry/views/amCheckout/steps/addDataVolume';
-import AddPaymentMethod from 'getsentry/views/amCheckout/steps/addPaymentMethod';
-import ContractSelect from 'getsentry/views/amCheckout/steps/contractSelect';
-import OnDemandBudgetsStep from 'getsentry/views/amCheckout/steps/onDemandBudgets';
-import OnDemandSpend from 'getsentry/views/amCheckout/steps/onDemandSpend';
-import PlanSelect from 'getsentry/views/amCheckout/steps/planSelect';
-import ReviewAndConfirm from 'getsentry/views/amCheckout/steps/reviewAndConfirm';
-import SetPayAsYouGo from 'getsentry/views/amCheckout/steps/setPayAsYouGo';
+import {trackGetsentryAnalytics} from 'getsentry/utils/trackGetsentryAnalytics';
+import {Cart} from 'getsentry/views/amCheckout/components/cart';
+import {CheckoutSuccess} from 'getsentry/views/amCheckout/components/checkoutSuccess';
+import {AddBillingInformation} from 'getsentry/views/amCheckout/steps/addBillingInfo';
+import {BuildYourPlan} from 'getsentry/views/amCheckout/steps/buildYourPlan';
+import {ChooseYourBillingCycle} from 'getsentry/views/amCheckout/steps/chooseYourBillingCycle';
+import {SetSpendLimit} from 'getsentry/views/amCheckout/steps/setSpendLimit';
 import type {CheckoutFormData} from 'getsentry/views/amCheckout/types';
 import {getBucket} from 'getsentry/views/amCheckout/utils';
 import {
   getTotalBudget,
   hasOnDemandBudgetsFeature,
   parseOnDemandBudgetsFromSubscription,
-} from 'getsentry/views/onDemandBudgets/utils';
+} from 'getsentry/views/spendLimits/utils';
 
-// TODO: push promotion logic to subcomponents
 type Props = {
-  api: Client;
-  checkoutTier: PlanTier;
-  isError: boolean;
-  isLoading: boolean;
-  onToggleLegacy: (tier: string) => void;
-  organization: Organization;
-  queryClient: QueryClient;
+  location: Location;
+  navigate: ReactRouter3Navigate;
   subscription: Subscription;
-  promotionData?: PromotionData;
-  refetch?: () => Promise<QueryObserverResult<PromotionData, unknown>>;
-} & RouteComponentProps<Record<PropertyKey, unknown>, unknown>;
-
-type State = {
-  billingConfig: BillingConfig | null;
-  completedSteps: Set<number>;
-  currentStep: number;
-  error: Error | boolean;
-  formData: CheckoutFormData | null;
-  loading: boolean;
 };
 
-class AMCheckout extends Component<Props, State> {
-  constructor(props: Props) {
-    super(props);
-    // TODO(am3): for now, only new customers and migrating partner customers can use the AM3 checkout flow
-    if (
-      props.checkoutTier === PlanTier.AM3 &&
-      !props.subscription.plan.startsWith('am3') &&
-      !props.organization.features.includes('partner-billing-migration')
-    ) {
-      props.onToggleLegacy(props.subscription.planTier);
-    }
-    let step = 1;
-    if (props.location?.hash) {
-      const stepMatch = /^#step(\d)$/.exec(props.location.hash);
-      if (stepMatch) {
-        step = parseInt(stepMatch[1]!, 10);
-        if (step < 1 || step > 6) {
-          step = 1;
-        }
+export type State = {
+  billingConfig: BillingConfig | null;
+  error: Error | boolean;
+  formData: CheckoutFormData | null;
+  formDataForPreview: CheckoutFormData | null;
+  isSubmitted: boolean;
+  loading: boolean;
+  nextQueryParams: string[];
+  invoice?: Invoice;
+  previewData?: PreviewData;
+};
+
+function AMCheckoutContent(props: Props) {
+  const api = useApi();
+  const organization = useOrganization();
+  const {location, navigate, subscription} = props;
+
+  const hasFetchedBillingConfig = useRef(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<Error | boolean>(false);
+  const [formData, setFormData] = useState<CheckoutFormData | null>(null);
+  const [formDataForPreview, setFormDataForPreview] = useState<CheckoutFormData | null>(
+    null
+  );
+  const [billingConfig, setBillingConfig] = useState<BillingConfig | null>(null);
+  const [nextQueryParams, setNextQueryParams] = useState<string[]>([]);
+  const [isSubmitted, setIsSubmitted] = useState(false);
+  const [invoice, setInvoice] = useState<Invoice | undefined>(undefined);
+  const [previewData, setPreviewData] = useState<PreviewData | undefined>(undefined);
+
+  const [referrerParam] = useQueryState('referrer', parseAsString);
+  const referrer = referrerParam ?? undefined;
+
+  const checkoutSteps = useMemo(() => {
+    // Do not include Payment Method and Billing Details sections for subscriptions billed through partners
+    if (subscription.isSelfServePartner) {
+      if (hasActiveVCFeature(organization)) {
+        // Don't allow VC customers to choose Annual plans
+        return [BuildYourPlan, SetSpendLimit];
       }
-    } else if (
-      // skip 'Choose Your Plan' if customer is already on Business plan
-      isBizPlanFamily(props.subscription.planDetails) &&
-      props.checkoutTier === props.subscription.planTier
-    ) {
-      step = 2;
+
+      return [BuildYourPlan, SetSpendLimit, ChooseYourBillingCycle];
     }
-    this.initialStep = step;
-    this.state = {
-      loading: true,
-      error: false,
-      currentStep: step,
-      completedSteps: new Set(),
-      formData: null,
-      billingConfig: null,
-    };
-  }
-  state: State;
+    return [BuildYourPlan, SetSpendLimit, ChooseYourBillingCycle, AddBillingInformation];
+  }, [subscription.isSelfServePartner, organization]);
 
-  componentDidMount() {
-    const {subscription, organization} = this.props;
-    /**
-     * Preload Stripe so it's ready when the subscription + cc form becomes
-     * available. `loadStripe` ensures Stripe is not loaded multiple times
-     */
-    loadStripe();
-
-    if (subscription.canSelfServe) {
-      this.fetchBillingConfig();
-    } else {
-      this.handleRedirect();
+  const activePlan = useMemo(() => {
+    if (!formData || !billingConfig) {
+      return null;
     }
-
-    if (organization) {
-      trackGetsentryAnalytics('am_checkout.viewed', {organization, subscription});
+    const plan = billingConfig.planList.find(({id}) => id === formData.plan);
+    if (!plan) {
+      throw new Error('Cannot get active plan');
     }
-  }
+    return plan;
+  }, [formData, billingConfig]);
 
-  componentDidUpdate(prevProps: Props) {
-    const {checkoutTier, subscription} = this.props;
-    if (checkoutTier === prevProps.checkoutTier) {
-      return;
-    }
-
-    if (subscription.canSelfServe) {
-      this.fetchBillingConfig();
-    } else {
-      this.handleRedirect();
-    }
-  }
-
-  readonly initialStep: number;
-
-  get referrer(): string | undefined {
-    const {location} = this.props;
-    return location?.query?.referrer;
-  }
+  const getPlan = useCallback(
+    (planId: string) => {
+      return billingConfig?.planList.find(({id}) => id === planId);
+    },
+    [billingConfig]
+  );
 
   /**
    * Managed subscriptions need to go through Sales or Support to make
    * changes to their plan and cannot use the self-serve checkout flow
    */
-  handleRedirect() {
-    const {organization, router} = this.props;
-    return router.push(normalizeUrl(`/settings/${organization.slug}/billing/overview/`));
-  }
+  const handleRedirect = useCallback(() => {
+    return navigate(normalizeUrl(`/settings/${organization.slug}/billing/overview/`));
+  }, [navigate, organization.slug]);
 
-  async fetchBillingConfig() {
-    const {api, organization, checkoutTier} = this.props;
-
-    this.setState({loading: true});
-    const endpoint = `/customers/${organization.slug}/billing-config/`;
-
-    try {
-      const config = await api.requestPromise(endpoint, {
-        method: 'GET',
-        data: {tier: checkoutTier},
-      });
-
-      const planList = this.getPaidPlans(config);
-      const billingConfig = {...config, planList};
-      const formData = this.getInitialData(billingConfig);
-
-      this.setState({billingConfig, formData});
-    } catch (error) {
-      this.setState({error, loading: false});
-      if (error.status !== 401 && error.status !== 403) {
-        Sentry.captureException(error);
-      }
-    }
-
-    this.setState({loading: false});
-  }
-
-  getPaidPlans(billingConfig: BillingConfig) {
-    const paidPlans = billingConfig.planList.filter(
+  const getPlans = useCallback((config: BillingConfig) => {
+    const plans = config.planList.filter(
       plan =>
-        plan.basePrice &&
-        plan.userSelectable &&
-        ((plan.billingInterval === MONTHLY && plan.contractInterval === MONTHLY) ||
-          (plan.billingInterval === ANNUAL && plan.contractInterval === ANNUAL))
+        plan.id === config.freePlan || Boolean(plan.basePrice && plan.userSelectable)
     );
 
-    if (!paidPlans) {
+    if (plans.length === 0) {
       throw new Error('Cannot get plan options');
     }
-    return paidPlans;
-  }
-
-  get checkoutSteps() {
-    const {organization, subscription, checkoutTier} = this.props;
-    const OnDemandStep = hasOnDemandBudgetsFeature(organization, subscription)
-      ? OnDemandBudgetsStep
-      : OnDemandSpend;
-
-    const preAM3Tiers = [PlanTier.AM1, PlanTier.AM2];
-    const notAMTier = !isAmPlan(checkoutTier);
-
-    if (preAM3Tiers.includes(checkoutTier) || notAMTier) {
-      // Display for AM1 and AM2 tiers, and non-AM tiers  (e.g. L1)
-      return [
-        PlanSelect,
-        AddDataVolume,
-        OnDemandStep,
-        ContractSelect,
-        AddPaymentMethod,
-        AddBillingDetails,
-        ReviewAndConfirm,
-      ];
-    }
-    // Do not include Payment Method and Billing Details sections for subscriptions billed through partners
-    if (subscription.isSelfServePartner) {
-      if (hasActiveVCFeature(organization)) {
-        // Don't allow VC customers to choose Annual plans
-        return [PlanSelect, SetPayAsYouGo, AddDataVolume, ReviewAndConfirm];
-      }
-      return [PlanSelect, SetPayAsYouGo, AddDataVolume, ContractSelect, ReviewAndConfirm];
-    }
-
-    // Display for AM3 tiers and above
-    return [
-      PlanSelect,
-      SetPayAsYouGo,
-      AddDataVolume,
-      ContractSelect,
-      AddPaymentMethod,
-      AddBillingDetails,
-      ReviewAndConfirm,
-    ];
-  }
-
-  get activePlan() {
-    const {formData} = this.state;
-    const activePlan = formData && this.getPlan(formData.plan);
-
-    if (!activePlan) {
-      throw new Error('Cannot get active plan');
-    }
-    return activePlan;
-  }
-
-  getPlan(plan: string) {
-    const {billingConfig} = this.state;
-    return billingConfig?.planList.find(({id}) => id === plan);
-  }
+    return plans;
+  }, []);
 
   /**
    * Default to the business plan if:
@@ -292,27 +165,26 @@ class AMCheckout extends Component<Props, State> {
    * 2. The subscription is free
    * 3. Or, the subscription is on a free trial
    */
-  shouldDefaultToBusiness() {
-    const {subscription} = this.props;
+  const subscriptionIsTrial = isTrial(subscription);
+  const shouldDefaultToBusiness = useCallback(() => {
+    const hasUpsell = referrer?.startsWith('upgrade') || referrer?.startsWith('upsell');
 
-    const hasUpsell =
-      (this.referrer?.startsWith('upgrade') || this.referrer?.startsWith('upsell')) &&
-      this.initialStep === 1;
+    return hasUpsell || subscription.isFree || subscriptionIsTrial;
+  }, [referrer, subscription.isFree, subscriptionIsTrial]);
 
-    return hasUpsell || subscription.isFree || subscription.isTrial;
-  }
+  const getBusinessPlan = useCallback(
+    (config: BillingConfig) => {
+      const {planList} = config;
 
-  getBusinessPlan(billingConfig: BillingConfig) {
-    const {subscription} = this.props;
-    const {planList} = billingConfig;
-
-    return planList.find(({name, contractInterval}) => {
-      return (
-        name === 'Business' &&
-        contractInterval === subscription?.planDetails?.contractInterval
-      );
-    });
-  }
+      return planList.find(({name, billingInterval}) => {
+        return (
+          name === 'Business' &&
+          billingInterval === subscription?.planDetails?.billingInterval
+        );
+      });
+    },
+    [subscription.planDetails.billingInterval]
+  );
 
   /**
    * Logic for initial plan:
@@ -321,483 +193,633 @@ class AMCheckout extends Component<Props, State> {
    * 3. Then default to an equivalent paid plan (mm2 Business -> am1 Business)
    * 4. Then default to the server default plan (Team)
    */
-  getInitialPlan(billingConfig: BillingConfig) {
-    const {subscription, checkoutTier} = this.props;
-    const {planList, defaultPlan} = billingConfig;
-    const initialPlan = planList.find(({id}) => id === subscription.plan);
+  const getInitialPlan = useCallback(
+    (config: BillingConfig) => {
+      const {planList, defaultPlan} = config;
+      const initialPlan = planList.find(({id}) => id === subscription.plan);
+      const businessPlan = getBusinessPlan(config);
 
-    if (this.shouldDefaultToBusiness()) {
-      const plan = this.getBusinessPlan(billingConfig);
-      if (plan) {
-        return plan;
+      if (shouldDefaultToBusiness()) {
+        if (businessPlan) {
+          return businessPlan;
+        }
       }
-    }
 
-    // Current tier paid plan
-    if (initialPlan) {
-      return initialPlan;
-    }
+      // Current tier paid plan
+      if (initialPlan) {
+        return initialPlan;
+      }
 
-    // map bundle plans
-    if (subscription.planDetails.name === PlanName.BUSINESS_BUNDLE) {
-      return planList.find(
-        p => p.name === PlanName.BUSINESS && p.contractInterval === 'monthly'
-      );
-    }
-    if (subscription.planDetails.name === PlanName.TEAM_BUNDLE) {
-      return planList.find(
-        p => p.name === PlanName.TEAM && p.contractInterval === 'monthly'
-      );
-    }
+      // map bundle plans
+      if (subscription.planDetails.name === PlanName.BUSINESS_BUNDLE) {
+        return planList.find(
+          p => p.name === PlanName.BUSINESS && p.billingInterval === 'monthly'
+        );
+      }
+      if (subscription.planDetails.name === PlanName.TEAM_BUNDLE) {
+        return planList.find(
+          p => p.name === PlanName.TEAM && p.billingInterval === 'monthly'
+        );
+      }
 
-    // find equivalent current plan for legacy
-    const legacyInitialPlan =
-      subscription.planTier !== checkoutTier &&
-      planList.find(
-        ({name, contractInterval}) =>
+      // The current plan isn't directly available in this checkout's plan list
+      // (the exact-id lookup above returned nothing), so fall back to an
+      // equivalent plan matched by name + contract interval.
+      const legacyInitialPlan = planList.find(
+        ({name, billingInterval}) =>
           name === subscription?.planDetails?.name &&
-          contractInterval === subscription?.planDetails?.contractInterval
+          billingInterval === subscription?.planDetails?.billingInterval
       );
 
-    return legacyInitialPlan || planList.find(({id}) => id === defaultPlan);
-  }
+      // if no legacy initial plan found, we fallback to the business plan, then the default plan (usually team)
+      return (
+        legacyInitialPlan || businessPlan || planList.find(({id}) => id === defaultPlan)
+      );
+    },
+    [
+      subscription.plan,
+      subscription.planDetails.name,
+      subscription.planDetails.billingInterval,
+      getBusinessPlan,
+      shouldDefaultToBusiness,
+    ]
+  );
 
-  canComparePrices(initialPlan: Plan) {
-    const {subscription} = this.props;
+  const canComparePrices = useCallback(
+    (initialPlan: Plan) => {
+      return (
+        // MMx event buckets are priced differently
+        hasPerformance(subscription?.planDetails) &&
+        subscription.planDetails.name === initialPlan.name &&
+        subscription.planDetails.billingInterval === initialPlan.billingInterval
+      );
+    },
+    [subscription.planDetails]
+  );
 
-    return (
-      // MMx event buckets are priced differently
-      hasPerformance(subscription?.planDetails) &&
-      subscription.planDetails.name === initialPlan.name &&
-      subscription.planDetails.billingInterval === initialPlan.billingInterval
-    );
-  }
+  const getValidData = useCallback(
+    (plan: Plan, data: Omit<CheckoutFormData, 'plan'>): CheckoutFormData => {
+      const {onDemandMaxSpend, onDemandBudget} = data;
+
+      // Verify next plan data volumes before updating form data
+      // finds the approximate bucket if event level does not exist
+      const nextReserved = Object.fromEntries(
+        Object.entries(data.reserved).map(([category, value]) => [
+          category,
+          getBucket({
+            events: value,
+            buckets: plan.planCategories[category as DataCategory],
+            shouldMinimize: hasPartnerMigrationFeature(organization),
+          }).events,
+        ])
+      );
+
+      const onDemandSupported = plan.allowOnDemand && subscription.supportsOnDemand;
+
+      // reset ondemand if not allowed or supported
+      let newOnDemandMaxSpend = onDemandSupported ? onDemandMaxSpend : 0;
+      if (typeof newOnDemandMaxSpend === 'number') {
+        newOnDemandMaxSpend = Math.max(newOnDemandMaxSpend, 0);
+      }
+
+      let newOnDemandBudget: OnDemandBudgets | undefined;
+
+      if (
+        hasOnDemandBudgetsFeature(organization, subscription) ||
+        plan.categories.includes(DataCategory.SPANS)
+      ) {
+        newOnDemandBudget =
+          onDemandBudget && onDemandSupported
+            ? onDemandBudget
+            : {budgetMode: OnDemandBudgetMode.SHARED, sharedMaxBudget: 0};
+
+        newOnDemandMaxSpend = getTotalBudget(newOnDemandBudget);
+      }
+
+      return {
+        plan: plan.id,
+        onDemandMaxSpend: newOnDemandMaxSpend,
+        onDemandBudget: newOnDemandBudget,
+        reserved: nextReserved,
+      };
+    },
+    [organization, subscription]
+  );
 
   /**
    * Get the current subscription plan and event volumes.
    * If not available on current tier, use the default plan.
    */
-  getInitialData(billingConfig: BillingConfig): CheckoutFormData {
-    const {subscription, checkoutTier, organization} = this.props;
-    const {onDemandMaxSpend, planDetails} = subscription;
+  const getInitialData = useCallback(
+    (config: BillingConfig): CheckoutFormData => {
+      const {onDemandMaxSpend, planDetails} = subscription;
 
-    const initialPlan = this.getInitialPlan(billingConfig);
+      const initialPlan = getInitialPlan(config);
 
-    if (!initialPlan) {
-      throw new Error('Cannot get initial plan');
-    }
+      if (!initialPlan) {
+        throw new Error('Cannot get initial plan');
+      }
 
-    const canComparePrices = this.canComparePrices(initialPlan);
+      const canCompare = canComparePrices(initialPlan);
 
-    // Default to the max event volume per category based on either
-    // the current reserved volume or the current reserved price.
-    const reserved = Object.fromEntries(
-      Object.entries(planDetails.planCategories)
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-        .filter(([category, _]) => initialPlan.planCategories[category])
-        .map(([category, eventBuckets]) => {
-          const currentHistory = subscription.categories[category as DataCategories];
-          // When introducing a new category before backfilling, the reserved value from the billing metric
-          // history is not available, so we default to 0.
-          let events = currentHistory?.reserved || 0;
+      // Default to the max event volume per category based on either
+      // the current reserved volume or the current reserved price.
+      const reserved = Object.fromEntries(
+        (
+          Object.entries(planDetails.planCategories) as Array<
+            [DataCategory, EventBucket[]]
+          >
+        )
+          .filter(([category, _]) => initialPlan.planCategories[category])
+          .map(([category, eventBuckets]) => {
+            const currentHistory = subscription.categories[category];
+            // When introducing a new category before backfilling, the reserved value from the billing metric
+            // history is not available, so we default to 0.
+            // Skip trial volumes - don't pre-fill with trial reserved amounts
+            let events = (!subscription.onTrialPlan && currentHistory?.reserved) || 0;
 
-          if (canComparePrices) {
-            const price = getBucket({events, buckets: eventBuckets}).price;
-            const eventsByPrice = getBucket({
-              price,
-              // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-              buckets: initialPlan.planCategories[category],
-            }).events;
-            events = Math.max(events, eventsByPrice);
-          }
-          return [category, events];
-        })
-    );
+            if (canCompare) {
+              const price = getBucket({events, buckets: eventBuckets}).price;
+              const eventsByPrice = getBucket({
+                price,
+                buckets: initialPlan.planCategories[category],
+              }).events;
+              events = Math.max(events, eventsByPrice);
+            }
+            return [category, events];
+          })
+      );
 
-    const defaultReservedCategories = Object.entries(billingConfig.defaultReserved).map(
-      ([k, _]) => k
-    );
-    // this is the customer's reserved values that overlap with
-    // the categories in the new checkout plan
-    // e.g. AM2 customers checking out an AM3 plan will have
-    // reserved transactions in AM2 but do not need reserved transactions in AM3
-    const reservedOverlapping = Object.fromEntries(
-      Object.entries(reserved).filter(([k, _]) => defaultReservedCategories.includes(k))
-    );
+      const defaultReservedCategories = Object.entries(config.defaultReserved).map(
+        ([k, _]) => k
+      );
+      // this is the customer's reserved values that overlap with
+      // the categories in the new checkout plan
+      // e.g. AM2 customers checking out an AM3 plan will have
+      // reserved transactions in AM2 but do not need reserved transactions in AM3
+      const reservedOverlapping = Object.fromEntries(
+        Object.entries(reserved).filter(([k, _]) => defaultReservedCategories.includes(k))
+      );
 
-    const data = {
-      reserved: {
-        ...billingConfig.defaultReserved,
-        ...reservedOverlapping,
-      },
-      ...(onDemandMaxSpend > 0 && {onDemandMaxSpend}),
-      onDemandBudget: parseOnDemandBudgetsFromSubscription(subscription),
-    };
-
-    if (
-      isNewPayingCustomer(subscription, organization) &&
-      checkoutTier === PlanTier.AM3
-    ) {
-      // TODO(isabella): Test if this behavior works as expected on older tiers
-      data.onDemandMaxSpend = isBizPlanFamily(initialPlan)
-        ? PAYG_BUSINESS_DEFAULT
-        : PAYG_TEAM_DEFAULT;
-      data.onDemandBudget = {
-        budgetMode: OnDemandBudgetMode.SHARED,
-        sharedMaxBudget: data.onDemandMaxSpend,
+      const data = {
+        reserved: {...config.defaultReserved, ...reservedOverlapping},
+        ...(onDemandMaxSpend > 0 && {onDemandMaxSpend}),
+        onDemandBudget: parseOnDemandBudgetsFromSubscription(subscription),
       };
-    }
 
-    return this.getValidData(initialPlan, data);
-  }
+      if (isNewPayingCustomer(subscription, organization)) {
+        data.onDemandMaxSpend = isBizPlanFamily(initialPlan)
+          ? PAYG_BUSINESS_DEFAULT
+          : PAYG_TEAM_DEFAULT;
+        data.onDemandBudget = {
+          budgetMode: OnDemandBudgetMode.SHARED,
+          sharedMaxBudget: data.onDemandMaxSpend,
+        };
+      }
 
-  getValidData(plan: Plan, data: Omit<CheckoutFormData, 'plan'>): CheckoutFormData {
-    const {subscription, organization, checkoutTier} = this.props;
+      return getValidData(initialPlan, data);
+    },
+    [subscription, organization, getInitialPlan, canComparePrices, getValidData]
+  );
 
-    const {onDemandMaxSpend, onDemandBudget} = data;
+  const getFormDataForPreview = useCallback((data: CheckoutFormData) => {
+    return {...data, onDemandBudget: undefined, onDemandMaxSpend: undefined};
+  }, []);
 
-    // Verify next plan data volumes before updating form data
-    // finds the approximate bucket if event level does not exist
-    const nextReserved = Object.fromEntries(
-      Object.entries(data.reserved).map(([category, value]) => [
-        category,
-        getBucket({
-          events: value,
-          // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-          buckets: plan.planCategories[category],
-          shouldMinimize: hasPartnerMigrationFeature(organization),
-        }).events,
-      ])
-    );
+  const fetchBillingConfig = useCallback(async () => {
+    setLoading(true);
+    const endpoint = `/customers/${organization.slug}/billing-config/`;
 
-    const onDemandSupported = plan.allowOnDemand && subscription.supportsOnDemand;
-
-    // reset ondemand if not allowed or supported
-    let newOnDemandMaxSpend = onDemandSupported ? onDemandMaxSpend : 0;
-    if (typeof newOnDemandMaxSpend === 'number') {
-      newOnDemandMaxSpend = Math.max(newOnDemandMaxSpend, 0);
-    }
-
-    let newOnDemandBudget: OnDemandBudgets | undefined = undefined;
-
-    if (
-      hasOnDemandBudgetsFeature(organization, subscription) ||
-      checkoutTier === PlanTier.AM3
-    ) {
-      newOnDemandBudget =
-        onDemandBudget && onDemandSupported
-          ? onDemandBudget
-          : {
-              budgetMode: OnDemandBudgetMode.SHARED,
-              sharedMaxBudget: 0,
-            };
-
-      newOnDemandMaxSpend = getTotalBudget(newOnDemandBudget);
-    }
-
-    return {
-      plan: plan.id,
-      onDemandMaxSpend: newOnDemandMaxSpend,
-      onDemandBudget: newOnDemandBudget,
-      reserved: nextReserved,
-    };
-  }
-
-  handleUpdate = (updatedData: any) => {
-    const {organization, subscription, checkoutTier} = this.props;
-    const {formData} = this.state;
-
-    const data = {...formData, ...updatedData};
-    const plan = this.getPlan(data.plan) || this.activePlan;
-    const validData = this.getValidData(plan, data);
-
-    this.setState({
-      formData: validData,
-    });
-
-    const analyticsParams = {
-      organization,
-      subscription,
-      plan: plan.id,
-    };
-
-    if (this.state.currentStep === 1) {
-      trackGetsentryAnalytics('checkout.change_plan', analyticsParams);
-    } else if (checkoutTier !== PlanTier.AM3 && this.state.currentStep === 3) {
-      trackGetsentryAnalytics('checkout.ondemand_changed', {
-        ...analyticsParams,
-        cents: validData.onDemandMaxSpend || 0,
+    try {
+      const config = await api.requestPromise(endpoint, {
+        method: 'GET',
+        // The endpoint resolves the concrete checkout tier server-side (it
+        // mirrors the selection in `decideCheckout`).
+        data: {tier: BillingConfigTier.CHECKOUT},
       });
-    } else if (
-      (checkoutTier === PlanTier.AM3 && this.state.currentStep === 3) ||
-      (checkoutTier !== PlanTier.AM3 && this.state.currentStep === 4)
-    ) {
-      trackGetsentryAnalytics('checkout.change_contract', analyticsParams);
+
+      const planList = getPlans(config);
+      const newBillingConfig = {...config, planList};
+      const initialFormData = getInitialData(newBillingConfig);
+
+      setBillingConfig(newBillingConfig);
+      setFormData(initialFormData);
+      setFormDataForPreview(getFormDataForPreview(initialFormData));
+    } catch (err: any) {
+      setError(err);
+      setLoading(false);
+      if (err.status !== 401 && err.status !== 403) {
+        Sentry.captureException(err);
+      }
     }
 
-    if (!isEqual(validData.reserved, data.reserved)) {
-      Sentry.withScope(scope => {
-        scope.setExtras({validData, updatedData, previous: formData});
-        scope.setLevel('warning' as any);
-        Sentry.captureException(new Error('Plan event levels do not match'));
-      });
+    setLoading(false);
+  }, [api, organization.slug, getPlans, getInitialData, getFormDataForPreview]);
+
+  const scrollToStep = useCallback(() => {
+    const hash = location?.hash;
+
+    if (!hash) {
+      return;
     }
-  };
 
-  /**
-   * Complete step and all previous steps
-   */
-  handleCompleteStep = (stepNumber: number) => {
-    const {organization, subscription} = this.props;
-    const previousSteps = Array.from({length: stepNumber}, (_, idx) => idx + 1);
+    // Parse step number from hash like #step1, #step2, etc.
+    const stepMatch = /^#step(\d+)$/.exec(hash);
+    if (!stepMatch) {
+      return;
+    }
 
-    trackGetsentryAnalytics('checkout.click_continue', {
-      organization,
-      subscription,
-      step_number: stepNumber,
-      plan: this.activePlan.id,
-      checkoutType: CheckoutType.STANDARD,
+    const stepNumber = parseInt(stepMatch[1]!, 10);
+    if (stepNumber < 1 || stepNumber > checkoutSteps.length) {
+      return;
+    }
+
+    // Use requestAnimationFrame to ensure DOM is ready
+    requestAnimationFrame(() => {
+      const stepElement = document.getElementById(`step${stepNumber}`);
+      if (stepElement) {
+        // TODO(isabella): We should calculate some offset to add to account for the sticky header (which covers the title)
+        // and we will likely need to take screen size into account (steps 3 and 4 cannot have their headers at the top of the viewport unless it's a smaller screen)
+        const targetScrollY = stepElement.getBoundingClientRect().top + window.scrollY;
+        window.scrollTo({top: targetScrollY, behavior: 'smooth'});
+      }
     });
+  }, [location?.hash, checkoutSteps.length]);
 
-    this.setState(state => ({
-      currentStep: state.currentStep + 1,
-      completedSteps: new Set([...state.completedSteps, ...previousSteps]),
-    }));
-  };
+  const handleUpdate = useCallback(
+    (updatedData: any) => {
+      if (!formData || !activePlan) {
+        return;
+      }
 
-  handleEdit = (stepNumber: number) => {
-    this.setState({
-      currentStep: stepNumber,
-    });
-  };
+      const data = {...formData, ...updatedData};
+      const plan = getPlan(data.plan) || activePlan;
+      const validData = getValidData(plan, data);
+      let validPreviewData: CheckoutFormData | null = getFormDataForPreview(validData);
+      if (isEqual(validPreviewData, formDataForPreview)) {
+        validPreviewData = formDataForPreview;
+      }
 
-  renderSteps() {
-    const {organization, onToggleLegacy, subscription, checkoutTier, promotionData} =
-      this.props;
-    const {currentStep, completedSteps, formData, billingConfig} = this.state;
+      setFormData(validData);
+      setFormDataForPreview(validPreviewData);
 
-    const promoClaimed = getCompletedOrActivePromotion(promotionData);
+      if (!isEqual(validData.reserved, data.reserved)) {
+        Sentry.withScope(scope => {
+          scope.setExtras({validData, updatedData, previous: formData});
+          scope.setLevel('warning');
+          Sentry.captureException(new Error('Plan event levels do not match'));
+        });
+      }
+    },
+    [
+      formData,
+      formDataForPreview,
+      activePlan,
+      getPlan,
+      getValidData,
+      getFormDataForPreview,
+    ]
+  );
 
-    if (!formData || !billingConfig) {
+  useEffect(() => {
+    /**
+     * Preload Stripe so it's ready when the subscription + cc form becomes
+     * available. `loadStripe` ensures Stripe is not loaded multiple times
+     */
+    loadStripe(ConfigStore.get('getsentry.stripePublishKey')!);
+  }, []);
+
+  useEffect(() => {
+    trackGetsentryAnalytics('am_checkout.viewed', {organization, subscription});
+
+    Sentry.getReplay()?.start();
+  }, [organization, subscription]);
+
+  useEffect(() => {
+    trackGetsentryAnalytics('intercom_link.viewed', {organization, source: 'checkout'});
+  }, [organization]);
+
+  useEffect(() => {
+    if (subscription.canSelfServe) {
+      if (!hasFetchedBillingConfig.current) {
+        hasFetchedBillingConfig.current = true;
+        fetchBillingConfig();
+      }
+    } else {
+      handleRedirect();
+    }
+  }, [subscription.canSelfServe, fetchBillingConfig, handleRedirect]);
+
+  // Scroll to step after billing config and form data are ready
+  useEffect(() => {
+    if (billingConfig && formData) {
+      scrollToStep();
+    }
+  }, [billingConfig, formData, scrollToStep]);
+
+  const renderSteps = useCallback(() => {
+    if (!formData || !billingConfig || !activePlan) {
       return null;
     }
-
-    const promotion = promoClaimed?.promotion;
 
     const stepProps = {
       formData,
       billingConfig,
-      activePlan: this.activePlan,
-      onUpdate: this.handleUpdate,
-      onCompleteStep: this.handleCompleteStep,
-      onEdit: this.handleEdit,
-      onToggleLegacy,
+      activePlan,
+      onUpdate: handleUpdate,
       organization,
       subscription,
-      checkoutTier,
-      promotion,
     };
 
-    return this.checkoutSteps.map((CheckoutStep, idx) => {
+    return checkoutSteps.map((CheckoutStep, idx) => {
       const stepNumber = idx + 1;
-      const isActive = currentStep === stepNumber;
-      const isCompleted = !isActive && completedSteps.has(stepNumber);
-      const prevStepCompleted = completedSteps.has(stepNumber - 1);
-
       return (
         <CheckoutStep
           {...stepProps}
           key={idx}
+          referrer={referrer}
           stepNumber={stepNumber}
-          isActive={isActive}
-          isCompleted={isCompleted}
-          prevStepCompleted={prevStepCompleted}
-          referrer={this.referrer}
         />
       );
     });
-  }
+  }, [
+    formData,
+    billingConfig,
+    activePlan,
+    handleUpdate,
+    organization,
+    subscription,
+    checkoutSteps,
+    referrer,
+  ]);
 
-  render() {
-    const {subscription, organization, isLoading, promotionData, checkoutTier} =
-      this.props;
-    const {loading, error, formData, billingConfig} = this.state;
-
-    if (loading || isLoading) {
-      return <LoadingIndicator />;
-    }
-
-    if (error) {
-      return <LoadingError />;
-    }
-
-    if (!formData || !billingConfig) {
+  const renderPartnerAlert = useCallback(() => {
+    if (!subscription.isSelfServePartner) {
       return null;
     }
 
-    const promotionClaimed = getCompletedOrActivePromotion(promotionData);
-    const promo = promotionClaimed?.promotion;
+    return (
+      <Alert.Container>
+        <Alert variant="info">
+          <Stack gap="md">
+            <Text bold>
+              {tct('Billing handled externally through [partnerName]', {
+                partnerName: subscription.partner?.partnership.displayName,
+              })}
+            </Text>
+            {tct(
+              'Payments for this subscription are processed by [partnerName]. Please make sure your payment method is up to date on their platform to avoid service interruptions.',
+              {partnerName: subscription.partner?.partnership.displayName}
+            )}
+          </Stack>
+        </Alert>
+      </Alert.Container>
+    );
+  }, [subscription]);
 
-    const discountInfo = promo?.discountInfo;
-    const subscriptionDiscountInfo = showSubscriptionDiscount({
-      activePlan: this.activePlan,
-      discountInfo,
-    });
+  if (loading) {
+    return <LoadingIndicator />;
+  }
 
-    const overviewProps = {
-      formData,
-      billingConfig,
-      activePlan: this.activePlan,
-      onUpdate: this.handleUpdate,
-      organization,
-      subscription,
-      discountInfo: discountInfo ?? undefined,
-    };
+  if (error) {
+    return <LoadingError />;
+  }
 
-    const showAnnualTerms =
-      subscription.contractInterval === ANNUAL ||
-      this.activePlan.contractInterval === ANNUAL;
+  if (!formData || !billingConfig || !formDataForPreview || !activePlan) {
+    return null;
+  }
 
-    const promotionDisclaimerText =
-      promotionData?.activePromotions?.[0]?.promotion.discountInfo.disclaimerText;
-
-    const isOnSponsoredPartnerPlan =
-      (subscription.partner?.isActive && subscription.isSponsored) || false;
+  if (isSubmitted) {
+    const purchasedPlanItem = invoice?.items.find(item => item.type === 'subscription');
+    const basePlan = purchasedPlanItem
+      ? getPlan(purchasedPlanItem.data.plan)
+      : getPlan(formData.plan);
 
     return (
-      <Fragment>
+      <Grid columns="1fr" rows="max-content 1fr" minHeight="100vh" background="primary">
         <SentryDocumentTitle
-          title={t('Change Subscription')}
+          title={t('Checkout Completed')}
           orgSlug={organization.slug}
         />
-        {isOnSponsoredPartnerPlan && (
-          <Alert.Container>
-            <Alert type="info" showIcon>
-              {t(
-                'Your promotional plan with %s ends on %s.',
-                subscription.partner?.partnership.displayName,
-                moment(subscription.contractPeriodEnd).format('ll')
-              )}
-            </Alert>
-          </Alert.Container>
-        )}
-        {promotionDisclaimerText && (
-          <Alert.Container>
-            <Alert type="info" showIcon>
-              {promotionDisclaimerText}
-            </Alert>
-          </Alert.Container>
-        )}
-        <SettingsPageHeader
-          title="Change Subscription"
-          colorSubtitle={subscriptionDiscountInfo}
-          data-test-id="change-subscription"
-        />
-        <CheckoutContainer>
-          <div data-test-id="checkout-steps">{this.renderSteps()}</div>
-          <SidePanel>
-            <OverviewContainer>
-              {checkoutTier === PlanTier.AM3 ? (
-                <CheckoutOverviewV2 {...overviewProps} />
-              ) : (
-                <CheckoutOverview {...overviewProps} />
-              )}
-              <SupportPrompt>
-                {t('Have a question?')}
-                <TextOverflow>
-                  {tct('[help:Find an Answer] or [contact:Ask Support]', {
-                    help: (
-                      <ExternalLink href="https://sentry.zendesk.com/hc/en-us/categories/17135853065755-Account-Billing" />
-                    ),
-                    contact: <ZendeskLink subject="Billing Question" source="checkout" />,
-                  })}
-                </TextOverflow>
-              </SupportPrompt>
-            </OverviewContainer>
-            <DisclaimerText>{discountInfo?.disclaimerText}</DisclaimerText>
-
-            {subscription.canCancel && (
-              <CancelSubscription>
-                <LinkButton
-                  to={`/settings/${organization.slug}/billing/cancel/`}
-                  disabled={subscription.cancelAtPeriodEnd}
-                >
-                  {subscription.cancelAtPeriodEnd
-                    ? t('Pending Cancellation')
-                    : t('Cancel Subscription')}
-                </LinkButton>
-              </CancelSubscription>
-            )}
-            {showAnnualTerms && (
-              <AnnualTerms>
-                {tct(
-                  `Annual subscriptions require a one-year non-cancellable commitment.
-                  By using Sentry you agree to our [terms: Terms of Service].`,
-                  {terms: <a href="https://sentry.io/terms/" />}
-                )}
-              </AnnualTerms>
-            )}
-          </SidePanel>
-        </CheckoutContainer>
-      </Fragment>
+        <Flex width="100%" justify="center" borderBottomColor="primary">
+          <Flex width="100%" justify="start" padding="2xl" maxWidth="1440px">
+            <LogoSentry />
+          </Flex>
+        </Flex>
+        <Flex height="100%" align="center" justify="center">
+          <CheckoutSuccess
+            invoice={invoice}
+            nextQueryParams={nextQueryParams}
+            basePlan={basePlan}
+            previewData={previewData}
+          />
+        </Flex>
+      </Grid>
     );
   }
+
+  const overviewProps = {
+    formData,
+    billingConfig,
+    activePlan,
+    onUpdate: handleUpdate,
+    organization,
+    subscription,
+  };
+
+  const showAnnualTerms =
+    subscription.billingInterval === ANNUAL || activePlan.billingInterval === ANNUAL;
+
+  const isOnSponsoredPartnerPlan =
+    (subscription.partner?.isActive && subscription.isSponsored) || false;
+
+  const checkoutContent = (
+    <Fragment>
+      <Stack
+        align="start"
+        width="100%"
+        maxWidth={{zero: '100%', '2xl': '47.5rem'}}
+        padding="0 2xl 3xl"
+        paddingTop={{zero: '0', '2xl': 'md'}}
+      >
+        {renderPartnerAlert()}
+        <CheckoutStepsContainer data-test-id="checkout-steps">
+          {renderSteps()}
+        </CheckoutStepsContainer>
+      </Stack>
+      <Stack
+        as="aside"
+        width="100%"
+        maxWidth={{zero: '100%', '2xl': '26rem'}}
+        position={{zero: 'static', '2xl': 'sticky'}}
+        top={{zero: 'auto', '2xl': '6.25rem'}}
+        borderTopColor={{zero: 'primary', '2xl': 'none'}}
+        padding={{zero: '0 2xl', '2xl': '0 2xl 3xl 3xl'}}
+        background={{zero: 'secondary', '2xl': 'primary'}}
+      >
+        <Stack gap="xl" padding={{zero: '2xl 0', '2xl': '0'}}>
+          <Cart
+            {...overviewProps}
+            referrer={referrer}
+            formDataForPreview={formDataForPreview}
+            onSuccess={params => {
+              setInvoice(params.invoice);
+              setNextQueryParams(params.nextQueryParams);
+              setIsSubmitted(params.isSubmitted);
+              setPreviewData(params.previewData);
+            }}
+          />
+
+          <Stack padding="xl" gap="xl">
+            <Flex justify="between" gap="xl" align="center">
+              {t('Have a question?')}
+              <Text align="right">
+                {tct('[help:Find an answer] or [contact]', {
+                  help: (
+                    <ExternalLink href="https://www.sentry.help/en/collections/18842102-account-billing" />
+                  ),
+                  contact: (
+                    <Button
+                      size="zero"
+                      variant="link"
+                      onClick={async () => {
+                        trackGetsentryAnalytics('intercom_link.clicked', {
+                          organization,
+                          source: 'checkout',
+                        });
+                        try {
+                          await showIntercom(organization.slug);
+                        } catch {
+                          // Fall back to mailto
+                          const supportEmail = ConfigStore.get('supportEmail');
+                          if (supportEmail) {
+                            window.location.href = `mailto:${supportEmail}?subject=${window.encodeURIComponent('Billing Question')}`;
+                          }
+                        }
+                      }}
+                    >
+                      <Text variant="accent">{t('ask Support')}</Text>
+                    </Button>
+                  ),
+                })}
+              </Text>
+            </Flex>
+            {subscription.canCancel && (
+              <LinkButton
+                to={`/settings/${organization.slug}/billing/cancel/`}
+                disabled={subscription.cancelAtPeriodEnd}
+                size="sm"
+              >
+                {subscription.cancelAtPeriodEnd
+                  ? t('Pending Cancellation')
+                  : t('Cancel Subscription')}
+              </LinkButton>
+            )}
+            {showAnnualTerms && (
+              <Text size="xs" align="center" variant="muted">
+                {tct(
+                  'Annual subscriptions require a one-year non-cancellable commitment. By using Sentry you agree to our [terms: Terms of Service].',
+                  {terms: <a href="https://sentry.io/terms/" />}
+                )}
+              </Text>
+            )}
+          </Stack>
+        </Stack>
+      </Stack>
+    </Fragment>
+  );
+
+  return (
+    <Stack width="100%" background="primary" justify="center" align="center">
+      <SentryDocumentTitle title={t('Change Subscription')} orgSlug={organization.slug} />
+      {isOnSponsoredPartnerPlan && (
+        <Alert.Container>
+          <Alert variant="info">
+            {t(
+              'Your promotional plan with %s ends on %s.',
+              subscription.partner?.partnership.displayName,
+              moment(subscription.billingPeriodEnd).format('ll')
+            )}
+          </Alert>
+        </Alert.Container>
+      )}
+      <CheckoutHeader>
+        <Flex width="100%" align="center" maxWidth="82rem" gap="lg" padding="lg 2xl">
+          <LogoSentry height="20px" />
+          <LinkButton
+            to={`/settings/${organization.slug}/billing/`}
+            icon={<IconChevron direction="left" />}
+            size="xs"
+            variant="transparent"
+            onClick={() => {
+              trackGetsentryAnalytics('checkout.exit', {subscription, organization});
+            }}
+          >
+            {t('Manage Subscription')}
+          </LinkButton>
+
+          <OrgSlug>{organization.slug.toUpperCase()}</OrgSlug>
+        </Flex>
+      </CheckoutHeader>
+
+      <Flex
+        direction={{zero: 'column', '2xl': 'row'}}
+        gap="md 3xl"
+        justify="between"
+        width="100%"
+        maxWidth="82rem"
+        align="start"
+        paddingTop="3xl"
+      >
+        {checkoutContent}
+      </Flex>
+    </Stack>
+  );
 }
 
-const CheckoutContainer = styled('div')`
-  display: grid;
-  gap: ${space(3)};
-  grid-template-columns: 58% auto;
-
-  @media (max-width: ${p => p.theme.breakpoints.large}) {
-    grid-template-columns: auto;
-  }
-`;
-
-const SidePanel = styled('div')`
-  height: max-content;
+const CheckoutHeader = styled('header')`
   position: sticky;
-  top: 70px;
-  align-self: start;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 100;
+  width: 100%;
+  background: ${p => p.theme.tokens.background.primary};
+  border-bottom: 1px solid ${p => p.theme.tokens.border.primary};
+  display: flex;
+  justify-content: center;
+  gap: ${p => p.theme.space.md};
 `;
 
-/**
- * Hide overview at smaller screen sizes
- * but keep cancel subscription button
- */
-const OverviewContainer = styled('div')`
-  @media (max-width: ${p => p.theme.breakpoints.large}) {
-    display: none;
+const OrgSlug = styled('div')`
+  font-family: ${p => p.theme.font.family.mono};
+  color: ${p => p.theme.tokens.content.secondary};
+  text-overflow: ellipsis;
+  text-wrap: nowrap;
+  flex: 1;
+  text-align: right;
+`;
+
+const CheckoutStepsContainer = styled('div')`
+  display: flex;
+  flex-direction: column;
+  gap: ${p => p.theme.space['3xl']};
+
+  & > * + * {
+    border-top: 1px solid ${p => p.theme.tokens.border.primary};
+    padding-top: ${p => p.theme.space['3xl']};
+    margin-top: ${p => p.theme.space['3xl']};
   }
 `;
 
-const SupportPrompt = styled(Panel)`
-  display: grid;
-  grid-template-columns: repeat(2, auto);
-  justify-content: space-between;
-  gap: ${space(1)};
-  padding: ${space(2)};
-  font-size: ${p => p.theme.fontSizeMedium};
-  color: ${p => p.theme.subText};
-  align-items: center;
-`;
+type AMCheckoutProps = Omit<Props, 'subscription'> & {organization?: Organization};
 
-const CancelSubscription = styled('div')`
-  display: grid;
-  justify-items: center;
-  margin-bottom: ${space(3)};
-`;
+export function AMCheckout({organization, ...props}: AMCheckoutProps) {
+  const subscription = useSubscription({organization});
 
-const DisclaimerText = styled('div')`
-  font-size: ${p => p.theme.fontSizeMedium};
-  color: ${p => p.theme.subText};
-  text-align: center;
-  margin-bottom: ${space(1)};
-`;
+  if (!subscription) {
+    return <SubscriptionLoadingFallback organization={organization} />;
+  }
 
-const AnnualTerms = styled(TextBlock)`
-  color: ${p => p.theme.subText};
-  font-size: ${p => p.theme.fontSizeMedium};
-`;
-
-export default withPromotions(withApi(withOrganization(withSubscription(AMCheckout))));
+  return <AMCheckoutContent {...props} subscription={subscription} />;
+}

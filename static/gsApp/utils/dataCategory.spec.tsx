@@ -6,101 +6,21 @@ import {SubscriptionFixture} from 'getsentry-test/fixtures/subscription';
 
 import {DataCategory} from 'sentry/types/core';
 
+import {MILLISECONDS_IN_HOUR, UNLIMITED_RESERVED} from 'getsentry/constants';
 import {
+  calculateSeerUserSpend,
+  formatCategoryQuantityWithDisplayName,
   getPlanCategoryName,
-  getReservedBudgetDisplayName,
-  hasCategoryFeature,
-  listDisplayNames,
+  getSingularCategoryName,
+  isByteCategory,
+  isEmergeCategory,
   sortCategories,
   sortCategoriesWithKeys,
 } from 'getsentry/utils/dataCategory';
 
-describe('hasCategoryFeature', function () {
+describe('sortCategories', () => {
   const organization = OrganizationFixture();
-  const subscription = SubscriptionFixture({organization, plan: 'mm2_b_100k'});
-
-  it('returns am1 plan categories', function () {
-    const sub = SubscriptionFixture({organization, plan: 'am1_team'});
-    expect(hasCategoryFeature(DataCategory.ERRORS, sub, organization)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.TRANSACTIONS, sub, organization)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.ATTACHMENTS, sub, organization)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.REPLAYS, sub, organization)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.MONITOR_SEATS, sub, organization)).toBe(true);
-  });
-
-  it('returns mm2 plan categories', function () {
-    expect(hasCategoryFeature(DataCategory.ERRORS, subscription, organization)).toBe(
-      true
-    );
-    expect(
-      hasCategoryFeature(DataCategory.TRANSACTIONS, subscription, organization)
-    ).toBe(false);
-    expect(hasCategoryFeature(DataCategory.ATTACHMENTS, subscription, organization)).toBe(
-      false
-    );
-    expect(hasCategoryFeature(DataCategory.REPLAYS, subscription, organization)).toBe(
-      false
-    );
-    expect(
-      hasCategoryFeature(DataCategory.MONITOR_SEATS, subscription, organization)
-    ).toBe(false);
-  });
-
-  it('returns mm1 plan categories', function () {
-    const sub = SubscriptionFixture({organization, plan: 's1'});
-    expect(hasCategoryFeature(DataCategory.ERRORS, sub, organization)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.TRANSACTIONS, sub, organization)).toBe(false);
-    expect(hasCategoryFeature(DataCategory.ATTACHMENTS, sub, organization)).toBe(false);
-    expect(hasCategoryFeature(DataCategory.REPLAYS, subscription, organization)).toBe(
-      false
-    );
-    expect(
-      hasCategoryFeature(DataCategory.MONITOR_SEATS, subscription, organization)
-    ).toBe(false);
-  });
-
-  it('returns org has transactions feature', function () {
-    const org = {...organization, features: ['performance-view']};
-    expect(hasCategoryFeature(DataCategory.ERRORS, subscription, org)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.TRANSACTIONS, subscription, org)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.ATTACHMENTS, subscription, org)).toBe(false);
-    expect(hasCategoryFeature(DataCategory.REPLAYS, subscription, org)).toBe(false);
-    expect(hasCategoryFeature(DataCategory.MONITOR_SEATS, subscription, org)).toBe(false);
-  });
-
-  it('returns org has attachments feature', function () {
-    const org = {...organization, features: ['event-attachments']};
-    expect(hasCategoryFeature(DataCategory.ERRORS, subscription, org)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.TRANSACTIONS, subscription, org)).toBe(false);
-    expect(hasCategoryFeature(DataCategory.ATTACHMENTS, subscription, org)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.REPLAYS, subscription, org)).toBe(false);
-    expect(hasCategoryFeature(DataCategory.MONITOR_SEATS, subscription, org)).toBe(false);
-  });
-
-  it('returns org has replays feature', function () {
-    const org = {...organization, features: ['session-replay']};
-    expect(hasCategoryFeature(DataCategory.ERRORS, subscription, org)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.TRANSACTIONS, subscription, org)).toBe(false);
-    expect(hasCategoryFeature(DataCategory.ATTACHMENTS, subscription, org)).toBe(false);
-    expect(hasCategoryFeature(DataCategory.REPLAYS, subscription, org)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.MONITOR_SEATS, subscription, org)).toBe(false);
-  });
-
-  it('returns org has transactions and attachments features', function () {
-    const org = {...organization, features: ['performance-view', 'event-attachments']};
-    expect(hasCategoryFeature(DataCategory.ERRORS, subscription, org)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.TRANSACTIONS, subscription, org)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.ATTACHMENTS, subscription, org)).toBe(true);
-    expect(hasCategoryFeature(DataCategory.REPLAYS, subscription, org)).toBe(false);
-    expect(hasCategoryFeature(DataCategory.REPLAYS, subscription, org)).toBe(false);
-  });
-
-  it('returns org does not have unknown feature', function () {
-    const org = {...organization, features: []};
-    expect(hasCategoryFeature('unknown', subscription, org)).toBe(false);
-  });
-
-  it('returns sorted categories', function () {
+  it('returns sorted categories', () => {
     const sub = SubscriptionFixture({organization, plan: 'am1_team'});
     expect(sortCategories(sub.categories)).toStrictEqual([
       MetricHistoryFixture({
@@ -139,10 +59,40 @@ describe('hasCategoryFeature', function () {
         prepaid: 1,
         order: 9,
       }),
+      MetricHistoryFixture({
+        category: DataCategory.SEER_AUTOFIX,
+        reserved: 0,
+        prepaid: 0,
+        order: 14,
+      }),
+      MetricHistoryFixture({
+        category: DataCategory.SEER_SCANNER,
+        reserved: 0,
+        prepaid: 0,
+        order: 15,
+      }),
+      MetricHistoryFixture({
+        category: DataCategory.SEER_USER,
+        reserved: 0,
+        prepaid: 0,
+        order: 16,
+      }),
+      MetricHistoryFixture({
+        category: DataCategory.SIZE_ANALYSIS,
+        reserved: 100,
+        prepaid: 100,
+        order: 17,
+      }),
+      MetricHistoryFixture({
+        category: DataCategory.INSTALLABLE_BUILD,
+        reserved: 25000,
+        prepaid: 25000,
+        order: 18,
+      }),
     ]);
   });
 
-  it('returns sorted categories with keys', function () {
+  it('returns sorted categories with keys', () => {
     const sub = SubscriptionFixture({organization, plan: 'am1_team'});
     expect(sortCategoriesWithKeys(sub.categories)).toStrictEqual([
       [
@@ -199,140 +149,318 @@ describe('hasCategoryFeature', function () {
           order: 9,
         }),
       ],
+      [
+        'seerAutofix',
+        MetricHistoryFixture({
+          category: DataCategory.SEER_AUTOFIX,
+          reserved: 0,
+          prepaid: 0,
+          order: 14,
+        }),
+      ],
+      [
+        'seerScanner',
+        MetricHistoryFixture({
+          category: DataCategory.SEER_SCANNER,
+          reserved: 0,
+          prepaid: 0,
+          order: 15,
+        }),
+      ],
+      [
+        'seerUsers',
+        MetricHistoryFixture({
+          category: DataCategory.SEER_USER,
+          reserved: 0,
+          prepaid: 0,
+          order: 16,
+        }),
+      ],
+      [
+        'sizeAnalyses',
+        MetricHistoryFixture({
+          category: DataCategory.SIZE_ANALYSIS,
+          reserved: 100,
+          prepaid: 100,
+          order: 17,
+        }),
+      ],
+      [
+        'installableBuilds',
+        MetricHistoryFixture({
+          category: DataCategory.INSTALLABLE_BUILD,
+          reserved: 25000,
+          prepaid: 25000,
+          order: 18,
+        }),
+      ],
     ]);
   });
 });
 
-describe('getPlanCategoryName', function () {
+describe('getPlanCategoryName', () => {
   const plan = PlanDetailsLookupFixture('am3_team');
 
-  it('should capitalize category', function () {
-    expect(getPlanCategoryName({plan, category: 'transactions'})).toBe('Transactions');
-    expect(getPlanCategoryName({plan, category: 'errors'})).toBe('Errors');
-    expect(getPlanCategoryName({plan, category: 'replays'})).toBe('Replays');
-    expect(getPlanCategoryName({plan, category: 'spans'})).toBe('Spans');
-    expect(getPlanCategoryName({plan, category: 'profiles'})).toBe('Profiles');
-    expect(getPlanCategoryName({plan, category: 'monitorSeats'})).toBe('Cron monitors');
+  it('should capitalize category', () => {
+    expect(getPlanCategoryName({plan, category: DataCategory.TRANSACTIONS})).toBe(
+      'Transactions'
+    );
+    expect(getPlanCategoryName({plan, category: DataCategory.ERRORS})).toBe('Errors');
+    expect(getPlanCategoryName({plan, category: DataCategory.REPLAYS})).toBe('Replays');
+    expect(getPlanCategoryName({plan, category: DataCategory.SPANS})).toBe('Spans');
+    expect(getPlanCategoryName({plan, category: DataCategory.PROFILE_DURATION})).toBe(
+      'Continuous profile hours'
+    );
+    expect(getPlanCategoryName({plan, category: DataCategory.MONITOR_SEATS})).toBe(
+      'Cron monitors'
+    );
   });
 
-  it('should display spans as accepted spans for DS', function () {
+  it('should title case category if specified', () => {
     expect(
-      getPlanCategoryName({plan, category: 'spans', hadCustomDynamicSampling: true})
+      getPlanCategoryName({plan, category: DataCategory.MONITOR_SEATS, title: true})
+    ).toBe('Cron Monitors');
+    expect(getPlanCategoryName({plan, category: DataCategory.ERRORS, title: true})).toBe(
+      'Errors'
+    );
+  });
+
+  it('should display spans as accepted spans for DS', () => {
+    expect(
+      getPlanCategoryName({
+        plan,
+        category: DataCategory.SPANS,
+        hadCustomDynamicSampling: true,
+      })
     ).toBe('Accepted spans');
   });
 });
 
-describe('getReservedBudgetDisplayName', function () {
-  const am1Plan = PlanDetailsLookupFixture('am1_team');
-  const am2Plan = PlanDetailsLookupFixture('am2_business');
-  const am3Plan = PlanDetailsLookupFixture('am3_business');
-  const am3DsPlan = PlanDetailsLookupFixture('am3_business_ent_ds_auf');
+describe('getSingularCategoryName', () => {
+  const plan = PlanDetailsLookupFixture('am3_team');
 
-  it('should oxfordize categories alphabetically for am1', function () {
-    expect(
-      getReservedBudgetDisplayName({
-        plan: am1Plan,
-        categories: am1Plan?.categories ?? [],
-        hadCustomDynamicSampling: false,
-      })
-    ).toBe(
-      'attachments, cron monitors, errors, replays, transactions, and uptime monitors'
+  it('should capitalize category', () => {
+    expect(getSingularCategoryName({plan, category: DataCategory.TRANSACTIONS})).toBe(
+      'Transaction'
+    );
+    expect(getSingularCategoryName({plan, category: DataCategory.PROFILE_DURATION})).toBe(
+      'Continuous profile hour'
+    );
+    expect(getSingularCategoryName({plan, category: DataCategory.MONITOR_SEATS})).toBe(
+      'Cron monitor'
     );
   });
 
-  it('should oxfordize categories alphabetically for am2', function () {
+  it('should title case category if specified', () => {
     expect(
-      getReservedBudgetDisplayName({
-        plan: am2Plan,
-        categories: am2Plan?.categories ?? [],
-        hadCustomDynamicSampling: false,
-      })
-    ).toBe(
-      'attachments, cron monitors, errors, performance units, profile hours, replays, ui profile hours, and uptime monitors'
-    );
+      getSingularCategoryName({plan, category: DataCategory.MONITOR_SEATS, title: true})
+    ).toBe('Cron Monitor');
+    expect(
+      getSingularCategoryName({plan, category: DataCategory.ERRORS, title: true})
+    ).toBe('Error');
   });
 
-  it('should oxfordize categories alphabetically for am3', function () {
+  it('should display spans as accepted spans for DS', () => {
     expect(
-      getReservedBudgetDisplayName({
-        plan: am3Plan,
-        categories: am3Plan?.categories ?? [],
-        hadCustomDynamicSampling: false,
-      })
-    ).toBe(
-      'attachments, cron monitors, errors, profile hours, replays, spans, ui profile hours, and uptime monitors'
-    );
-  });
-
-  it('should use accepted spans for DS', function () {
-    expect(
-      getReservedBudgetDisplayName({
-        plan: am3DsPlan,
-        categories: ['spans', 'spansIndexed'],
+      getPlanCategoryName({
+        plan,
+        category: DataCategory.SPANS,
         hadCustomDynamicSampling: true,
       })
-    ).toBe('accepted spans and stored spans');
-
-    expect(
-      getReservedBudgetDisplayName({
-        plan: am3DsPlan,
-        categories: ['spans', 'spansIndexed'],
-        hadCustomDynamicSampling: false,
-      })
-    ).toBe('spans and stored spans');
-  });
-
-  it('should title case categories only', function () {
-    expect(
-      getReservedBudgetDisplayName({
-        plan: am3Plan,
-        categories: am3Plan?.categories ?? [],
-        shouldTitleCase: true,
-      })
-    ).toBe(
-      'Attachments, Cron Monitors, Errors, Profile Hours, Replays, Spans, Ui Profile Hours, and Uptime Monitors'
-    );
+    ).toBe('Accepted spans');
   });
 });
 
-describe('listDisplayNames', function () {
-  const plan = PlanDetailsLookupFixture('am3_business_ent_ds_auf');
+describe('isByteCategory', () => {
+  it('verifies isByteCategory function handles ATTACHMENTS, LOG_BYTE, and TRACE_METRIC_BYTE', () => {
+    expect(isByteCategory(DataCategory.ATTACHMENTS)).toBe(true);
+    expect(isByteCategory(DataCategory.LOG_BYTE)).toBe(true);
+    expect(isByteCategory(DataCategory.TRACE_METRIC_BYTE)).toBe(true);
+    expect(isByteCategory(DataCategory.ERRORS)).toBe(false);
+    expect(isByteCategory(DataCategory.TRANSACTIONS)).toBe(false);
+  });
+});
 
-  it('should list categories in order given', function () {
-    expect(
-      listDisplayNames({
-        plan: plan!,
-        categories: [
-          'spans',
-          'transactions',
-          'errors',
-          'replays',
-          'monitorSeats',
-          'attachments',
-        ],
-      })
-    ).toBe('spans, transactions, errors, replays, cron monitors, and attachments');
+describe('isEmergeCategory', () => {
+  it('returns true for SIZE_ANALYSIS and INSTALLABLE_BUILD', () => {
+    expect(isEmergeCategory(DataCategory.SIZE_ANALYSIS)).toBe(true);
+    expect(isEmergeCategory(DataCategory.INSTALLABLE_BUILD)).toBe(true);
   });
 
-  it('should hide stored spans for no DS', function () {
+  it('returns false for other categories', () => {
+    expect(isEmergeCategory(DataCategory.ERRORS)).toBe(false);
+    expect(isEmergeCategory(DataCategory.TRANSACTIONS)).toBe(false);
+    expect(isEmergeCategory(DataCategory.ATTACHMENTS)).toBe(false);
+    expect(isEmergeCategory(DataCategory.REPLAYS)).toBe(false);
+  });
+});
+
+describe('formatCategoryQuantityWithDisplayName', () => {
+  const organization = OrganizationFixture();
+  const subscription = SubscriptionFixture({organization, plan: 'am3_team'});
+
+  it('formats profiling categories with hours', () => {
     expect(
-      listDisplayNames({
-        plan: plan!,
-        categories: plan!.checkoutCategories,
-        hadCustomDynamicSampling: false,
+      formatCategoryQuantityWithDisplayName({
+        dataCategory: DataCategory.PROFILE_DURATION,
+        quantity: MILLISECONDS_IN_HOUR,
+        formattedQuantity: '1',
+        subscription,
+        options: {capitalize: false},
       })
-    ).toBe('errors, replays, attachments, cron monitors, spans, and uptime monitors');
+    ).toBe('1 hour');
+
+    expect(
+      formatCategoryQuantityWithDisplayName({
+        dataCategory: DataCategory.PROFILE_DURATION,
+        quantity: MILLISECONDS_IN_HOUR * 2,
+        formattedQuantity: '2',
+        subscription,
+        options: {capitalize: false},
+      })
+    ).toBe('2 hours');
+
+    expect(
+      formatCategoryQuantityWithDisplayName({
+        dataCategory: DataCategory.PROFILE_DURATION,
+        quantity: MILLISECONDS_IN_HOUR * 1.5,
+        formattedQuantity: '1.5',
+        subscription,
+        options: {capitalize: false},
+      })
+    ).toBe('1.5 hours');
+
+    expect(
+      formatCategoryQuantityWithDisplayName({
+        dataCategory: DataCategory.PROFILE_DURATION,
+        quantity: MILLISECONDS_IN_HOUR * 2,
+        formattedQuantity: '2',
+        subscription,
+        options: {title: true},
+      })
+    ).toBe('2 Hours');
+
+    expect(
+      formatCategoryQuantityWithDisplayName({
+        dataCategory: DataCategory.PROFILE_DURATION,
+        quantity: UNLIMITED_RESERVED,
+        formattedQuantity: 'Unlimited',
+        subscription,
+        options: {capitalize: false},
+      })
+    ).toBe('Unlimited hours');
   });
 
-  it('should include stored spans and use accepted spans for DS', function () {
+  it('formats other categories with display names', () => {
     expect(
-      listDisplayNames({
-        plan: plan!,
-        categories: plan!.checkoutCategories,
-        hadCustomDynamicSampling: true,
+      formatCategoryQuantityWithDisplayName({
+        dataCategory: DataCategory.SEER_USER,
+        quantity: 1,
+        formattedQuantity: '1',
+        subscription,
+        options: {capitalize: false},
       })
-    ).toBe(
-      'errors, replays, attachments, cron monitors, accepted spans, uptime monitors, and stored spans'
-    );
+    ).toBe('1 active contributor');
+
+    expect(
+      formatCategoryQuantityWithDisplayName({
+        dataCategory: DataCategory.SEER_USER,
+        quantity: 2,
+        formattedQuantity: '2',
+        subscription,
+        options: {capitalize: false},
+      })
+    ).toBe('2 active contributors');
+
+    expect(
+      formatCategoryQuantityWithDisplayName({
+        dataCategory: DataCategory.SEER_USER,
+        quantity: 2,
+        formattedQuantity: '2',
+        subscription,
+        options: {capitalize: true},
+      })
+    ).toBe('2 Active contributors');
+
+    expect(
+      formatCategoryQuantityWithDisplayName({
+        dataCategory: DataCategory.SEER_USER,
+        quantity: 2,
+        formattedQuantity: '2',
+        subscription,
+        options: {title: true},
+      })
+    ).toBe('2 Active Contributors');
+
+    expect(
+      formatCategoryQuantityWithDisplayName({
+        dataCategory: DataCategory.SEER_USER,
+        quantity: UNLIMITED_RESERVED,
+        formattedQuantity: 'Unlimited',
+        subscription,
+        options: {capitalize: false},
+      })
+    ).toBe('Unlimited active contributors');
+  });
+});
+
+describe('calculateSeerUserSpend', () => {
+  it('returns 0 if the category is not SEER_USER', () => {
+    expect(
+      calculateSeerUserSpend(
+        MetricHistoryFixture({
+          category: DataCategory.ERRORS,
+          reserved: 0,
+          usage: 100,
+          prepaid: 0,
+        })
+      )
+    ).toBe(0);
+  });
+
+  it('returns 0 if the reserved is not 0', () => {
+    expect(
+      calculateSeerUserSpend(
+        MetricHistoryFixture({
+          category: DataCategory.SEER_USER,
+          reserved: 100,
+          usage: 100,
+          prepaid: 100,
+        })
+      )
+    ).toBe(0);
+    expect(
+      calculateSeerUserSpend(
+        MetricHistoryFixture({
+          category: DataCategory.SEER_USER,
+          reserved: UNLIMITED_RESERVED,
+          usage: 100,
+          prepaid: UNLIMITED_RESERVED,
+        })
+      )
+    ).toBe(0);
+  });
+
+  it('returns the spend if the reserved is 0', () => {
+    expect(
+      calculateSeerUserSpend(
+        MetricHistoryFixture({
+          category: DataCategory.SEER_USER,
+          reserved: 0,
+          usage: 100,
+          prepaid: 0,
+        })
+      )
+    ).toBe(4000_00);
+    expect(
+      calculateSeerUserSpend(
+        MetricHistoryFixture({
+          category: DataCategory.SEER_USER,
+          reserved: 0,
+          usage: 100,
+          prepaid: 50,
+        })
+      )
+    ).toBe(2000_00);
   });
 });

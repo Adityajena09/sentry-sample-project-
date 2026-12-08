@@ -1,8 +1,8 @@
 import {useEffect, useState} from 'react';
 import * as Sentry from '@sentry/react';
-import type RRWebPlayer from '@sentry-internal/rrweb-player';
+import type RRWebPlayer from '@sentry/rrweb-player';
 
-import BaseRRWebReplayer from './baseRRWebReplayer';
+import {BaseRRWebReplayer} from './baseRRWebReplayer';
 
 type RRWebEvents = ConstructorParameters<typeof RRWebPlayer>[0]['props']['events'];
 interface Props {
@@ -14,7 +14,7 @@ interface Props {
  * Downloads a list of replay JSONs, merges the resulting events within the
  * JSON and passes it to the replayer.
  */
-function RRWebReplayer({urls}: Props) {
+export default function RRWebReplayer({urls}: Props) {
   const [events, setEvents] = useState<RRWebEvents>();
 
   const loadEvents = async () => {
@@ -33,7 +33,7 @@ function RRWebReplayer({urls}: Props) {
       // list that has multiple "checkouts".
       const data: RRWebEvents[] = await Promise.all(
         urls.map(async url => {
-          const resp = await fetch(url);
+          const resp = await fetch(url, {credentials: 'include'});
           const json = await resp.json();
 
           return json.events;
@@ -46,10 +46,8 @@ function RRWebReplayer({urls}: Props) {
     }
   };
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps, react/exhaustive-effect-dependencies, react/set-state-in-effect
   useEffect(() => void loadEvents(), [urls]);
 
   return <BaseRRWebReplayer events={events} />;
 }
-
-export default RRWebReplayer;

@@ -1,6 +1,10 @@
 import chunk from 'lodash/chunk';
 
-import type {CheckInBucket as CheckInStats, JobTickData, RollupConfig} from '../types';
+import type {
+  CheckInBucket as CheckInStats,
+  JobTickData,
+  RollupConfig,
+} from 'sentry/components/checkInTimeline/types';
 
 import {getAggregateStatus} from './getAggregateStatus';
 import {isStatsBucketEmpty} from './isStatsBucketEmpty';
@@ -14,11 +18,7 @@ type MakeOptional<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 function makeTick<Status extends string>(
   options: MakeOptional<JobTickData<Status>, 'isStarting' | 'isEnding'>
 ): JobTickData<Status> {
-  return {
-    isStarting: false,
-    isEnding: false,
-    ...options,
-  };
+  return {isStarting: false, isEnding: false, ...options};
 }
 
 export function mergeBuckets<Status extends string>(

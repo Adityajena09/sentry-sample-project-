@@ -1,23 +1,24 @@
 import {css} from '@emotion/react';
 import styled from '@emotion/styled';
 
-import type {ModalRenderProps} from 'sentry/actionCreators/modal';
-import ErrorBoundary from 'sentry/components/errorBoundary';
-import HighlightModalContainer from 'sentry/components/highlightModalContainer';
-import ExternalLink from 'sentry/components/links/externalLink';
-import List from 'sentry/components/list';
-import ListItem from 'sentry/components/list/listItem';
+import {Grid} from '@sentry/scraps/layout';
+import {ExternalLink} from '@sentry/scraps/link';
+import type {ModalRenderProps} from '@sentry/scraps/modal';
+
+import {ErrorBoundary} from 'sentry/components/errorBoundary';
+import {HighlightModalContainer} from 'sentry/components/highlightModalContainer';
+import {List} from 'sentry/components/list';
+import {ListItem} from 'sentry/components/list/listItem';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {Organization} from 'sentry/types/organization';
 
 import type {Plan, PreviewData, Subscription} from 'getsentry/types';
 import type {AM2UpdateSurfaces} from 'getsentry/utils/trackGetsentryAnalytics';
 
-import ActionButtons from './actionButtons';
-import PlanTable from './planTable';
+import {ActionButtons} from './actionButtons';
+import {PlanTable} from './planTable';
 import type {Reservations} from './types';
-import useLogUpgradeNowViewed from './useLogUpgradeNowViewed';
+import {useLogUpgradeNowViewed} from './useLogUpgradeNowViewed';
 
 type Props = ModalRenderProps & {
   organization: Organization;
@@ -26,12 +27,10 @@ type Props = ModalRenderProps & {
   reservations: Reservations;
   subscription: Subscription;
   surface: AM2UpdateSurfaces;
-  isActionDisabled?: boolean;
   onComplete?: () => void;
 };
 
-function UpgradeNowModal({
-  isActionDisabled,
+export function UpgradeNowModal({
   onComplete,
   organization,
   plan,
@@ -49,7 +48,7 @@ function UpgradeNowModal({
 
   return (
     <HighlightModalContainer>
-      <ModalLayout>
+      <Grid columns={{zero: '1fr', xl: '1fr auto'}} gap={{xl: '2xl'}} marginBottom="xl">
         <UpsellContent>
           <SubheaderPrimary>{t('Updates to Sentry')}</SubheaderPrimary>
           <Header>{t('Performance that scales & Session Replay')}</Header>
@@ -72,7 +71,6 @@ function UpgradeNowModal({
             </ListItem>
           </List>
           <ActionButtons
-            isActionDisabled={isActionDisabled}
             onComplete={onComplete}
             organization={organization}
             plan={plan}
@@ -99,7 +97,7 @@ function UpgradeNowModal({
             />
           </ErrorBoundary>
         </div>
-      </ModalLayout>
+      </Grid>
     </HighlightModalContainer>
   );
 }
@@ -108,40 +106,29 @@ const Subheader = styled('h2')`
   text-transform: uppercase;
   font-weight: bold;
 
-  font-size: ${p => p.theme.fontSizeSmall};
-  margin-bottom: ${space(1)};
+  font-size: ${p => p.theme.font.size.sm};
+  margin-bottom: ${p => p.theme.space.md};
 `;
 
 const SubheaderPrimary = styled(Subheader)`
-  color: ${p => p.theme.purple300};
+  color: ${p => p.theme.tokens.content.accent};
 `;
 
 const Header = styled('h1')`
-  font-size: ${p => p.theme.headerFontSize};
+  font-size: ${p => p.theme.font.size.xl};
   font-weight: bold;
-  margin: ${space(1)} 0;
-`;
-
-const ModalLayout = styled('div')`
-  display: grid;
-  font-size: ${p => p.theme.fontSizeMedium};
-  margin-bottom: ${space(2)};
-
-  @media (min-width: ${p => p.theme.breakpoints.small}) {
-    grid-template-columns: 1fr auto;
-    gap: ${space(3)};
-  }
+  margin: ${p => p.theme.space.md} 0;
 `;
 
 const UpsellContent = styled('div')`
   grid-column: 1;
   grid-row: 1;
-  font-size: ${p => p.theme.fontSizeLarge};
+  font-size: ${p => p.theme.font.size.lg};
 `;
 
 const Note = styled('p')`
-  color: ${p => p.theme.subText};
-  font-size: ${p => p.theme.fontSizeExtraSmall};
+  color: ${p => p.theme.tokens.content.secondary};
+  font-size: ${p => p.theme.font.size.xs};
 `;
 
 export const modalCss = css`
@@ -154,5 +141,3 @@ export const modalCss = css`
     overflow: hidden;
   }
 `;
-
-export default UpgradeNowModal;

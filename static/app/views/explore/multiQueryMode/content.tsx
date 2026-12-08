@@ -1,139 +1,174 @@
+import {useMemo} from 'react';
 import styled from '@emotion/styled';
+import {IconAdd} from '@sentry/icons/add';
 import * as Sentry from '@sentry/react';
 
-import {
-  addErrorMessage,
-  addLoadingMessage,
-  addSuccessMessage,
-} from 'sentry/actionCreators/indicator';
+import {Button} from '@sentry/scraps/button';
+import {DropdownMenu} from '@sentry/scraps/dropdownMenu';
+import {Flex} from '@sentry/scraps/layout';
+import {OverlayTrigger} from '@sentry/scraps/overlayTrigger';
+import {toast} from '@sentry/scraps/toast';
+
 import {openSaveQueryModal} from 'sentry/actionCreators/modal';
-import Feature from 'sentry/components/acl/feature';
-import {FeatureBadge} from 'sentry/components/core/badge/featureBadge';
-import {Button} from 'sentry/components/core/button';
-import {DropdownMenu} from 'sentry/components/dropdownMenu';
 import * as Layout from 'sentry/components/layouts/thirds';
-import {DatePageFilter} from 'sentry/components/organizations/datePageFilter';
-import {EnvironmentPageFilter} from 'sentry/components/organizations/environmentPageFilter';
-import PageFilterBar from 'sentry/components/organizations/pageFilterBar';
-import {ProjectPageFilter} from 'sentry/components/organizations/projectPageFilter';
-import {IconAdd} from 'sentry/icons/iconAdd';
+import {PageFiltersContainer} from 'sentry/components/pageFilters/container';
+import type {DatePageFilterProps} from 'sentry/components/pageFilters/date/datePageFilter';
+import {DatePageFilter} from 'sentry/components/pageFilters/date/datePageFilter';
+import {EnvironmentPageFilter} from 'sentry/components/pageFilters/environment/environmentPageFilter';
+import {PageFilterBar} from 'sentry/components/pageFilters/pageFilterBar';
+import {ProjectPageFilter} from 'sentry/components/pageFilters/project/projectPageFilter';
+import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import {DataCategory} from 'sentry/types/core';
 import {trackAnalytics} from 'sentry/utils/analytics';
+import {defined} from 'sentry/utils/defined';
+import {valueIsEqual} from 'sentry/utils/object/valueIsEqual';
+import {encodeSort} from 'sentry/utils/queryString';
+import {parseAsScalar} from 'sentry/utils/url/parseAsScalar';
+import {loadQueryParamsFromLocation} from 'sentry/utils/url/queryParamsFromLocation';
+import {useDatePageFilterProps} from 'sentry/utils/useDatePageFilterProps';
 import {useLocation} from 'sentry/utils/useLocation';
-import useOrganization from 'sentry/utils/useOrganization';
+import {useMaxPickableDays} from 'sentry/utils/useMaxPickableDays';
+import {useOrganization} from 'sentry/utils/useOrganization';
 import {WidgetSyncContextProvider} from 'sentry/views/dashboards/contexts/widgetSyncContext';
-import {useExploreDataset} from 'sentry/views/explore/contexts/pageParamsContext';
-import {getIdFromLocation} from 'sentry/views/explore/contexts/pageParamsContext/id';
-import {SpanTagsProvider} from 'sentry/views/explore/contexts/spanTagsContext';
+import {useGetSavedQuery} from 'sentry/views/explore/hooks/useGetSavedQueries';
 import {useSaveMultiQuery} from 'sentry/views/explore/hooks/useSaveMultiQuery';
-import {
-  useAddQuery,
-  useReadQueriesFromLocation,
-} from 'sentry/views/explore/multiQueryMode/locationUtils';
-import {QueryRow} from 'sentry/views/explore/multiQueryMode/queryRow';
-import {limitMaxPickableDays} from 'sentry/views/explore/utils';
+import {useVisitQuery} from 'sentry/views/explore/hooks/useVisitQuery';
+import {TraceItemDataset} from 'sentry/views/explore/types';
 
-export const MAX_QUERIES_ALLOWED = 5;
+import {MAX_QUERIES_ALLOWED} from './constants';
+import {useAddQuery, useReadQueriesFromLocation} from './locationUtils';
+import {QueryRow} from './queryRow';
 
-function Content() {
+const SAVED_QUERY_ID_PARSERS = {id: parseAsScalar};
+
+interface ContentProps {
+  datePageFilterProps: DatePageFilterProps;
+}
+
+function Content({datePageFilterProps}: ContentProps) {
   const location = useLocation();
   const organization = useOrganization();
+  const pageFilters = usePageFilters();
   const {saveQuery, updateQuery} = useSaveMultiQuery();
-  const {defaultPeriod, maxPickableDays, relativeOptions} =
-    limitMaxPickableDays(organization);
   const queries = useReadQueriesFromLocation().slice(0, MAX_QUERIES_ALLOWED);
   const addQuery = useAddQuery();
   const totalQueryRows = queries.length;
-  const id = getIdFromLocation(location);
+  const id =
+    loadQueryParamsFromLocation(SAVED_QUERY_ID_PARSERS, location).id ?? undefined;
+
+  useVisitQuery(id);
+
+  const {data: savedQuery, isLoading: isLoadingSavedQuery} = useGetSavedQuery(id);
+
+  const shouldHighlightSaveButton = useMemo(() => {
+    if (isLoadingSavedQuery || savedQuery === undefined) {
+      return false;
+    }
+    return queries.some(({sortBys, query, groupBys, fields, yAxes, chartType}, index) => {
+      const singleQuery = savedQuery?.query[index];
+      const locationSortByString = sortBys[0] ? encodeSort(sortBys[0]) : undefined;
+
+      // Compares editable fields from saved query with location params to check for changes
+      const hasChangesArray = [
+        !valueIsEqual(query, singleQuery?.query),
+        !valueIsEqual(groupBys, singleQuery?.groupby),
+        !valueIsEqual(locationSortByString, singleQuery?.orderby),
+        !valueIsEqual(fields, singleQuery?.fields),
+        !valueIsEqual(
+          yAxes.map(yAxis => ({yAxes: [yAxis], chartType})),
+          singleQuery?.visualize,
+          true
+        ),
+        !valueIsEqual(savedQuery.projects, pageFilters.selection.projects),
+        !valueIsEqual(savedQuery.environment, pageFilters.selection.environments),
+        (defined(savedQuery.start) ? new Date(savedQuery.start).getTime() : null) !==
+          (pageFilters.selection.datetime.start
+            ? new Date(pageFilters.selection.datetime.start).getTime()
+            : null),
+        (defined(savedQuery.end) ? new Date(savedQuery.end).getTime() : null) !==
+          (pageFilters.selection.datetime.end
+            ? new Date(pageFilters.selection.datetime.end).getTime()
+            : null),
+        (savedQuery.statsPeriod ?? null) !== pageFilters.selection.datetime.period,
+      ];
+      return hasChangesArray.some(Boolean);
+    });
+  }, [
+    isLoadingSavedQuery,
+    savedQuery,
+    queries,
+    pageFilters.selection.projects,
+    pageFilters.selection.environments,
+    pageFilters.selection.datetime.start,
+    pageFilters.selection.datetime.end,
+    pageFilters.selection.datetime.period,
+  ]);
 
   return (
     <Layout.Body>
-      <Layout.Main fullWidth>
-        <Flex>
+      <Layout.Main width="full">
+        <Flex justify="between" align="center">
           <StyledPageFilterBar condensed>
             <ProjectPageFilter />
             <EnvironmentPageFilter />
-            <DatePageFilter
-              defaultPeriod={defaultPeriod}
-              maxPickableDays={maxPickableDays}
-              relativeOptions={relativeOptions}
-            />
+            <DatePageFilter {...datePageFilterProps} />
           </StyledPageFilterBar>
-          <Feature features={['performance-saved-queries']}>
-            <DropdownMenu
-              items={[
-                {
-                  key: 'save-query',
-                  label: (
-                    <span>
-                      {t('A New Query')}
-                      <FeatureBadge type="alpha" />
-                    </span>
-                  ),
-                  onAction: () => {
-                    openSaveQueryModal({
-                      organization,
-                      saveQuery,
-                      queries: queries.map((query, index) => ({
-                        query: query.query,
-                        groupBys: query.groupBys,
-                        visualizes: [
-                          {
-                            chartType: query.chartType,
-                            yAxes: query.yAxes,
-                            label: `visualization-${index}`,
-                          },
-                        ],
-                      })),
-                    });
-                  },
-                },
-                ...(id
-                  ? [
-                      {
-                        key: 'update-query',
-                        label: (
-                          <span>
-                            {t('Existing Query')}
-                            <FeatureBadge type="alpha" />
-                          </span>
-                        ),
-                        onAction: async () => {
-                          try {
-                            addLoadingMessage(t('Updating query...'));
-                            await updateQuery();
-                            addSuccessMessage(t('Query updated successfully'));
-                            trackAnalytics('trace_explorer.save_as', {
-                              save_type: 'update_query',
-                              ui_source: 'toolbar',
-                              organization,
-                            });
-                          } catch (error) {
-                            addErrorMessage(t('Failed to update query'));
-                            Sentry.captureException(error);
-                          }
-                        },
+          <DropdownMenu
+            items={[
+              ...(id
+                ? [
+                    {
+                      key: 'update-query',
+                      label: t('Existing Query'),
+                      onAction: async () => {
+                        try {
+                          toast.loading(t('Updating query...'));
+                          await updateQuery();
+                          toast.success(t('Query updated successfully'));
+                          trackAnalytics('trace_explorer.save_as', {
+                            save_type: 'update_query',
+                            ui_source: 'toolbar',
+                            organization,
+                          });
+                        } catch (error) {
+                          toast.error(t('Failed to update query'));
+                          Sentry.captureException(error);
+                        }
                       },
-                    ]
-                  : []),
-              ]}
-              trigger={triggerProps => (
-                <Button
-                  {...triggerProps}
-                  aria-label={t('Save')}
-                  onClick={e => {
-                    e.stopPropagation();
-                    e.preventDefault();
-
-                    triggerProps.onClick?.(e);
-                  }}
-                >
-                  {t('Save as...')}
-                </Button>
-              )}
-            />
-          </Feature>
+                    },
+                  ]
+                : []),
+              {
+                key: 'save-query',
+                label: t('New Query'),
+                onAction: () => {
+                  trackAnalytics('trace_explorer.save_query_modal', {
+                    action: 'open',
+                    save_type: 'save_new_query',
+                    ui_source: 'toolbar',
+                    organization,
+                  });
+                  openSaveQueryModal({
+                    organization,
+                    saveQuery,
+                    source: 'toolbar',
+                    traceItemDataset: TraceItemDataset.SPANS,
+                  });
+                },
+              },
+            ]}
+            trigger={triggerProps => (
+              <OverlayTrigger.Button
+                showChevron={false}
+                {...triggerProps}
+                variant={shouldHighlightSaveButton ? 'primary' : 'secondary'}
+                aria-label={t('Save')}
+              >
+                {shouldHighlightSaveButton ? t('Save') : `${t('Save as')}\u2026`}
+              </OverlayTrigger.Button>
+            )}
+          />
         </Flex>
         <WidgetSyncContextProvider>
           {queries.map((query, index) => (
@@ -165,20 +200,16 @@ function Content() {
 }
 
 export function MultiQueryModeContent() {
-  const dataset = useExploreDataset();
+  const maxPickableDays = useMaxPickableDays({dataCategories: [DataCategory.SPANS]});
+  const datePageFilterProps = useDatePageFilterProps(maxPickableDays);
+
   return (
-    <SpanTagsProvider dataset={dataset} enabled>
-      <Content />
-    </SpanTagsProvider>
+    <PageFiltersContainer maxPickableDays={datePageFilterProps.maxPickableDays}>
+      <Content datePageFilterProps={datePageFilterProps} />
+    </PageFiltersContainer>
   );
 }
 
 const StyledPageFilterBar = styled(PageFilterBar)`
-  margin-bottom: ${space(1)};
-`;
-
-const Flex = styled('div')`
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  margin-bottom: ${p => p.theme.space.md};
 `;

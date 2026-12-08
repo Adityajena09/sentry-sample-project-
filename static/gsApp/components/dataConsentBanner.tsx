@@ -1,39 +1,33 @@
 import {useMemo} from 'react';
 import styled from '@emotion/styled';
+import {IconClose} from '@sentry/icons/close';
 
 import dataConsentImage from 'sentry-images/spot/add-integration-provider.svg';
 import bannerStars from 'sentry-images/spot/ai-suggestion-banner-stars.svg';
 
+import {Button} from '@sentry/scraps/button';
+import {Container} from '@sentry/scraps/layout';
+
 import {usePrompt} from 'sentry/actionCreators/prompts';
-import {Button} from 'sentry/components/core/button';
-import {IconClose} from 'sentry/icons';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import {defined} from 'sentry/utils';
-import getOrganizationAge from 'sentry/utils/getOrganizationAge';
-import useOrganization from 'sentry/utils/useOrganization';
-import useProjects from 'sentry/utils/useProjects';
+import {defined} from 'sentry/utils/defined';
+import {getOrganizationAge} from 'sentry/utils/getOrganizationAge';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useProjects} from 'sentry/utils/useProjects';
 
 import {openDataConsentModal} from 'getsentry/actionCreators/modal';
-import withSubscription from 'getsentry/components/withSubscription';
-import type {Subscription} from 'getsentry/types';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
 
-const titles = {
+const titles: Record<string, string> = {
   issues: t('Help make Sentry less noisy and more precise'),
   alerts: t('Help make Sentry alerts less noisy and more actionable'),
   grouping: t('Help Sentry improve grouping quality'),
 };
 
-function DataConsentBanner({
-  source,
-  subscription,
-}: {
-  source: string;
-  subscription: Subscription;
-}) {
-  // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
+export function DataConsentBanner({source}: {source: string}) {
   const bannerTitle = titles[source];
   const organization = useOrganization();
+  const subscription = useSubscription();
   const {projects} = useProjects();
   const hasBillingAccess = organization.access.includes('org:billing');
 
@@ -45,6 +39,10 @@ function DataConsentBanner({
     feature: 'data_consent_banner',
     organization,
   });
+
+  if (!subscription) {
+    return null;
+  }
 
   const organizationAge = getOrganizationAge(organization);
 
@@ -84,73 +82,59 @@ function DataConsentBanner({
         analyticsEventName="Data Consent Banner: Dismissed"
         analyticsParams={{source}}
         size="zero"
-        borderless
+        variant="transparent"
         icon={<IconClose size="xs" />}
         aria-label={t('Dismiss')}
         onClick={() => dismissPrompt()}
       />
-      <StarContainer>
+      <Container
+        display={{zero: 'none', '5xl': 'block'}}
+        position="absolute"
+        top="0"
+        right="0"
+        bottom="0"
+        width="600px"
+        overflow="hidden"
+        radius="0 md md 0"
+      >
         <LeftStars src={bannerStars} />
-      </StarContainer>
-      <IllustrationContainer>
+      </Container>
+      <Container
+        display={{zero: 'none', '4xl': 'block'}}
+        position="absolute"
+        top="0"
+        right="0"
+        bottom="0"
+        width="600px"
+        overflow="hidden"
+        radius="0 md md 0"
+      >
         <RightStars src={bannerStars} />
         <Sentaur src={dataConsentImage} />
-      </IllustrationContainer>
+      </Container>
     </DataConsentBannerWrapper>
   );
 }
 
-export default withSubscription(DataConsentBanner, {noLoader: true});
-
 const DataConsentBannerWrapper = styled('div')`
   position: relative;
-  border: 1px solid ${p => p.theme.border};
-  border-radius: ${p => p.theme.borderRadius};
-  padding: ${space(2)};
-  margin-bottom: ${space(2)};
+  border: 1px solid ${p => p.theme.tokens.border.primary};
+  border-radius: ${p => p.theme.radius.md};
+  padding: ${p => p.theme.space.xl};
+  margin-bottom: ${p => p.theme.space.xl};
   grid-column: 1 / -1;
   background: linear-gradient(
     90deg,
-    ${p => p.theme.backgroundSecondary}00 0%,
-    ${p => p.theme.backgroundSecondary}FF 70%,
-    ${p => p.theme.backgroundSecondary}FF 100%
+    color-mix(in srgb, ${p => p.theme.tokens.background.secondary} 0%, transparent) 0%,
+    ${p => p.theme.tokens.background.secondary} 70%,
+    ${p => p.theme.tokens.background.secondary} 100%
   );
 `;
 
 const DataConsentBannerTitle = styled('div')`
-  font-size: ${p => p.theme.fontSizeExtraLarge};
-  margin-bottom: ${space(1)};
+  font-size: ${p => p.theme.font.size.xl};
+  margin-bottom: ${p => p.theme.space.md};
   font-weight: 600;
-`;
-
-const StarContainer = styled('div')`
-  display: none;
-
-  @media (min-width: ${p => p.theme.breakpoints.xlarge}) {
-    display: block;
-    position: absolute;
-    bottom: 0;
-    right: 0;
-    top: 0;
-    width: 600px;
-    overflow: hidden;
-    border-radius: 0 ${p => p.theme.borderRadius} ${p => p.theme.borderRadius} 0;
-  }
-`;
-
-const IllustrationContainer = styled('div')`
-  display: none;
-
-  @media (min-width: ${p => p.theme.breakpoints.large}) {
-    display: block;
-    position: absolute;
-    bottom: 0;
-    right: 0;
-    top: 0;
-    width: 600px;
-    overflow: hidden;
-    border-radius: 0 ${p => p.theme.borderRadius} ${p => p.theme.borderRadius} 0;
-  }
 `;
 
 const Sentaur = styled('img')`
@@ -180,8 +164,8 @@ const LeftStars = styled('img')`
 
 const DismissButton = styled(Button)`
   position: absolute;
-  top: ${space(1)};
-  right: ${space(1)};
-  color: ${p => p.theme.subText};
+  top: ${p => p.theme.space.md};
+  right: ${p => p.theme.space.md};
+  color: ${p => p.theme.tokens.content.secondary};
   z-index: 1;
 `;

@@ -3,9 +3,9 @@ import {SentryAppFixture} from 'sentry-fixture/sentryApp';
 
 import {render, screen, userEvent} from 'sentry-test/reactTestingLibrary';
 
-import SentryApplicationRowButtons from 'sentry/views/settings/organizationDeveloperSettings/sentryApplicationRow/sentryApplicationRowButtons';
+import {SentryApplicationRowButtons} from './sentryApplicationRowButtons';
 
-describe('Sentry App Row Buttons', function () {
+describe('Sentry App Row Buttons', () => {
   const removeApp = jest.fn();
   const publishApp = jest.fn();
   const sentryApp = SentryAppFixture();
@@ -25,7 +25,7 @@ describe('Sentry App Row Buttons', function () {
     );
 
     const publishButton = await screen.findByRole('button', {name: 'Publish'});
-    expect(publishButton).toBeDisabled();
+    expect(publishButton).toHaveAttribute('aria-disabled', 'true');
 
     const deleteButton = await screen.findByRole('button', {name: 'Delete'});
     expect(deleteButton).toBeEnabled();
@@ -65,24 +65,24 @@ describe('Sentry App Row Buttons', function () {
       />
     );
     const publishButton = await screen.findByRole('button', {name: 'Publish'});
-    expect(publishButton).toBeDisabled();
+    expect(publishButton).toHaveAttribute('aria-disabled', 'true');
 
     await userEvent.hover(publishButton, {delay: 100});
 
     expect(
       screen.getByText('Published integrations cannot be re-published.')
     ).toBeInTheDocument();
-    expect(publishButton).toBeDisabled();
+    expect(publishButton).toHaveAttribute('aria-disabled', 'true');
 
     const deleteButton = await screen.findByRole('button', {name: 'Delete'});
-    expect(deleteButton).toBeDisabled();
+    expect(deleteButton).toHaveAttribute('aria-disabled', 'true');
 
     await userEvent.hover(deleteButton, {delay: 100});
 
     expect(
       screen.getByText('Published integrations cannot be removed.')
     ).toBeInTheDocument();
-    expect(publishButton).toBeDisabled();
+    expect(publishButton).toHaveAttribute('aria-disabled', 'true');
 
     const dashboardButton = await screen.findByRole('button', {name: 'Dashboard'});
     expect(dashboardButton).toBeEnabled();
@@ -116,12 +116,7 @@ describe('Sentry App Row Buttons', function () {
             create: {
               uri: '/api/sentry/issue-link/create/',
               required_fields: [
-                {
-                  type: 'text',
-                  label: 'Task Name',
-                  name: 'title',
-                  default: 'issue.title',
-                },
+                {type: 'text', label: 'Task Name', name: 'title', default: 'issue.title'},
               ],
             },
             link: {
@@ -155,7 +150,7 @@ describe('Sentry App Row Buttons', function () {
     expect(
       screen.getByText('Integrations with a UI component must have an icon')
     ).toBeInTheDocument();
-    expect(publishButton).toBeDisabled();
+    expect(publishButton).toHaveAttribute('aria-disabled', 'true');
 
     const deleteButton = await screen.findByRole('button', {name: 'Delete'});
     expect(deleteButton).toBeEnabled();
@@ -178,7 +173,7 @@ describe('Sentry App Row Buttons', function () {
     );
 
     const publishButton = await screen.findByRole('button', {name: 'Publish'});
-    expect(publishButton).toBeDisabled();
+    expect(publishButton).toHaveAttribute('aria-disabled', 'true');
 
     await userEvent.hover(publishButton, {delay: 100});
 
@@ -207,7 +202,7 @@ describe('Sentry App Row Buttons', function () {
     );
 
     const publishButton = await screen.findByRole('button', {name: 'Publish'});
-    expect(publishButton).toBeDisabled();
+    expect(publishButton).toHaveAttribute('aria-disabled', 'true');
 
     await userEvent.hover(publishButton, {delay: 100});
 
@@ -236,7 +231,7 @@ describe('Sentry App Row Buttons', function () {
     );
 
     const publishButton = await screen.findByRole('button', {name: 'Publish'});
-    expect(publishButton).toBeDisabled();
+    expect(publishButton).toHaveAttribute('aria-disabled', 'true');
 
     await userEvent.hover(publishButton, {delay: 100});
 

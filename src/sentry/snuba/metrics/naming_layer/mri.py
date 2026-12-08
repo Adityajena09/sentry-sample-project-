@@ -1,7 +1,6 @@
 """
 This module introduces a single unique identifier (similar to a Uniform Resource Identifier, URI),
-called the Metric Resource Identifier (MRI) for each metric name extracted from sessions and
-transactions.
+called the Metric Resource Identifier (MRI) for each metric name extracted from sessions.
 
 MRIs have the format <type>:<ns>/<name>@<unit>, comprising the following components:
   - Type: counter (c), set (s), distribution (d), gauge (g), and evaluated (e) for derived numeric
@@ -37,11 +36,8 @@ from sentry.snuba.metrics.utils import (
 
 __all__ = (
     "SessionMRI",
-    "TransactionMRI",
-    "SpanMRI",
     "MRI_SCHEMA_REGEX",
     "MRI_EXPRESSION_REGEX",
-    "ErrorsMRI",
     "parse_mri",
     "get_available_operations",
     "is_mri_field",
@@ -72,127 +68,44 @@ class SessionMRI(Enum):
     ERRORED_PREAGGREGATED = "e:sessions/error.preaggr@none"
     ERRORED_SET = "e:sessions/error.unique@none"
     ERRORED_ALL = "e:sessions/all_errored@none"
+    HANDLED = "e:sessions/handled.unique@none"  # all sessions excluding handled and crashed
+    UNHANDLED = "e:sessions/unhandled@none"  # unhandled, does not include crashed
     CRASHED_AND_ABNORMAL = "e:sessions/crashed_abnormal@none"
     CRASHED = "e:sessions/crashed@none"
     CRASH_FREE = "e:sessions/crash_free@none"
     ABNORMAL = "e:sessions/abnormal@none"
+    HANDLED_RATE = "e:sessions/handled_rate@ratio"  # all sessions excluding handled and crashed
+    UNHANDLED_RATE = "e:sessions/unhandled_rate@ratio"  # unhandled, does not include crashed
     CRASH_RATE = "e:sessions/crash_rate@ratio"
-    CRASH_FREE_RATE = "e:sessions/crash_free_rate@ratio"
+    CRASH_FREE_RATE = "e:sessions/crash_free_rate@ratio"  # includes handled and unhandled
+    ERRORED_RATE = "e:sessions/errored_rate@ratio"
+    ABNORMAL_RATE = "e:sessions/abnormal_rate@ratio"
+    UNHEALTHY_RATE = "e:sessions/unhealthy_rate@ratio"
     ALL_USER = "e:sessions/user.all@none"
     HEALTHY_USER = "e:sessions/user.healthy@none"
     ERRORED_USER = "e:sessions/user.errored@none"
     ERRORED_USER_ALL = "e:sessions/user.all_errored@none"
+    HANDLED_USER = "e:sessions/user.handled@none"  # all sessions excluding handled and crashed
+    UNHANDLED_USER = "e:sessions/user.unhandled@none"  # unhandled, does not include crashed
     CRASHED_AND_ABNORMAL_USER = "e:sessions/user.crashed_abnormal@none"
     CRASHED_USER = "e:sessions/user.crashed@none"
     CRASH_FREE_USER = "e:sessions/user.crash_free@none"
     ABNORMAL_USER = "e:sessions/user.abnormal@none"
+    HANDLED_USER_RATE = (
+        "e:sessions/user.handled_rate@ratio"  # all sessions excluding handled and crashed
+    )
+    UNHANDLED_USER_RATE = (
+        "e:sessions/user.unhandled_rate@ratio"  # unhandled, does not include crashed
+    )
     CRASH_USER_RATE = "e:sessions/user.crash_rate@ratio"
     CRASH_FREE_USER_RATE = "e:sessions/user.crash_free_rate@ratio"
     ANR_USER = "e:sessions/user.anr@none"
     ANR_RATE = "e:sessions/user.anr_rate@ratio"
     FOREGROUND_ANR_USER = "e:sessions/user.foreground_anr@none"
     FOREGROUND_ANR_RATE = "e:sessions/user.foreground_anr_rate@ratio"
+    ERRORED_USER_RATE = "e:sessions/user.errored_rate@ratio"
+    ABNORMAL_USER_RATE = "e:sessions/user.abnormal_rate@ratio"
     DURATION = "d:sessions/duration.exited@second"
-
-
-class TransactionMRI(Enum):
-    # Ingested
-    USER = "s:transactions/user@none"
-    DURATION = "d:transactions/duration@millisecond"
-    COUNT_PER_ROOT_PROJECT = "c:transactions/count_per_root_project@none"
-    MEASUREMENTS_FCP = "d:transactions/measurements.fcp@millisecond"
-    MEASUREMENTS_LCP = "d:transactions/measurements.lcp@millisecond"
-    MEASUREMENTS_APP_START_COLD = "d:transactions/measurements.app_start_cold@millisecond"
-    MEASUREMENTS_APP_START_WARM = "d:transactions/measurements.app_start_warm@millisecond"
-    MEASUREMENTS_CLS = "d:transactions/measurements.cls@none"
-    MEASUREMENTS_FID = "d:transactions/measurements.fid@millisecond"
-    MEASUREMENTS_FP = "d:transactions/measurements.fp@millisecond"
-    MEASUREMENTS_FRAMES_FROZEN = "d:transactions/measurements.frames_frozen@none"
-    MEASUREMENTS_FRAMES_FROZEN_RATE = "d:transactions/measurements.frames_frozen_rate@ratio"
-    MEASUREMENTS_FRAMES_SLOW = "d:transactions/measurements.frames_slow@none"
-    MEASUREMENTS_FRAMES_SLOW_RATE = "d:transactions/measurements.frames_slow_rate@ratio"
-    MEASUREMENTS_FRAMES_TOTAL = "d:transactions/measurements.frames_total@none"
-    MEASUREMENTS_TIME_TO_INITIAL_DISPLAY = (
-        "d:transactions/measurements.time_to_initial_display@millisecond"
-    )
-    MEASUREMENTS_TIME_TO_FULL_DISPLAY = (
-        "d:transactions/measurements.time_to_full_display@millisecond"
-    )
-    MEASUREMENTS_STALL_COUNT = "d:transactions/measurements.stall_count@none"
-    MEASUREMENTS_STALL_LONGEST_TIME = "d:transactions/measurements.stall_longest_time@millisecond"
-    MEASUREMENTS_STALL_PERCENTAGE = "d:transactions/measurements.stall_percentage@ratio"
-    MEASUREMENTS_STALL_TOTAL_TIME = "d:transactions/measurements.stall_total_time@millisecond"
-    MEASUREMENTS_TTFB = "d:transactions/measurements.ttfb@millisecond"
-    MEASUREMENTS_TTFB_REQUEST_TIME = "d:transactions/measurements.ttfb.requesttime@millisecond"
-    BREAKDOWNS_HTTP = "d:transactions/breakdowns.span_ops.ops.http@millisecond"
-    BREAKDOWNS_DB = "d:transactions/breakdowns.span_ops.ops.db@millisecond"
-    BREAKDOWNS_BROWSER = "d:transactions/breakdowns.span_ops.ops.browser@millisecond"
-    BREAKDOWNS_RESOURCE = "d:transactions/breakdowns.span_ops.ops.resource@millisecond"
-
-    # Derived
-    ALL = "e:transactions/all@none"
-    ALL_DURATION = "e:transactions/all_duration@none"
-    FAILURE_COUNT = "e:transactions/failure_count@none"
-    FAILURE_RATE = "e:transactions/failure_rate@ratio"
-    SATISFIED = "e:transactions/satisfied@none"
-    TOLERATED = "e:transactions/tolerated@none"
-    APDEX = "e:transactions/apdex@ratio"
-    MISERABLE_USER = "e:transactions/user.miserable@none"
-    ALL_USER = "e:transactions/user.all@none"
-    USER_MISERY = "e:transactions/user_misery@ratio"
-    TEAM_KEY_TRANSACTION = "e:transactions/team_key_transaction@none"
-    HTTP_ERROR_COUNT = "e:transactions/http_error_count@none"
-    HTTP_ERROR_RATE = "e:transactions/http_error_rate@ratio"
-
-    # Spans (might be moved to their own namespace soon)
-    SPAN_USER = "s:spans/user@none"
-    SPAN_DURATION = "d:spans/duration@millisecond"
-    SPAN_SELF_TIME = "d:spans/exclusive_time@millisecond"
-    SPAN_SELF_TIME_LIGHT = "d:spans/exclusive_time_light@millisecond"
-
-    COUNT_ON_DEMAND = "c:transactions/on_demand@none"
-    DIST_ON_DEMAND = "d:transactions/on_demand@none"
-    SET_ON_DEMAND = "s:transactions/on_demand@none"
-
-    # Less granular coarse metrics
-    DURATION_LIGHT = "d:transactions/duration_light@millisecond"
-
-
-class SpanMRI(Enum):
-    USER = "s:spans/user@none"
-    DURATION = "d:spans/duration@millisecond"
-    COUNT_PER_ROOT_PROJECT = "c:spans/count_per_root_project@none"
-    SELF_TIME = "d:spans/exclusive_time@millisecond"
-    SELF_TIME_LIGHT = "d:spans/exclusive_time_light@millisecond"
-
-    # Measurement-based metrics
-    AI_TOTAL_TOKENS = "c:spans/ai.total_tokens.used@none"
-    AI_TOTAL_COST = "c:spans/ai.total_cost@usd"
-    CACHE_ITEM_SIZE = "d:spans/cache.item_size@byte"
-    DECODED_RESPONSE_CONTENT_LENGTH = "d:spans/http.decoded_response_content_length@byte"
-    MESSAGE_RECEIVE_LATENCY = "g:spans/messaging.message.receive.latency@millisecond"
-    MOBILE_FRAMES_DELAY = "g:spans/mobile.frames_delay@second"
-    MOBILE_FROZEN_FRAMES = "g:spans/mobile.frozen_frames@none"
-    MOBILE_SLOW_FRAMES = "g:spans/mobile.slow_frames@none"
-    MOBILE_TOTAL_FRAMES = "g:spans/mobile.total_frames@none"
-    RESPONSE_CONTENT_LENGTH = "d:spans/http.response_content_length@byte"
-    RESPONSE_TRANSFER_SIZE = "d:spans/http.response_transfer_size@byte"
-    WEB_VITALS_INP = "d:spans/webvital.inp@millisecond"
-    WEB_VITALS_SCORE_INP = "d:spans/webvital.score.inp@ratio"
-    WEB_VITALS_SCORE_TOTAL = "d:spans/webvital.score.total@ratio"
-    WEB_VITALS_SCORE_WEIGHT = "d:spans/webvital.score.weight.inp@ratio"
-
-    # Derived
-    ALL = "e:spans/all@none"
-    ALL_LIGHT = "e:spans_light/all@none"
-    HTTP_ERROR_COUNT = "e:spans/http_error_count@none"
-    HTTP_ERROR_RATE = "e:spans/http_error_rate@ratio"
-    HTTP_ERROR_COUNT_LIGHT = "e:spans/http_error_count_light@none"
-    HTTP_ERROR_RATE_LIGHT = "e:spans/http_error_rate_light@ratio"
-
-
-class ErrorsMRI(Enum):
-    EVENT_INGESTED = "c:escalating_issues/event_ingested@none"
 
 
 @dataclass
@@ -318,27 +231,8 @@ def is_measurement(parsed_mri: ParsedMRI) -> bool:
     return parsed_mri.namespace == "transactions" and parsed_mri.name.startswith("measurements.")
 
 
-def is_custom_measurement(parsed_mri: ParsedMRI) -> bool:
-    """
-    A custom measurement won't use the custom namespace, but will be under the transaction namespace.
-
-    This checks the namespace, and name to match what we expect first before iterating through the
-    members of the transaction MRI enum to make sure it isn't a standard measurement.
-    """
-    return (
-        parsed_mri.namespace == "transactions"
-        and parsed_mri.name.startswith("measurements.")
-        and
-        # Iterate through the transaction MRI and check that this parsed_mri isn't in there
-        all(parsed_mri.mri_string != mri.value for mri in TransactionMRI.__members__.values())
-    )
-
-
 _ENTITY_KEY_MAPPING_GENERIC: dict[str, MetricEntity] = {
     "c": "generic_metrics_counters",
-    "s": "generic_metrics_sets",
-    "d": "generic_metrics_distributions",
-    "g": "generic_metrics_gauges",
 }
 _ENTITY_KEY_MAPPING_NON_GENERIC: dict[str, MetricEntity] = {
     "c": "metrics_counters",
@@ -348,13 +242,19 @@ _ENTITY_KEY_MAPPING_NON_GENERIC: dict[str, MetricEntity] = {
 
 
 def get_available_operations(parsed_mri: ParsedMRI) -> list[MetricOperationType]:
-    if parsed_mri.entity == "e":
+    if parsed_mri.entity == "e" or parsed_mri.namespace not in {
+        use_case_id.value for use_case_id in UseCaseID
+    }:
         return []
     elif parsed_mri.namespace == "sessions":
-        entity_key = _ENTITY_KEY_MAPPING_NON_GENERIC[parsed_mri.entity]
+        entity_key = _ENTITY_KEY_MAPPING_NON_GENERIC.get(parsed_mri.entity)
+        if entity_key is None:
+            return []
         return AVAILABLE_OPERATIONS[entity_key]
     else:
-        entity_key = _ENTITY_KEY_MAPPING_GENERIC[parsed_mri.entity]
+        entity_key = _ENTITY_KEY_MAPPING_GENERIC.get(parsed_mri.entity)
+        if entity_key is None:
+            return []
         return AVAILABLE_GENERIC_OPERATIONS[entity_key]
 
 

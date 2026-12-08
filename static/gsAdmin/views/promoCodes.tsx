@@ -1,57 +1,63 @@
 import moment from 'moment-timezone';
 
-import {openModal} from 'sentry/actionCreators/modal';
-import {Tag} from 'sentry/components/core/badge/tag';
-import {Button} from 'sentry/components/core/button';
-import Link from 'sentry/components/links/link';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
+import {Tag} from '@sentry/scraps/badge';
+import {Button} from '@sentry/scraps/button';
+import {Flex} from '@sentry/scraps/layout';
+import {Link} from '@sentry/scraps/link';
+import {useModal} from '@sentry/scraps/modal';
+import {Table} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
 
-import PageHeader from 'admin/components/pageHeader';
-import PromoCodeModal from 'admin/components/promoCodes/promoCodeModal';
-import ResultGrid from 'admin/components/resultGrid';
-import titleCase from 'getsentry/utils/titleCase';
+import {ResultGrid} from 'sentry/components/resultGrid';
 
-type Props = RouteComponentProps<unknown, unknown>;
+import {PageHeader} from 'admin/components/pageHeader';
+import {AddPromoCodeModal as PromoCodeModal} from 'admin/components/promoCodes/promoCodeModal';
+import {titleCase} from 'getsentry/utils/titleCase';
 
 const getRow = (row: any) => [
-  <td key="code">
-    <strong>
-      <Link to={`/_admin/promocodes/${row.code}/`}>{row.code}</Link>
-    </strong>
-    {row.status === 'active' ? null : <Tag type="error">{titleCase(row.status)}</Tag>}
-    <br />
-    {row.campaign ? <small>{row.campaign}</small> : null}
-  </td>,
-  <td key="value" style={{textAlign: 'center'}}>
+  <Table.RowCell key="code" direction="column" align="start" gap="xs">
+    <Flex align="center" gap="xs">
+      <strong>
+        <Link to={`/_admin/promocodes/${row.code}/`}>{row.code}</Link>
+      </strong>
+      {row.status === 'active' ? null : (
+        <Tag variant="danger">{titleCase(row.status)}</Tag>
+      )}
+    </Flex>
+    {row.campaign ? <Text size="xs">{row.campaign}</Text> : null}
+  </Table.RowCell>,
+  <Table.RowCell key="value" justify="center">
     {row.trialDays ? `${row.trialDays} days` : row.amount ? `$${row.amount}` : 'n/a'}
-  </td>,
-  <td key="claims" style={{textAlign: 'center'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="claims" justify="center">
     {row.numClaims}
     {row.maxClaims ? ` / ${row.maxClaims}` : null}
-  </td>,
-  <td key="expires" style={{textAlign: 'right'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="expires" justify="end">
     {row.dateExpires ? moment(row.dateExpires).fromNow() : 'never'}
-  </td>,
-  <td key="created" style={{textAlign: 'right'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="created" justify="end">
     {moment(row.dateCreated).fromNow()}
-  </td>,
-  <td key="creator" style={{textAlign: 'right'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="creator" justify="end">
     <Link
       aria-label={row.userEmail ? undefined : 'Created By'}
       to={`/_admin/users/${row.userId}/`}
     >
       {row.userEmail}
     </Link>
-  </td>,
+  </Table.RowCell>,
 ];
 
-function PromoCodes(props: Props) {
+export function PromoCodes() {
+  const {openModal} = useModal();
+
   return (
     <div>
       <PageHeader title="Promo Codes">
         <Button
           onClick={() => openModal(deps => <PromoCodeModal {...deps} />)}
-          priority="primary"
+          variant="primary"
           size="sm"
         >
           Create Promo Code
@@ -62,24 +68,13 @@ function PromoCodes(props: Props) {
         inPanel
         path="/_admin/promocodes/"
         endpoint="/promocodes/"
-        method="GET"
         columns={[
-          <th key="code">Code</th>,
-          <th key="value" style={{width: 100, textAlign: 'center'}}>
-            Value
-          </th>,
-          <th key="claims" style={{width: 100, textAlign: 'center'}}>
-            Claims
-          </th>,
-          <th key="expires" style={{width: 200, textAlign: 'right'}}>
-            Expires
-          </th>,
-          <th key="created" style={{width: 200, textAlign: 'right'}}>
-            Created
-          </th>,
-          <th key="creator" style={{width: 200, textAlign: 'right'}}>
-            Created By
-          </th>,
+          {key: 'code', label: 'Code'},
+          {key: 'value', label: 'Value', width: 100, align: 'center'},
+          {key: 'claims', label: 'Claims', width: 100, align: 'center'},
+          {key: 'expires', label: 'Expires', width: 200, align: 'right'},
+          {key: 'created', label: 'Created', width: 200, align: 'right'},
+          {key: 'creator', label: 'Created By', width: 200, align: 'right'},
         ]}
         columnsForRow={getRow}
         hasSearch
@@ -88,10 +83,7 @@ function PromoCodes(props: Props) {
           ['claims', 'Claims'],
         ]}
         defaultSort="date"
-        {...props}
       />
     </div>
   );
 }
-
-export default PromoCodes;

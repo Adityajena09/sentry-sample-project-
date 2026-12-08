@@ -1,27 +1,23 @@
 import {useState} from 'react';
 
-import type {Client} from 'sentry/api';
-import type {ButtonProps} from 'sentry/components/core/button';
-import {Button} from 'sentry/components/core/button';
+import type {ButtonProps, LinkButtonProps} from '@sentry/scraps/button';
+import {Button, LinkButton} from '@sentry/scraps/button';
+
 import {t} from 'sentry/locale';
 import type {Organization} from 'sentry/types/organization';
-import withApi from 'sentry/utils/withApi';
+import {useApi} from 'sentry/utils/useApi';
 
 import {sendTrialRequest, sendUpgradeRequest} from 'getsentry/actionCreators/upsell';
-import StartTrialButton from 'getsentry/components/startTrialButton';
+import {StartTrialButton} from 'getsentry/components/startTrialButton';
 import type {Subscription} from 'getsentry/types';
-import {getTrialLength} from 'getsentry/utils/billing';
-import trackGetsentryAnalytics from 'getsentry/utils/trackGetsentryAnalytics';
+import {getTrialLength, isTrial} from 'getsentry/utils/billing';
+import {trackGetsentryAnalytics} from 'getsentry/utils/trackGetsentryAnalytics';
 
-type ChildRenderProps = {
-  action: 'upgrade' | 'trial';
-  hasBillingAccess: boolean;
-};
+type ChildRenderProps = {action: 'upgrade' | 'trial'; hasBillingAccess: boolean};
 
 type ChildRenderFunction = (options: ChildRenderProps) => React.ReactNode;
 
-interface Props extends Omit<ButtonProps, 'to' | 'onClick' | 'busy' | 'children'> {
-  api: Client;
+interface BaseButtonProps {
   organization: Organization;
   source: string;
   subscription: Subscription;
@@ -32,11 +28,11 @@ interface Props extends Omit<ButtonProps, 'to' | 'onClick' | 'busy' | 'children'
   /**
    * Default button priority to use when the button triggers an upgrade
    */
-  trialPriority?: ButtonProps['priority'];
+  trialPriority?: ButtonProps['variant'];
   /**
    * Default button priority to use when the button will start a trial
    */
-  upgradePriority?: ButtonProps['priority'];
+  upgradePriority?: ButtonProps['variant'];
 }
 
 /**
@@ -46,25 +42,26 @@ interface Props extends Omit<ButtonProps, 'to' | 'onClick' | 'busy' | 'children'
  * 3. Request trial (if trial available but no permissions)
  * 4. Request upgrade
  */
-function UpgradeOrTrialButton({
+export function UpgradeOrTrialButton({
   source,
   organization,
   subscription,
   onSuccess,
   action: _action,
-  api,
   children,
   requestData,
   upgradePriority = 'primary',
   trialPriority = 'primary',
   ...props
-}: Props) {
+}: BaseButtonProps &
+  (Omit<LinkButtonProps, 'children'> | Omit<ButtonProps, 'children'>)) {
+  const api = useApi();
   const {slug} = organization;
   const hasAccess = organization.access.includes('org:billing');
 
   // can override action if we want
   const action =
-    _action ?? (subscription.canTrial && !subscription.isTrial ? 'trial' : 'upgrade');
+    _action ?? (subscription.canTrial && !isTrial(subscription) ? 'trial' : 'upgrade');
 
   const childComponent =
     typeof children === 'function'
@@ -72,7 +69,7 @@ function UpgradeOrTrialButton({
       : children;
 
   // The button color depends on the priority, and that is determined by the action
-  const buttonPriority: ButtonProps['priority'] =
+  const buttonPriority: ButtonProps['variant'] =
     action === 'trial' ? trialPriority : upgradePriority;
 
   const recordAnalytics = () => {
@@ -100,11 +97,7 @@ function UpgradeOrTrialButton({
 
   const handleRequest = async () => {
     setBusy(true);
-    const args = {
-      api,
-      organization,
-      handleSuccess,
-    };
+    const args = {api, organization, handleSuccess};
     if (action === 'trial') {
       await sendTrialRequest(args);
     } else {
@@ -127,8 +120,8 @@ function UpgradeOrTrialButton({
           source={source}
           onTrialStarted={handleSuccess}
           requestData={requestData}
-          priority={buttonPriority}
-          {...props}
+          variant={buttonPriority}
+          {...(props as LinkButtonProps)}
         >
           {childComponent || t('Start %s-Day Trial', getTrialLength(organization))}
         </StartTrialButton>
@@ -136,7 +129,12 @@ function UpgradeOrTrialButton({
     }
     // non-admin who wants to trial
     return (
-      <Button onClick={handleRequest} busy={busy} priority={buttonPriority} {...props}>
+      <Button
+        onClick={handleRequest}
+        busy={busy}
+        variant={buttonPriority}
+        {...(props as ButtonProps)}
+      >
         {childComponent || t('Request Trial')}
       </Button>
     );
@@ -145,24 +143,28 @@ function UpgradeOrTrialButton({
   if (hasAccess) {
     // send self-serve directly to checkout
     const baseUrl = subscription.canSelfServe
-      ? `/settings/${slug}/billing/checkout/`
+      ? `/checkout/${slug}/`
       : `/settings/${slug}/billing/overview/`;
 
     return (
-      <Button
+      <LinkButton
         onClick={handleSuccess}
-        to={`${baseUrl}?referrer=upgrade-${source}`}
-        priority={buttonPriority}
-        {...props}
+        href={`${baseUrl}?referrer=upgrade-${source}`}
+        variant={buttonPriority}
+        {...(props as LinkButtonProps)}
       >
         {childComponent || t('Upgrade now')}
-      </Button>
+      </LinkButton>
     );
   }
   return (
-    <Button onClick={handleRequest} busy={busy} priority={buttonPriority} {...props}>
+    <Button
+      onClick={handleRequest}
+      busy={busy}
+      variant={buttonPriority}
+      {...(props as ButtonProps)}
+    >
       {childComponent || t('Request Upgrade')}
     </Button>
   );
 }
-export default withApi(UpgradeOrTrialButton);

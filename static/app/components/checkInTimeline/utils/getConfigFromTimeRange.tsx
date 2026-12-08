@@ -1,8 +1,9 @@
 import moment from 'moment-timezone';
 
-import {getFormat} from 'sentry/utils/dates';
-
-import type {RollupConfig, TimeWindowConfig} from '../types';
+import type {
+  RollupConfig,
+  TimeWindowConfig,
+} from 'sentry/components/checkInTimeline/types';
 
 /**
  * The minimum pixels to allocate to the reference start time label which
@@ -38,8 +39,11 @@ const CLAMPED_MINUTE_RANGES = [
   60 * 12,
 ] as const;
 
-const ONE_HOUR_SECS = 60 * 60;
 const ONE_MINUTE_SECS = 60;
+const ONE_HOUR_SECS = ONE_MINUTE_SECS * 60;
+const ONE_DAY_SECS = ONE_HOUR_SECS * 24;
+const ONE_MONTH_SECS = ONE_DAY_SECS * 30;
+const ONE_YEAR_SECS = ONE_MONTH_SECS * 12;
 
 /**
  * Acceptable bucket intervals
@@ -48,17 +52,35 @@ const BUCKET_INTERVALS = [
   15,
   30,
   ONE_MINUTE_SECS,
+  // Minute intervals
   ONE_MINUTE_SECS * 2,
   ONE_MINUTE_SECS * 5,
   ONE_MINUTE_SECS * 10,
   ONE_MINUTE_SECS * 15,
   ONE_MINUTE_SECS * 30,
+  // Hour intervals
   ONE_HOUR_SECS,
   ONE_HOUR_SECS * 2,
   ONE_HOUR_SECS * 3,
   ONE_HOUR_SECS * 4,
   ONE_HOUR_SECS * 12,
-  ONE_HOUR_SECS * 24,
+  // Day intervals
+  ONE_DAY_SECS,
+  ONE_DAY_SECS * 2,
+  ONE_DAY_SECS * 3,
+  ONE_DAY_SECS * 7,
+  ONE_DAY_SECS * 14,
+  // Month intervals
+  ONE_MONTH_SECS,
+  ONE_MONTH_SECS * 2,
+  ONE_MONTH_SECS * 3,
+  ONE_MONTH_SECS * 6,
+  // Year intervals
+  ONE_YEAR_SECS,
+  ONE_YEAR_SECS * 2,
+  ONE_YEAR_SECS * 3,
+  ONE_YEAR_SECS * 5,
+  ONE_YEAR_SECS * 10,
 ] as const;
 
 /**
@@ -104,7 +126,11 @@ const EMPTY_ROLLUP: RollupConfig = {
  * BUCKET_INTERVALS. To do this the timeline ends up being "under scanned" and
  * may not take the entire size of the timeline in pixels
  */
-function computeRollup(elapsedSeconds: number, timelineWidth: number) {
+function computeRollup(
+  elapsedSeconds: number,
+  timelineWidth: number,
+  maxBucketInterval: number
+) {
   if (timelineWidth === 0) {
     return EMPTY_ROLLUP;
   }
@@ -155,7 +181,9 @@ function computeRollup(elapsedSeconds: number, timelineWidth: number) {
   })
     // There is a maximum number of bucekts we can request.
     .filter(
-      candidate => candidate.totalBuckets + candidate.underscanBuckets < MAXIMUM_BUCKETS
+      candidate =>
+        candidate.interval <= maxBucketInterval &&
+        candidate.totalBuckets + candidate.underscanBuckets < MAXIMUM_BUCKETS
     );
 
   const maxBuckets = Math.max(...candidateIntervals.map(o => o.totalBuckets));
@@ -180,7 +208,7 @@ function computeRollup(elapsedSeconds: number, timelineWidth: number) {
     })
     .toSorted((a, b) => b.score - a.score);
 
-  const config: RollupConfig = candidatesWithScore
+  const config = candidatesWithScore
     .map(({score: _score, underscanPct: _underscanPct, ...rest}) => rest)
     .at(0)!;
 
@@ -194,12 +222,14 @@ function computeRollup(elapsedSeconds: number, timelineWidth: number) {
 export function getConfigFromTimeRange(
   start: Date,
   end: Date,
-  containerWidth: number
+  containerWidth: number,
+  timezone: string,
+  maxBucketInterval = Infinity
 ): TimeWindowConfig {
   const elapsedMinutes = (end.getTime() - start.getTime()) / (1000 * 60);
   const elapsedSeconds = elapsedMinutes * 60;
 
-  const rollupConfig = computeRollup(elapsedSeconds, containerWidth);
+  const rollupConfig = computeRollup(elapsedSeconds, containerWidth, maxBucketInterval);
   const timelineWidth = containerWidth - rollupConfig.timelineUnderscanWidth;
 
   // Compute the start time including the underscan period. This may not align
@@ -245,8 +275,26 @@ export function getConfigFromTimeRange(
       timelineWidth,
       rollupConfig,
       intervals: {...intervals, normalMarkerInterval: minutes},
-      dateTimeProps: {timeOnly},
-      dateLabelFormat: getFormat({timeOnly, seconds: displaySeconds}),
+      dateTimeProps: {
+        mode: timeOnly ? 'time' : 'dateTime',
+        showTimezone: false,
+        timezone,
+      },
+      dateLabelOptions: timeOnly
+        ? {
+            mode: 'time',
+            precision: displaySeconds ? 'second' : 'minute',
+            showTimezone: false,
+            timezone,
+          }
+        : {
+            mode: 'dateTime',
+            year: 'never',
+            precision: displaySeconds ? 'second' : 'minute',
+            showTimezone: false,
+            timezone,
+          },
+      timezone,
     };
   }
 
@@ -261,7 +309,8 @@ export function getConfigFromTimeRange(
     timelineWidth,
     rollupConfig,
     intervals: {...intervals, normalMarkerInterval},
-    dateTimeProps: {dateOnly: true},
-    dateLabelFormat: getFormat(),
+    dateTimeProps: {mode: 'date', showTimezone: false, timezone},
+    dateLabelOptions: {year: 'never', showTimezone: false, timezone},
+    timezone,
   };
 }

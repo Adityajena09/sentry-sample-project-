@@ -1,10 +1,8 @@
-import {forwardRef} from 'react';
-import type {Theme} from '@emotion/react';
 import {css} from '@emotion/react';
 import styled from '@emotion/styled';
 import {PlatformIcon} from 'platformicons';
 
-import type {PlatformKey} from 'sentry/types/project';
+import type {PlatformKey} from 'sentry/types/platform';
 
 type Props = {
   className?: string;
@@ -13,6 +11,7 @@ type Props = {
    */
   max?: number;
   platforms?: PlatformKey[];
+  ref?: React.Ref<HTMLDivElement>;
   /**
    * Platform icon size in pixels
    */
@@ -21,81 +20,63 @@ type Props = {
 
 type WrapperProps = Required<Pick<Props, 'size'>>;
 
-export const PlatformList = forwardRef(
-  (
-    {platforms = [], max = 3, size = 16, className}: Props,
-    ref: React.Ref<HTMLDivElement>
-  ) => {
-    const visiblePlatforms = platforms.slice(0, max);
+export function PlatformList({
+  platforms = [],
+  max = 3,
+  size = 16,
+  className,
+  ref,
+}: Props) {
+  const visiblePlatforms = platforms.slice(0, max);
 
-    function renderContent() {
-      if (!platforms.length) {
-        return <StyledPlatformIcon size={size} platform="default" />;
-      }
+  const content = platforms.length ? (
+    <PlatformIcons>
+      {visiblePlatforms.toReversed().map((visiblePlatform, index) => (
+        <StyledPlatformIcon
+          data-test-id={`platform-icon-${visiblePlatform}`}
+          key={visiblePlatform + index}
+          platform={visiblePlatform}
+          size={size}
+          alt=""
+        />
+      ))}
+    </PlatformIcons>
+  ) : (
+    // Decorative: the platform is conveyed by adjacent text (e.g. a project
+    // name), so keep the icon out of the accessible name.
+    <StyledPlatformIcon
+      data-test-id="platform-icon-default"
+      size={size}
+      platform="default"
+      alt=""
+    />
+  );
 
-      const platformIcons = visiblePlatforms.slice().reverse();
-
-      return (
-        <PlatformIcons>
-          {platformIcons.map((visiblePlatform, index) => (
-            <StyledPlatformIcon
-              data-test-id={`platform-icon-${visiblePlatform}`}
-              key={visiblePlatform + index}
-              platform={visiblePlatform}
-              size={size}
-            />
-          ))}
-        </PlatformIcons>
-      );
-    }
-
-    return (
-      <Wrapper ref={ref} className={className} size={size}>
-        {renderContent()}
-      </Wrapper>
-    );
-  }
-);
+  return (
+    <Wrapper ref={ref} className={className} size={size}>
+      {content}
+    </Wrapper>
+  );
+}
 
 function getOverlapWidth(size: number) {
   return Math.round(size / 4);
 }
 
-const commonStyles = ({theme}: {theme: Theme}) => css`
-  cursor: default;
-  border-radius: ${theme.borderRadius};
-  box-shadow: 0 0 0 1px ${theme.background};
-  :hover {
-    z-index: 1;
-  }
-`;
-
 const PlatformIcons = styled('div')`
   display: flex;
 `;
 
-const InnerWrapper = styled('div')`
-  display: flex;
-  position: relative;
-`;
-
 const StyledPlatformIcon = styled(PlatformIcon)`
-  ${p => commonStyles(p)};
-`;
-
-const Counter = styled('div')`
-  ${p => commonStyles(p)};
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  font-weight: ${p => p.theme.fontWeightBold};
-  font-size: ${p => p.theme.fontSizeExtraSmall};
-  background-color: ${p => p.theme.gray200};
-  color: ${p => p.theme.subText};
-  padding: 0 1px;
-  position: absolute;
-  right: -1px;
+  cursor: default;
+  border-radius: ${p => p.theme.radius.md};
+  /* oxlint-disable-next-line @sentry/scraps/use-semantic-token */
+  box-shadow: 0 0 0 1px ${p => p.theme.tokens.background.primary};
+  :hover {
+    z-index: 1;
+  }
+  height: ${p => p.size}px;
+  min-width: ${p => p.size}px;
 `;
 
 const Wrapper = styled('div')<WrapperProps>`
@@ -109,14 +90,5 @@ const Wrapper = styled('div')<WrapperProps>`
         margin-left: ${p.size * -1 + getOverlapWidth(p.size)}px;
       }
     `}
-  }
-
-  ${InnerWrapper} {
-    padding-right: ${p => p.size / 2 + 1}px;
-  }
-
-  ${Counter} {
-    height: ${p => p.size}px;
-    min-width: ${p => p.size}px;
   }
 `;

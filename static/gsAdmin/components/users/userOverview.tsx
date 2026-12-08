@@ -1,20 +1,20 @@
-import styled from '@emotion/styled';
+import {IconNot} from '@sentry/icons/not';
 import moment from 'moment-timezone';
 
-import {Tag} from 'sentry/components/core/badge/tag';
-import {Button} from 'sentry/components/core/button';
-import ExternalLink from 'sentry/components/links/externalLink';
-import Link from 'sentry/components/links/link';
-import {IconNot} from 'sentry/icons';
-import {t} from 'sentry/locale';
+import {Tag} from '@sentry/scraps/badge';
+import {Button} from '@sentry/scraps/button';
+import {DescriptionList} from '@sentry/scraps/descriptionList';
+import {Container, Flex} from '@sentry/scraps/layout';
+import {ExternalLink, Link} from '@sentry/scraps/link';
+import {Table} from '@sentry/scraps/table';
+
 import type {UserIdentityConfig} from 'sentry/types/auth';
 import {UserIdentityCategory, UserIdentityStatus} from 'sentry/types/auth';
 import type {InternalAppApiToken, User} from 'sentry/types/user';
-import ApiTokenRow from 'sentry/views/settings/account/apiTokenRow';
+import {API_TOKEN_COLUMNS, ApiTokenRow} from 'sentry/views/settings/account/apiTokenRow';
 
-import DetailLabel from 'admin/components/detailLabel';
-import DetailList from 'admin/components/detailList';
-import DetailsContainer from 'admin/components/detailsContainer';
+import {DetailLabel} from 'admin/components/detailLabel';
+import {DetailsContainer, DetailsHeading} from 'admin/components/detailsContainer';
 import {prettyDate} from 'admin/utils';
 
 type Props = {
@@ -39,20 +39,23 @@ function identityLabel(identity: UserIdentityConfig) {
   }
 
   let text: string;
-  if (identity.category === UserIdentityCategory.GLOBAL_IDENTITY) {
+  if (
+    identity.category === UserIdentityCategory.GLOBAL_IDENTITY ||
+    identity.category === UserIdentityCategory.GITHUB_COPILOT_IDENTITY
+  ) {
     text = identity.isLogin ? 'Global Login' : 'App Integration';
   } else if (identity.category === UserIdentityCategory.SOCIAL_IDENTITY) {
     text = 'Legacy Integration';
   } else {
-    throw new Error('Invalid category');
+    text = identity.category;
   }
   return <span style={{fontVariant: 'small-caps'}}>{text}</span>;
 }
 
-function UserOverview({
+export function UserOverview({
   user,
   identities,
-  tokens = [],
+  tokens,
   onAuthenticatorRemove,
   onIdentityDisconnect,
   revokeToken,
@@ -65,9 +68,9 @@ function UserOverview({
   return (
     <DetailsContainer>
       <div>
-        <DetailList>
+        <DescriptionList gap="md">
           <DetailLabel title="Status">
-            {user.isActive ? 'Active' : 'Disabled'}
+            {user.isSuspended ? 'Suspended' : user.isActive ? 'Active' : 'Disabled'}
           </DetailLabel>
           <DetailLabel title="Email">
             <ExternalLink href={`mailto:${user.email}`}>{user.email}</ExternalLink>
@@ -85,39 +88,41 @@ function UserOverview({
             <ExternalLink href={sentryUrl}>Sentry</ExternalLink> |{' '}
             <ExternalLink href={sendgridUrl}>SendGrid</ExternalLink>
           </DetailLabel>
-        </DetailList>
-        <h6>Admin</h6>
-        <DetailList>
+        </DescriptionList>
+        <DetailsHeading>Admin</DetailsHeading>
+        <DescriptionList gap="md">
           <DetailLabel title="Superuser" yesNo={user.isSuperuser} />
           <DetailLabel title="Staff" yesNo={user.isStaff} />
           <DetailLabel title="Permissions">
             {Array.from(user.permissions).map(p => (
-              <Tag key={p}>{p}</Tag>
+              <Tag key={p} variant="muted">
+                {p}
+              </Tag>
             ))}
           </DetailLabel>
-        </DetailList>
+        </DescriptionList>
       </div>
-      <div>
-        <h6>Identities</h6>
+      <Container minWidth={0}>
+        <DetailsHeading>Identities</DetailsHeading>
         {identities?.length ? (
-          <DetailList>
+          <DescriptionList gap="md">
             {identities.map(identity => (
               <DetailLabel key={identity.id} title={identity.provider.name}>
-                <ButtonWrapper>
+                <Flex justify="between">
                   <div>{identityLabel(identity)}</div>
                   <Button
                     icon={<IconNot />}
-                    priority="danger"
+                    variant="danger"
                     size="xs"
-                    title="Disconnect Identity"
+                    tooltipProps={{title: 'Disconnect Identity'}}
                     onClick={() => onIdentityDisconnect(identity)}
-                    aria-label={t('Disconnect Identity')}
+                    aria-label="Disconnect Identity"
                     disabled={
                       identity.status !== UserIdentityStatus.CAN_DISCONNECT &&
                       identity.category !== UserIdentityCategory.ORG_IDENTITY
                     }
                   />
-                </ButtonWrapper>
+                </Flex>
 
                 <small>{identity.name}</small>
                 <br />
@@ -130,7 +135,7 @@ function UserOverview({
                 )}
               </DetailLabel>
             ))}
-          </DetailList>
+          </DescriptionList>
         ) : (
           <p>
             <em>
@@ -138,28 +143,28 @@ function UserOverview({
             </em>
           </p>
         )}
-        <h6>Authenticators</h6>
+        <DetailsHeading>Authenticators</DetailsHeading>
         {user.authenticators?.length ? (
-          <DetailList>
+          <DescriptionList gap="md">
             {user.authenticators.map(auth => (
               <DetailLabel title={auth.type} key={auth.id}>
-                <ButtonWrapper>
+                <Flex justify="between">
                   <div>{auth.name}</div>
                   <Button
                     icon={<IconNot />}
-                    priority="danger"
+                    variant="danger"
                     size="xs"
-                    title="Remove Authenticator"
+                    tooltipProps={{title: 'Remove Authenticator'}}
                     onClick={() => onAuthenticatorRemove(auth)}
-                    aria-label={t('Remove Authenticator')}
+                    aria-label="Remove Authenticator"
                   />
-                </ButtonWrapper>
+                </Flex>
                 <small style={{color: '#999999'}}>
                   Last used {auth.dateUsed ? prettyDate(auth.dateUsed) : 'never'}
                 </small>
               </DetailLabel>
             ))}
-          </DetailList>
+          </DescriptionList>
         ) : (
           <p>
             <em>
@@ -167,20 +172,29 @@ function UserOverview({
             </em>
           </p>
         )}
-        <h6>Auth Tokens</h6>
+        <DetailsHeading>Auth Tokens</DetailsHeading>
         {tokens.length ? (
-          <ApiTokenList>
+          <Table
+            scrollable
+            columns={API_TOKEN_COLUMNS}
+            header={
+              <Table.HeaderRow>
+                <Table.HeaderCell>Token</Table.HeaderCell>
+                <Table.HeaderCell>Created On</Table.HeaderCell>
+                <Table.HeaderCell>Scopes</Table.HeaderCell>
+                <Table.HeaderCell />
+              </Table.HeaderRow>
+            }
+          >
             {tokens.map(token => (
               <ApiTokenRow
                 key={token.id}
                 token={token}
                 onRemove={revokeToken}
-                onRemoveConfirmMessage={t(
-                  "Are you sure you want to revoke this user's token? Doing so may break user's applications, and should usually only be done if the token has been leaked."
-                )}
+                onRemoveConfirmMessage="Are you sure you want to revoke this user's token? Doing so may break user's applications, and should usually only be done if the token has been leaked."
               />
             ))}
-          </ApiTokenList>
+          </Table>
         ) : (
           <p>
             <em>
@@ -188,18 +202,7 @@ function UserOverview({
             </em>
           </p>
         )}
-      </div>
+      </Container>
     </DetailsContainer>
   );
 }
-
-const ButtonWrapper = styled('div')`
-  display: flex;
-  justify-content: space-between;
-`;
-
-export default UserOverview;
-
-const ApiTokenList = styled('div')`
-  flex-direction: column;
-`;

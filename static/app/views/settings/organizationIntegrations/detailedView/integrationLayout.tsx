@@ -1,35 +1,37 @@
 import {Fragment, useMemo} from 'react';
 import styled from '@emotion/styled';
+import {IconClose} from '@sentry/icons/close';
+import {IconDocs} from '@sentry/icons/docs';
+import {IconGeneric} from '@sentry/icons/generic';
+import {IconGithub} from '@sentry/icons/github';
+import {IconProject} from '@sentry/icons/project';
 import startCase from 'lodash/startCase';
 
-import Access from 'sentry/components/acl/access';
-import {Flex} from 'sentry/components/container/flex';
-import type {AlertProps} from 'sentry/components/core/alert';
-import {Alert} from 'sentry/components/core/alert';
-import {Tag} from 'sentry/components/core/badge/tag';
-import EmptyMessage from 'sentry/components/emptyMessage';
-import ExternalLink from 'sentry/components/links/externalLink';
-import Panel from 'sentry/components/panels/panel';
-import {TabList, Tabs} from 'sentry/components/tabs';
-import {Tooltip} from 'sentry/components/tooltip';
-import {IconClose} from 'sentry/icons/iconClose';
-import {IconDocs} from 'sentry/icons/iconDocs';
-import {IconGeneric} from 'sentry/icons/iconGeneric';
-import {IconGithub} from 'sentry/icons/iconGithub';
-import {IconProject} from 'sentry/icons/iconProject';
+import type {AlertProps} from '@sentry/scraps/alert';
+import {Alert} from '@sentry/scraps/alert';
+import {Tag} from '@sentry/scraps/badge';
+import type {BreadcrumbTitleItem} from '@sentry/scraps/breadcrumbList';
+import {Flex, Stack, Grid, Container} from '@sentry/scraps/layout';
+import {ExternalLink} from '@sentry/scraps/link';
+import {singleLineRenderer} from '@sentry/scraps/markdown';
+import {Tabs} from '@sentry/scraps/tabs';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
+import {Access} from 'sentry/components/acl/access';
+import {EmptyMessage} from 'sentry/components/emptyMessage';
+import {Panel} from 'sentry/components/panels/panel';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {
   IntegrationFeature,
   IntegrationInstallationStatus,
 } from 'sentry/types/integrations';
 import {getCategories, getIntegrationFeatureGate} from 'sentry/utils/integrationUtil';
-import marked, {singleLineRenderer} from 'sentry/utils/marked';
-import useOrganization from 'sentry/utils/useOrganization';
-import {useRoutes} from 'sentry/utils/useRoutes';
-import BreadcrumbTitle from 'sentry/views/settings/components/settingsBreadcrumb/breadcrumbTitle';
-import {useIntegrationFeatures} from 'sentry/views/settings/organizationIntegrations/detailedView/useIntegrationFeatures';
-import IntegrationStatus from 'sentry/views/settings/organizationIntegrations/integrationStatus';
+import {MarkedText} from 'sentry/utils/marked/markedText';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {BreadcrumbTitle} from 'sentry/views/settings/components/settingsBreadcrumb/breadcrumbTitle';
+import {IntegrationStatus} from 'sentry/views/settings/organizationIntegrations/integrationStatus';
+
+import {useIntegrationFeatures} from './useIntegrationFeatures';
 
 export type IntegrationTab = 'overview' | 'configurations' | 'features';
 export interface AlertType extends AlertProps {
@@ -53,28 +55,30 @@ function TopSection({
 }) {
   const tags = getCategories(featureData);
   return (
-    <TopSectionWrapper>
+    <Flex justify="between">
       <Flex>
         {integrationIcon}
-        <NameContainer>
+        <Stack justify="center" align="start" paddingLeft="xl">
           <Flex align="center">
             <Name>{integrationName}</Name>
-            <StatusWrapper>
+            <Container paddingLeft="xl" marginBottom="xs">
               {installationStatus && <IntegrationStatus status={installationStatus} />}
-            </StatusWrapper>
+            </Container>
           </Flex>
           <Flex align="center">
             {tags.map(feature => (
-              <StyledTag key={feature}>{startCase(feature)}</StyledTag>
+              <StyledTag key={feature} variant="muted">
+                {startCase(feature)}
+              </StyledTag>
             ))}
           </Flex>
-        </NameContainer>
+        </Stack>
       </Flex>
       <Flex align="center">
         {addInstallButton}
         {additionalCTA}
       </Flex>
-    </TopSectionWrapper>
+    </Flex>
   );
 }
 
@@ -85,9 +89,9 @@ function IntegrationTabs({
   getTabDisplay,
 }: {
   activeTab: IntegrationTab;
-  tabs: IntegrationTab[];
+  onTabChange: (tab: IntegrationTab) => void;
+  tabs: readonly IntegrationTab[];
   getTabDisplay?: (tab: IntegrationTab) => string;
-  onTabChange?: (tab: IntegrationTab) => void;
 }) {
   // If getTabDisplay is not provided, use the tab as the display text
   const renderTab = useMemo(
@@ -95,26 +99,32 @@ function IntegrationTabs({
     [getTabDisplay]
   );
 
+  if (tabs.length <= 1) {
+    return null;
+  }
+
   return (
-    <TabsContainer>
-      <Tabs value={activeTab} onChange={onTabChange}>
+    <Tabs aria-label={t('Integration details')} value={activeTab} onChange={onTabChange}>
+      {({TabList}) => (
         <TabList>
           {tabs.map(tab => (
-            <TabList.Item key={tab}>{renderTab(tab)}</TabList.Item>
+            <TabList.Item key={tab} textValue={getTabDisplay ? getTabDisplay(tab) : tab}>
+              <Capitalized>{renderTab(tab)}</Capitalized>
+            </TabList.Item>
           ))}
         </TabList>
-      </Tabs>
-    </TabsContainer>
+      )}
+    </Tabs>
   );
 }
 
-const TabsContainer = styled('div')`
-  margin-top: ${space(2)};
-  margin-bottom: ${space(2)};
+// Requires CSS transform because of how the tab rendering works
+const Capitalized = styled('div')`
+  text-transform: capitalize;
 `;
 
 function Body({
-  integrationName,
+  title,
   alert,
   topSection,
   tabs,
@@ -122,18 +132,19 @@ function Body({
 }: {
   alert: React.ReactNode;
   content: React.ReactNode;
-  integrationName: string;
   tabs: React.ReactNode;
+  title: string | BreadcrumbTitleItem;
   topSection: React.ReactNode;
 }) {
-  const routes = useRoutes();
   return (
     <Fragment>
-      <BreadcrumbTitle routes={routes} title={integrationName} />
+      <BreadcrumbTitle title={title} />
       {alert}
-      {topSection}
-      {tabs}
-      {content}
+      <Stack gap="xl">
+        {topSection}
+        {tabs}
+        <Container>{content}</Container>
+      </Stack>
     </Fragment>
   );
 }
@@ -141,30 +152,22 @@ function Body({
 function EmptyConfigurations({action}: {action: React.ReactElement}) {
   return (
     <Panel>
-      <EmptyMessage
-        title={t("You haven't set anything up yet")}
-        description={t(
-          'But that doesn’t have to be the case for long! Add an installation to get started.'
+      <EmptyMessage title={t("You haven't set anything up yet")} action={action}>
+        {t(
+          "But that doesn't have to be the case for long! Add an installation to get started."
         )}
-        action={action}
-      />
+      </EmptyMessage>
     </Panel>
   );
 }
 
 const DisabledNotice = styled(({reason, ...p}: {reason: React.ReactNode}) => (
-  <div
-    style={{
-      display: 'flex',
-      alignItems: 'center',
-    }}
-    {...p}
-  >
-    <IconCloseCircle isCircled />
+  <div style={{display: 'flex', alignItems: 'center'}} {...p}>
+    <IconCloseCircle />
     <span>{reason}</span>
   </div>
 ))`
-  padding-top: ${space(0.5)};
+  padding-top: ${p => p.theme.space.xs};
   font-size: 0.9em;
 `;
 
@@ -218,6 +221,7 @@ function InformationCard({
   author,
   permissions = null,
   alerts = [],
+  upgradeAlert,
   resourceLinks = [],
 }: {
   description: string;
@@ -227,6 +231,7 @@ function InformationCard({
   author?: string;
   permissions?: React.ReactNode;
   resourceLinks?: Array<{title: string; url: string}>;
+  upgradeAlert?: React.ReactNode;
 }) {
   const organization = useOrganization();
   const features = useIntegrationFeatures({featureData});
@@ -236,8 +241,9 @@ function InformationCard({
   return (
     <Fragment>
       <Flex align="center">
-        <FlexContainer>
-          <Description dangerouslySetInnerHTML={{__html: marked(description)}} />
+        <Container flexGrow={1}>
+          {upgradeAlert}
+          <Description text={description} />
           <FeatureList
             features={features}
             organization={organization}
@@ -246,26 +252,26 @@ function InformationCard({
           {permissions}
           {alerts.map((alert, i) => (
             <Alert.Container key={i}>
-              <Alert key={i} type={alert.type} showIcon>
+              <Alert variant={alert.variant}>
                 <span
                   dangerouslySetInnerHTML={{__html: singleLineRenderer(alert.text)}}
                 />
               </Alert>
             </Alert.Container>
           ))}
-        </FlexContainer>
+        </Container>
         <Metadata>
           {author && (
-            <AuthorInfo>
+            <Container marginBottom="2xl">
               <CreatedContainer>{t('Created By')}</CreatedContainer>
               <div>{author}</div>
-            </AuthorInfo>
+            </Container>
           )}
-          {resourceLinks.map(({title, url}) => (
-            <ExternalLinkContainer key={url}>
+          {resourceLinks.map(({title, url}, index) => (
+            <Grid align="center" gap="md" columns="max-content 1fr" key={index}>
               <ResourceIcon title={title} />
               <ExternalLink href={url}>{title}</ExternalLink>
-            </ExternalLinkContainer>
+            </Grid>
           ))}
         </Metadata>
       </Flex>
@@ -288,7 +294,7 @@ function ResourceIcon({title}: {title: string}) {
   }
 }
 
-const IntegrationLayout = {
+export const IntegrationLayout = {
   TopSection,
   Tabs: IntegrationTabs,
   Body,
@@ -299,42 +305,22 @@ const IntegrationLayout = {
   ResourceIcon,
 };
 
-export default IntegrationLayout;
-
-const TopSectionWrapper = styled('div')`
-  display: flex;
-  justify-content: space-between;
-`;
-
-const NameContainer = styled('div')`
-  display: flex;
-  align-items: flex-start;
-  flex-direction: column;
-  justify-content: center;
-  padding-left: ${space(2)};
-`;
-
 const Name = styled('div')`
-  font-weight: ${p => p.theme.fontWeightBold};
+  font-weight: ${p => p.theme.font.weight.sans.medium};
   font-size: 1.4em;
-  margin-bottom: ${space(0.5)};
-`;
-
-const StatusWrapper = styled('div')`
-  margin-bottom: ${space(0.5)};
-  padding-left: ${space(2)};
+  margin-bottom: ${p => p.theme.space.xs};
 `;
 
 const StyledTag = styled(Tag)`
   text-transform: none;
   &:not(:first-child) {
-    margin-left: ${space(0.5)};
+    margin-left: ${p => p.theme.space.xs};
   }
 `;
 
 const IconCloseCircle = styled(IconClose)`
-  color: ${p => p.theme.dangerText};
-  margin-right: ${space(1)};
+  color: ${p => p.theme.tokens.content.danger};
+  margin-right: ${p => p.theme.space.md};
 `;
 
 const DisableWrapper = styled('div')`
@@ -345,11 +331,7 @@ const DisableWrapper = styled('div')`
   align-items: center;
 `;
 
-const FlexContainer = styled('div')`
-  flex: 1;
-`;
-
-const Description = styled('div')`
+const Description = styled(MarkedText)`
   li {
     margin-bottom: 6px;
   }
@@ -359,28 +341,18 @@ const Metadata = styled('div')`
   display: grid;
   grid-auto-rows: max-content;
   grid-auto-flow: row;
-  gap: ${space(1)};
+  gap: ${p => p.theme.space.md};
   font-size: 0.9em;
-  margin-left: ${space(4)};
+  margin-left: ${p => p.theme.space['3xl']};
   margin-right: 100px;
   align-self: flex-start;
-`;
-
-const AuthorInfo = styled('div')`
-  margin-bottom: ${space(3)};
+  flex-shrink: 0;
 `;
 
 const CreatedContainer = styled('div')`
   text-transform: uppercase;
-  padding-bottom: ${space(1)};
-  color: ${p => p.theme.subText};
-  font-weight: ${p => p.theme.fontWeightBold};
+  padding-bottom: ${p => p.theme.space.md};
+  color: ${p => p.theme.tokens.content.secondary};
+  font-weight: ${p => p.theme.font.weight.sans.medium};
   font-size: 12px;
-`;
-
-const ExternalLinkContainer = styled('div')`
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: ${space(1)};
-  align-items: center;
 `;

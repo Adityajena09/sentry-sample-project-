@@ -1,16 +1,24 @@
+from __future__ import annotations
+
 from enum import StrEnum
-from typing import ClassVar, Self
+from typing import ClassVar, Self, TypedDict
 
 from django.db import models
 
 from sentry.backup.scopes import RelocationScope
-from sentry.db.models import DefaultFieldsModel, region_silo_model, sane_repr
+from sentry.db.models import DefaultFieldsModel, cell_silo_model, sane_repr
 from sentry.db.models.manager.base import BaseManager
-from sentry.workflow_engine.models import DataCondition
-from sentry.workflow_engine.models.data_condition import is_slow_condition
+from sentry.db.models.utils import is_model_attr_cached
+from sentry.workflow_engine.models.data_condition import DataConditionSnapshot
 
 
-@region_silo_model
+class DataConditionGroupSnapshot(TypedDict):
+    id: int
+    logic_type: DataConditionGroup.Type
+    conditions: list[DataConditionSnapshot]
+
+
+@cell_silo_model
 class DataConditionGroup(DefaultFieldsModel):
     """
     A data group is a way to specify a group of conditions that must be met for a workflow action to execute
@@ -39,9 +47,13 @@ class DataConditionGroup(DefaultFieldsModel):
     )
     organization = models.ForeignKey("sentry.Organization", on_delete=models.CASCADE)
 
+    def get_snapshot(self) -> DataConditionGroupSnapshot:
+        conditions = []
+        if is_model_attr_cached(self, "conditions"):
+            conditions = [cond.get_snapshot() for cond in self.conditions.all()]
 
-def get_slow_conditions(dcg: DataConditionGroup) -> list[DataCondition]:
-    """
-    Get all conditions that are considered slow for a given data condition group
-    """
-    return [condition for condition in dcg.conditions.all() if is_slow_condition(condition)]
+        return {
+            "id": self.id,
+            "logic_type": DataConditionGroup.Type(self.logic_type),
+            "conditions": conditions,
+        }

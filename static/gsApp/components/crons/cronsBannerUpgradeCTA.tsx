@@ -1,13 +1,14 @@
-import {openModal} from 'sentry/actionCreators/modal';
-import {Button, LinkButton} from 'sentry/components/core/button';
+import {Button, LinkButton} from '@sentry/scraps/button';
+import {useModal} from '@sentry/scraps/modal';
+
 import {t} from 'sentry/locale';
-import normalizeUrl from 'sentry/utils/url/normalizeUrl';
-import useApi from 'sentry/utils/useApi';
-import useOrganization from 'sentry/utils/useOrganization';
+import {normalizeUrl} from 'sentry/utils/url/normalizeUrl';
+import {useApi} from 'sentry/utils/useApi';
+import {useOrganization} from 'sentry/utils/useOrganization';
 
 import {sendUpgradeRequest} from 'getsentry/actionCreators/upsell';
 import type {Subscription} from 'getsentry/types';
-import OnDemandBudgetEditModal from 'getsentry/views/onDemandBudgets/onDemandBudgetEditModal';
+import {SpendLimitsEditModal} from 'getsentry/views/spendLimits/editModal';
 
 interface UpgradeCTAProps {
   hasBillingAccess: boolean;
@@ -20,7 +21,7 @@ export function CronsBannerUpgradeCTA({hasBillingAccess}: UpgradeCTAProps) {
   if (hasBillingAccess) {
     return (
       <LinkButton
-        href={normalizeUrl(`/settings/${organization.slug}/billing/checkout/`)}
+        href={normalizeUrl(`/checkout/${organization.slug}/`)}
         size="xs"
         analyticsEventName="Crons: Clicked Trial Banner CTA"
         analyticsEventKey="crons.clicked_trial_banner_cta"
@@ -55,20 +56,20 @@ export function CronsBannerOnDemandCTA({
   hasBillingAccess,
   subscription,
 }: OnDemandCTAProps) {
+  const {openModal} = useModal();
+
   const organization = useOrganization();
 
   const openOnDemandBudgetEditModal = () => {
     openModal(
       modalProps => (
-        <OnDemandBudgetEditModal
+        <SpendLimitsEditModal
           {...modalProps}
           subscription={subscription}
           organization={organization}
         />
       ),
-      {
-        closeEvents: 'escape-key',
-      }
+      {closeEvents: 'escape-key'}
     );
   };
 

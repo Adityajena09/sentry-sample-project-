@@ -1,68 +1,46 @@
 import {GroupFixture} from 'sentry-fixture/group';
 import {OrganizationFixture} from 'sentry-fixture/organization';
-import {RouterFixture} from 'sentry-fixture/routerFixture';
+import {ProjectFixture} from 'sentry-fixture/project';
 
-import {render, screen} from 'sentry-test/reactTestingLibrary';
+import {render, screen, userEvent} from 'sentry-test/reactTestingLibrary';
 
 import {GroupRelatedIssues} from 'sentry/views/issueDetails/groupRelatedIssues';
 
-describe('Related Issues View', function () {
-  const organization = OrganizationFixture({features: ['global-views']});
+describe('Related Issues View', () => {
+  const organization = OrganizationFixture();
   const groupId = '12345678';
   const group = GroupFixture({id: groupId});
-  const router = RouterFixture({
-    params: {groupId: group.id},
-  });
   const orgSlug = organization.slug;
   const group1 = '15';
   const group2 = '20';
-  // query=issue.id:[15,20] -> query=issue.id%3A%5B15%2C20%5D
-  const orgIssuesEndpoint = `/organizations/${orgSlug}/issues/?query=issue.id%3A%5B${group1}%2C${group2}%5D`;
+  const orgIssuesEndpoint = `/organizations/${orgSlug}/issues/`;
+  const relatedEndpoint = `/organizations/${orgSlug}/issues/${groupId}/related/`;
 
   const errorType = 'RuntimeError';
-  const onlySameRootData = {
-    type: 'same_root_cause',
-    data: [group1, group2],
-  };
-  const onlyTraceConnectedData = {
-    type: 'trace_connected',
-    data: [group1, group2],
-    meta: {
-      event_id: 'abcd',
-      trace_id: '1234',
-    },
-  };
   const issuesData = [
-    {
+    GroupFixture({
       id: group1,
       shortId: `EARTH-${group1}`,
-      project: {id: '3', name: 'Earth', slug: 'earth', platform: null},
-      type: 'error',
-      metadata: {
-        type: errorType,
-      },
-      issueCategory: 'error',
+      project: ProjectFixture({id: '3', name: 'Earth', slug: 'earth'}),
+      metadata: {type: errorType},
       lastSeen: '2024-03-15T20:15:30Z',
-    },
-    {
+    }),
+    GroupFixture({
       id: group2,
       shortId: `EARTH-${group2}`,
-      project: {id: '3', name: 'Earth', slug: 'earth', platform: null},
-      type: 'error',
-      metadata: {
-        type: errorType,
-      },
-      issueCategory: 'error',
+      project: ProjectFixture({id: '3', name: 'Earth', slug: 'earth'}),
+      metadata: {type: errorType},
       lastSeen: '2024-03-16T20:15:30Z',
-    },
+    }),
   ];
+  const sameTraceData = {
+    data: issuesData.map(issue => ({issue, relations: [{type: 'same_trace'}]})),
+    meta: {types: [{type: 'same_trace', status: 'ok', eventId: 'abcd', traceId: '1234'}]},
+  };
 
-  beforeEach(function () {
+  beforeEach(() => {
     // GroupList calls this but we don't need it for this test
-    MockApiClient.addMockResponse({
-      url: `/organizations/${orgSlug}/users/`,
-      body: {},
-    });
+    MockApiClient.addMockResponse({url: `/organizations/${orgSlug}/users/`, body: []});
     MockApiClient.addMockResponse({
       url: `/organizations/org-slug/issues/${group.id}/`,
       body: group,
@@ -74,70 +52,18 @@ describe('Related Issues View', function () {
     jest.clearAllMocks();
   });
 
-  it('renders with same root issues', async function () {
-    const sameRootIssuesMock = MockApiClient.addMockResponse({
-      url: `/issues/${groupId}/related-issues/`,
-      match: [
-        MockApiClient.matchQuery({
-          type: 'same_root_cause',
-        }),
-      ],
-      body: onlySameRootData,
-    });
-    MockApiClient.addMockResponse({
-      url: `/issues/${groupId}/related-issues/`,
-      match: [
-        MockApiClient.matchQuery({
-          type: 'trace_connected',
-        }),
-      ],
-      body: [],
-    });
-    const issuesMock = MockApiClient.addMockResponse({
-      url: orgIssuesEndpoint,
-      body: issuesData,
-    });
-
-    render(<GroupRelatedIssues group={group} />, {router, organization});
-
-    // Wait for the issues showing up on the table
-    expect(await screen.findByText(`EARTH-${group1}`)).toBeInTheDocument();
-    expect(await screen.findByText(`EARTH-${group2}`)).toBeInTheDocument();
-
-    expect(sameRootIssuesMock).toHaveBeenCalled();
-    expect(issuesMock).toHaveBeenCalled();
-    const linkButton = screen.getByRole('button', {name: /open in issues/i});
-    expect(linkButton).toHaveAttribute(
-      'href',
-      // Opening in Issues needs to include the group we are currently viewing
-      `/organizations/org-slug/issues/?project=-1&query=${encodeURIComponent(`issue.id:[${groupId},${group1},${group2}]`)}`
-    );
-  });
-
-  it('renders with trace connected issues', async function () {
-    MockApiClient.addMockResponse({
-      url: `/issues/${groupId}/related-issues/`,
-      match: [
-        MockApiClient.matchQuery({
-          type: 'same_root_cause',
-        }),
-      ],
-      body: [],
-    });
+  it('renders issues in the same trace', async () => {
     const traceIssuesMock = MockApiClient.addMockResponse({
-      url: `/issues/${groupId}/related-issues/`,
-      match: [
-        MockApiClient.matchQuery({
-          type: 'trace_connected',
-        }),
-      ],
-      body: onlyTraceConnectedData,
+      url: relatedEndpoint,
+      match: [MockApiClient.matchQuery({type: ['same_trace'], limit: 100})],
+      body: sameTraceData,
     });
     const issuesMock = MockApiClient.addMockResponse({
       url: orgIssuesEndpoint,
+      match: [MockApiClient.matchQuery({query: `issue.id:[${group1},${group2}]`})],
       body: issuesData,
     });
-    render(<GroupRelatedIssues group={group} />, {router, organization});
+    render(<GroupRelatedIssues group={group} />, {organization});
 
     // Wait for the issues showing up on the table
     expect(await screen.findByText(`EARTH-${group1}`)).toBeInTheDocument();
@@ -158,41 +84,27 @@ describe('Related Issues View', function () {
     );
   });
 
-  it('sets project id when global views is disabled', async function () {
+  it('shows an error and retries when trace search is unavailable', async () => {
     MockApiClient.addMockResponse({
-      url: `/issues/${groupId}/related-issues/`,
-      match: [
-        MockApiClient.matchQuery({
-          type: 'same_root_cause',
-          project: group.project.id,
-        }),
-      ],
-      body: [],
+      url: relatedEndpoint,
+      match: [MockApiClient.matchQuery({type: ['same_trace']})],
+      statusCode: 503,
+      body: {detail: 'Related issues are temporarily unavailable. Try again later.'},
     });
+    render(<GroupRelatedIssues group={group} />, {organization});
+
+    expect(
+      await screen.findByText('Unable to load related issues, please try again later')
+    ).toBeInTheDocument();
+
     MockApiClient.addMockResponse({
-      url: `/issues/${groupId}/related-issues/`,
-      match: [
-        MockApiClient.matchQuery({
-          type: 'trace_connected',
-          project: group.project.id,
-        }),
-      ],
-      body: onlyTraceConnectedData,
+      url: relatedEndpoint,
+      match: [MockApiClient.matchQuery({type: ['same_trace']})],
+      body: sameTraceData,
     });
-    MockApiClient.addMockResponse({
-      url: `/organizations/${orgSlug}/issues/?project=${group.project.id}&query=${encodeURIComponent(`issue.id:[${group1},${group2}]`)}`,
-      body: issuesData,
-    });
-    const noGlobalViewsOrganization = OrganizationFixture({features: []});
-    render(<GroupRelatedIssues group={group} />, {
-      router,
-      organization: noGlobalViewsOrganization,
-    });
+    MockApiClient.addMockResponse({url: orgIssuesEndpoint, body: issuesData});
+    await userEvent.click(screen.getByRole('button', {name: 'Retry'}));
+
     expect(await screen.findByText(`EARTH-${group1}`)).toBeInTheDocument();
-    const linkButton = screen.getByRole('button', {name: /open in issues/i});
-    expect(linkButton).toHaveAttribute(
-      'href',
-      `/organizations/org-slug/issues/?project=${group.project.id}&query=${encodeURIComponent('trace:1234')}`
-    );
   });
 });

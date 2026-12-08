@@ -1,88 +1,68 @@
-import styled from '@emotion/styled';
+import {IconMail} from '@sentry/icons/mail';
 import moment from 'moment-timezone';
 
-import {UserAvatar} from 'sentry/components/core/avatar/userAvatar';
-import {Tag} from 'sentry/components/core/badge/tag';
-import {LinkButton} from 'sentry/components/core/button';
-import Link from 'sentry/components/links/link';
-import {IconMail} from 'sentry/icons';
-import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import {UserAvatar} from '@sentry/scraps/avatar';
+import {Tag} from '@sentry/scraps/badge';
+import {LinkButton} from '@sentry/scraps/button';
+import {Flex} from '@sentry/scraps/layout';
+import {Link} from '@sentry/scraps/link';
+import {Table} from '@sentry/scraps/table';
 
-import ResultGrid from 'admin/components/resultGrid';
+import {ResultGrid} from 'sentry/components/resultGrid';
 
-type Props = {
-  orgId: string;
-};
+type Props = {orgId: string};
 
 const getRow = (row: any) => [
-  <td key="name">
-    <UserName>
+  <Table.RowCell key="name">
+    <Flex align="center" gap="md">
       <UserAvatar user={row} size={18} />
       <LinkButton
         external
-        priority="link"
+        variant="link"
         href={`mailto:${row.email}`}
         icon={<IconMail size="xs" />}
-        title="Send email"
-        aria-label={t('Send email')}
+        tooltipProps={{title: 'Send email'}}
+        aria-label="Send email"
       />
       {row.user ? (
         <Link to={`/_admin/users/${row.user.id}/`}>{row.email}</Link>
       ) : (
         <span>{row.email}</span>
       )}
-      {row.pending && <Tag type="warning">Invite Pending</Tag>}
-    </UserName>
-  </td>,
-  <td key="role" style={{textAlign: 'center'}}>
+      {row.pending && <Tag variant="warning">Invite Pending</Tag>}
+    </Flex>
+  </Table.RowCell>,
+  <Table.RowCell key="role" justify="center">
     {row.roleName}
-  </td>,
-  <td key="lastLogin" style={{textAlign: 'right'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="lastLogin" justify="end">
     {row.user ? moment(row.user.lastLogin).fromNow() : null}
-  </td>,
-  <td key="lastActive" style={{textAlign: 'right'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="lastActive" justify="end">
     {row.user?.lastActive ? moment(row.user.lastActive).fromNow() : null}
-  </td>,
-  <td key="created" style={{textAlign: 'right'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="created" justify="end">
     {moment(row.dateCreated).fromNow()}
-  </td>,
+  </Table.RowCell>,
 ];
 
-function CustomerMembers({orgId}: Props) {
+export function CustomerMembers({orgId}: Props) {
   return (
     <ResultGrid
       inPanel
       panelTitle="Members"
       path={`/_admin/customers/${orgId}/`}
       endpoint={`/organizations/${orgId}/members/`}
-      method="GET"
       defaultParams={{per_page: 10}}
       hasSearch
       columns={[
-        <th key="name">Member</th>,
-        <th key="role" style={{width: 150, textAlign: 'center'}}>
-          Role
-        </th>,
-        <th key="lastLogin" style={{width: 150, textAlign: 'right'}}>
-          Last Login
-        </th>,
-        <th key="lastActive" style={{width: 150, textAlign: 'right'}}>
-          Last Active
-        </th>,
-        <th key="created" style={{width: 150, textAlign: 'right'}}>
-          Created
-        </th>,
+        {key: 'name', label: 'Member'},
+        {key: 'role', label: 'Role', width: 150, align: 'center'},
+        {key: 'lastLogin', label: 'Last Login', width: 150, align: 'right'},
+        {key: 'lastActive', label: 'Last Active', width: 150, align: 'right'},
+        {key: 'created', label: 'Created', width: 150, align: 'right'},
       ]}
       columnsForRow={getRow}
     />
   );
 }
-
-const UserName = styled('div')`
-  display: flex;
-  gap: ${space(1)};
-  align-items: center;
-`;
-
-export default CustomerMembers;

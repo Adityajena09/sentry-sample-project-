@@ -1,46 +1,58 @@
 import {useState} from 'react';
 
-import ContextBlock from 'sentry/components/events/contexts/contextBlock';
-import {SegmentedControl} from 'sentry/components/segmentedControl';
+import {SegmentedControl} from '@sentry/scraps/segmentedControl';
+
+import {StructuredData} from 'sentry/components/structuredEventData';
+import {KeyValueTableCard} from 'sentry/components/tables/keyValueTable';
 import {t} from 'sentry/locale';
 import type {Event} from 'sentry/types/event';
-import {defined} from 'sentry/utils';
+import {defined} from 'sentry/utils/defined';
 import {isEmptyObject} from 'sentry/utils/object/isEmptyObject';
-import {SectionKey} from 'sentry/views/issueDetails/streamline/context';
-import {InterimSection} from 'sentry/views/issueDetails/streamline/interimSection';
-
-import {getKnownData, getKnownStructuredData} from '../contexts/utils';
+import {SectionKey} from 'sentry/views/issueDetails/context';
+import {FoldSection} from 'sentry/views/issueDetails/foldSection';
 
 import {getEventExtraDataKnownDataDetails} from './getEventExtraDataKnownDataDetails';
-import type {EventExtraData as TEventExtraData, EventExtraDataType} from './types';
+import {EventExtraDataType} from './types';
 
-type Props = {
-  event: Event;
-};
+type Props = {event: Event};
 
 export function EventExtraData({event}: Props) {
   const [raw, setRaw] = useState(false);
+  const data = event.context;
 
-  if (isEmptyObject(event.context)) {
+  if (!defined(data) || isEmptyObject(data)) {
     return null;
   }
-  let contextBlock: React.ReactNode = null;
-  if (defined(event.context)) {
-    const knownData = getKnownData<TEventExtraData, EventExtraDataType>({
-      data: event.context,
-      knownDataTypes: Object.keys(event.context),
-      meta: event._meta?.context,
-      onGetKnownDataDetails: v => getEventExtraDataKnownDataDetails(v),
-    });
-    const formattedKnownData = raw
-      ? knownData
-      : getKnownStructuredData(knownData, event._meta?.context);
-    contextBlock = <ContextBlock data={formattedKnownData} raw={raw} />;
-  }
+
+  const meta = event._meta?.context;
+  const knownData = Object.keys(data).map(key => {
+    if (key === EventExtraDataType.CRASHED_PROCESS) {
+      return {key, ...getEventExtraDataKnownDataDetails({data, type: key})};
+    }
+
+    return {key, subject: key, value: data[key]};
+  });
+
+  const contentItems = knownData.map(item => ({
+    item: raw
+      ? item
+      : {
+          ...item,
+          value: (
+            <StructuredData
+              withAnnotatedText
+              value={item.value}
+              maxDefaultDepth={2}
+              meta={meta?.[item.key]}
+            />
+          ),
+        },
+    disableFormattedData: raw,
+  }));
 
   return (
-    <InterimSection
-      type={SectionKey.EXTRA}
+    <FoldSection
+      sectionKey={SectionKey.EXTRA}
       title={t('Additional Data')}
       actions={
         <SegmentedControl
@@ -54,7 +66,7 @@ export function EventExtraData({event}: Props) {
         </SegmentedControl>
       }
     >
-      {contextBlock}
-    </InterimSection>
+      <KeyValueTableCard contentItems={contentItems} sortAlphabetically variant="label" />
+    </FoldSection>
   );
 }

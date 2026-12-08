@@ -1,83 +1,256 @@
-import {useCallback, useRef} from 'react';
-import {useNavigate} from 'react-router-dom';
-import {useTheme} from '@emotion/react';
-import styled from '@emotion/styled';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {mergeRefs} from '@react-aria/utils';
+import {IconWarning} from '@sentry/icons/warning';
 import * as Sentry from '@sentry/react';
-import type {SeriesOption, YAXisComponentOption} from 'echarts';
+import type {SeriesOption, XAXisComponentOption, YAXisComponentOption} from 'echarts';
 import type {
   TooltipFormatterCallback,
   TopLevelFormatterParams,
 } from 'echarts/types/dist/shared';
-import type EChartsReactCore from 'echarts-for-react/lib/core';
-import groupBy from 'lodash/groupBy';
-import mapValues from 'lodash/mapValues';
+import sum from 'lodash/sum';
+import unescape from 'lodash/unescape';
 
-import BaseChart from 'sentry/components/charts/baseChart';
+import type {CSS} from '@sentry/scraps/cssTypes';
+import {Container, Flex, Stack} from '@sentry/scraps/layout';
+import {useRenderToString} from '@sentry/scraps/renderToString';
+import {Text} from '@sentry/scraps/text';
+import {useResolvedTheme} from '@sentry/scraps/theme';
+
+import type {
+  AnnotationCount,
+  AnnotationItem,
+} from 'sentry/components/charts/annotations/types';
+import {useBarsPerAnnotationBucket} from 'sentry/components/charts/bands/annotationBucketSize';
+import {BAND_Y_AXIS, type BandBucket} from 'sentry/components/charts/bands/bandShapes';
+import {useBandTooltips} from 'sentry/components/charts/bands/bandTooltip';
+import {mergeChartBands} from 'sentry/components/charts/bands/mergeChartBands';
+import {useAnnotationBand} from 'sentry/components/charts/bands/useAnnotationBand';
+import {BaseChart} from 'sentry/components/charts/baseChart';
+import type {LegendItem} from 'sentry/components/charts/chartLegend';
+import {ChartLegend} from 'sentry/components/charts/chartLegend';
 import {getFormatter} from 'sentry/components/charts/components/tooltip';
-import TransparentLoadingMask from 'sentry/components/charts/transparentLoadingMask';
+import {useAnnotationMarkers} from 'sentry/components/charts/markers/useAnnotationMarkers';
+import {
+  useChartXRangeSelection,
+  type ChartXRangeSelectionProps,
+} from 'sentry/components/charts/useChartXRangeSelection';
 import {useChartZoom} from 'sentry/components/charts/useChartZoom';
 import {isChartHovered, truncationFormatter} from 'sentry/components/charts/utils';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import {getChartColorPalette} from 'sentry/constants/chartPalette';
-import type {EChartDataZoomHandler, ReactEchartsRef} from 'sentry/types/echarts';
-import {defined} from 'sentry/utils';
-import {uniq} from 'sentry/utils/array/uniq';
-import type {AggregationOutputType} from 'sentry/utils/discover/fields';
-import {type Range, RangeMap} from 'sentry/utils/number/rangeMap';
-import useOrganization from 'sentry/utils/useOrganization';
-import usePageFilters from 'sentry/utils/usePageFilters';
-import {useReleaseBubbles} from 'sentry/views/releases/releaseBubbles/useReleaseBubbles';
-import {makeReleasesPathname} from 'sentry/views/releases/utils/pathnames';
-
-import {useWidgetSyncContext} from '../../contexts/widgetSyncContext';
-import {NO_PLOTTABLE_VALUES, X_GUTTER, Y_GUTTER} from '../common/settings';
-import type {LegendSelection, Release} from '../common/types';
+import {useDroppedDataBand} from 'sentry/components/droppedData/band/useDroppedDataBand';
+import type {DroppedDataProps} from 'sentry/components/droppedData/types';
+import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
+import {t} from 'sentry/locale';
+import type {
+  EChartClickHandler,
+  EChartDataZoomHandler,
+  EChartDownplayHandler,
+  EChartHighlightHandler,
+  EChartLegendSelectChangeHandler,
+  ECharts,
+  ReactEchartsRef,
+} from 'sentry/types/echarts';
+import {escape} from 'sentry/utils';
+import {getUserTimezone} from 'sentry/utils/dates';
+import {defined} from 'sentry/utils/defined';
+import {RangeMap, type Range} from 'sentry/utils/number/rangeMap';
+import {mergeTimeRanges} from 'sentry/utils/timeSeries/mergeTimeRanges';
+import {useLocation} from 'sentry/utils/useLocation';
+import {useNavigate} from 'sentry/utils/useNavigate';
+import {useWidgetSyncContext} from 'sentry/views/dashboards/contexts/widgetSyncContext';
+import {getAxisRange, type AxisRange} from 'sentry/views/dashboards/utils/axisRange';
+import {NO_PLOTTABLE_VALUES} from 'sentry/views/dashboards/widgets/common/settings';
+import type {
+  LegendSelection,
+  Release,
+} from 'sentry/views/dashboards/widgets/common/types';
+import {WidgetLoadingPanel} from 'sentry/views/dashboards/widgets/common/widgetLoadingPanel';
+import {WidgetNoDataPanel} from 'sentry/views/dashboards/widgets/common/widgetNoDataPanel';
+import {plottablesCanBeVisualized} from 'sentry/views/dashboards/widgets/plottablesCanBeVisualized';
+import {useReleaseBubbles} from 'sentry/views/explore/releases/releaseBubbles/useReleaseBubbles';
+import {makeReleaseDrawerPathname} from 'sentry/views/explore/releases/utils/pathnames';
+import type {LoadableChartWidgetProps} from 'sentry/views/insights/common/components/widgets/types';
 
 import {formatTooltipValue} from './formatters/formatTooltipValue';
 import {formatXAxisTimestamp} from './formatters/formatXAxisTimestamp';
 import {formatYAxisValue} from './formatters/formatYAxisValue';
+import {
+  ContinuousTimeSeries,
+  isLowConfidenceDataPoint,
+} from './plottables/continuousTimeSeries';
+import {HatchAreas} from './plottables/hatchAreas';
 import type {Plottable} from './plottables/plottable';
-import {ReleaseSeries} from './releaseSeries';
-import {FALLBACK_TYPE, FALLBACK_UNIT_FOR_FIELD_TYPE} from './settings';
-import {TimeSeriesWidgetYAxis} from './timeSeriesWidgetYAxis';
+import {assignPlottablesToYAxes} from './assignPlottablesToYAxes';
+import {createReleaseSeriesOptions} from './createReleaseSeriesOptions';
+import {createTimeSeriesWidgetYAxisOptions} from './createTimeSeriesWidgetYAxisOptions';
+import {generateTimezoneAlignedTicks} from './generateTimezoneAlignedTicks';
+import {FALLBACK_TYPE} from './settings';
 
-const {error, warn, info} = Sentry._experiment_log;
+const {warn} = Sentry.logger;
 
-export interface TimeSeriesWidgetVisualizationProps {
+export interface TimeSeriesWidgetVisualizationProps extends Partial<LoadableChartWidgetProps> {
   /**
    * An array of `Plottable` objects. This can be any object that implements the `Plottable` interface.
    */
   plottables: Plottable[];
+
   /**
-  /**
-   * Disables navigating to release details when clicked
-   * TODO(billy): temporary until we implement route based nav
+   * How many releases, flag changes, and other annotations start in each chart
+   * bucket, drawn as a band under the plot that marks each bucket with
+   * annotations.
    */
-  disableReleaseNavigation?: boolean;
+  annotationCounts?: AnnotationCount[];
+
+  /**
+   * Sets the range of the Y axis.
+   *
+   * - `auto`: The Y axis starts at 0, and ends at the maximum value of the data.
+   * - `dataMin`: The Y axis starts at a round tick value at or just below the minimum value of the data, and ends at the maximum value of the data.
+   * Default: `auto`
+   */
+  axisRange?: AxisRange;
+
+  /**
+   * Reference to the chart instance
+   */
+  chartRef?: React.Ref<ReactEchartsRef>;
+  /**
+   * The props for the chart x range selection on drag.
+   */
+  chartXRangeSelection?: Partial<ChartXRangeSelectionProps>;
+
+  /**
+   * Cursor over the whole chart, in place of the pointer ECharts shows over
+   * hoverable elements.
+   */
+  cursor?: CSS['cursor'];
+
+  /**
+   * Disables drag-to-zoom, so zooming never updates the URL or page filters.
+   */
+  disableZoom?: boolean;
+
+  /**
+   * Dropped-data annotations rendered as a severity band between the plot and
+   * the x-axis line. The band is hidden when no bucket has enough dropped data to
+   * highlight. `onClick` is called when the band is clicked.
+   */
+  droppedData?: DroppedDataProps;
+
+  /**
+   * Controls rendered at the end of the legend row. They render even when the legend is hidden.
+   */
+  legendActions?: React.ReactNode;
+
   /**
    * A mapping of time series field name to boolean. If the value is `false`, the series is hidden from view
    */
   legendSelection?: LegendSelection;
+
+  /**
+   * Called with a bucket's range when it's clicked in the annotations band or
+   * on a pinned marker.
+   */
+  onAnnotationClick?: (range: BandBucket) => void;
+
   /**
    * Callback that returns an updated `LegendSelection` after a user manipulations the selection via the legend
    */
   onLegendSelectionChange?: (selection: LegendSelection) => void;
+
   /**
    * Callback that returns an updated ECharts zoom selection. If omitted, the default behavior is to update the URL with updated `start` and `end` query parameters.
    */
   onZoom?: EChartDataZoomHandler;
+
+  /**
+   * Annotations that get a marker on the plot, at the bucket they start in.
+   */
+  pinnedAnnotations?: AnnotationItem[];
+
+  ref?: React.Ref<ReactEchartsRef>;
+
   /**
    * Array of `Release` objects. If provided, they are plotted on line and area visualizations as vertical lines
    */
   releases?: Release[];
+
   /**
-   * Show releases as either lines per release or a bubble for a group of releases.
+   * Returns extra HTML to append to the tooltip's series block.
    */
-  showReleaseAs?: 'bubble' | 'line';
+  renderTooltipSeriesDetails?: (seriesNames: string[], timestamp: number) => string;
+
+  /**
+   * Marks low-confidence buckets on the plot and in the tooltip.
+   *
+   * Default: `false`
+   */
+  showConfidence?: boolean;
+
+  /**
+   * Defines the legend's visibility.
+   *
+   * - `auto`: Show the legend if there are multiple series.
+   * - `never`: Never show the legend.
+   *
+   * Default: `auto`
+   */
+  showLegend?: 'auto' | 'never' | 'always';
+
+  /**
+   * Hides the tooltip. The axis pointer still follows the cursor and
+   * highlights the hovered values.
+   */
+  showTooltip?: boolean;
+
+  /**
+   * Defines the X axis visibility. Note that hiding the X axis also hides release bubbles.
+   *
+   * - `auto`: Show the X axis.
+   * - `never`: Hide the X axis.
+   *
+   * Default: `auto`
+   */
+  showXAxis?: 'auto' | 'never';
+
+  /**
+   * Defines the Y axis visibility.
+   *
+   * - `auto`: Show the Y axis (or axes when multiple scales are used).
+   * - `never`: Hide the Y axis while keeping axes in the option so series
+   *   `yAxisIndex` references remain valid.
+   *
+   * Default: `auto`
+   */
+  showYAxis?: 'auto' | 'never';
+
+  /**
+   * Maximum number of series listed in the tooltip. When set, series are
+   * listed from the highest value to the lowest with zero values last, and the
+   * rest are summarized as "+X more".
+   */
+  tooltipLimit?: number;
+
+  /**
+   * Truncate the legend's "+n more" menu labels to the width the legend row
+   * already caps its own at, instead of letting the menu size to its content.
+   *
+   * For charts in a box narrow enough to clip the menu. A Seer embed's card is
+   * one, and the series names it charts are model-written, so the menu came out
+   * wider than the card and was cut off (CW-2052). A full-width surface has the
+   * room and should keep the untruncated names, which is the default.
+   */
+  truncateLegendMenuLabels?: boolean;
+
+  /**
+   * Smallest gap between Y axis ticks. Set it to 1 for counts, so ticks are
+   * never fractional.
+   */
+  yAxisMinInterval?: number;
 }
 
 export function TimeSeriesWidgetVisualization(props: TimeSeriesWidgetVisualizationProps) {
-  if (props.plottables.every(plottable => plottable.isEmpty)) {
+  const {ref: forwardedRef, chartRef: externalChartRef} = props;
+  if (!plottablesCanBeVisualized(props.plottables)) {
     throw new Error(NO_PLOTTABLE_VALUES);
   }
 
@@ -85,198 +258,85 @@ export function TimeSeriesWidgetVisualization(props: TimeSeriesWidgetVisualizati
   // have the same difference in `timestamp`s) even though this is rare, since
   // the backend zerofills the data
 
-  const chartRef = useRef<EChartsReactCore | null>(null);
-  const {register: registerWithWidgetSyncContext} = useWidgetSyncContext();
+  const chartRef = useRef<ReactEchartsRef | null>(null);
+  const connectChartRef = useCallback((e: ReactEchartsRef | null) => {
+    chartRef.current = e;
+  }, []);
+  const unregisterRef = useRef<(() => void) | null>(null);
+  const {register: registerWithWidgetSyncContext, groupName} = useWidgetSyncContext();
+
+  useEffect(() => {
+    return () => {
+      unregisterRef.current?.();
+    };
+  }, []);
 
   const pageFilters = usePageFilters();
-  const {start, end, period, utc} = pageFilters.selection.datetime;
+  const {start, end, period, utc} =
+    props.pageFilters?.datetime || pageFilters.selection.datetime;
 
-  const theme = useTheme();
-  const organization = useOrganization();
+  const theme = useResolvedTheme();
+  const renderToString = useRenderToString();
   const navigate = useNavigate();
+  const location = useLocation();
   const hasReleaseBubbles =
-    organization.features.includes('release-bubbles-ui') &&
-    props.showReleaseAs === 'bubble';
+    props.showReleaseAs !== 'none' && props.showReleaseAs === 'bubble';
 
-  // find min/max timestamp of *all* timeSeries
-  const allBoundaries = props.plottables
-    .flatMap(plottable => [plottable.start, plottable.end])
-    .toSorted();
-  const earliestTimeStamp = allBoundaries.at(0);
-  const latestTimeStamp = allBoundaries.at(-1);
+  // Local legend selection state used when the parent doesn't manage it
+  const [localLegendSelection, setLocalLegendSelection] = useState<
+    Record<string, boolean>
+  >({});
+  const legendSelection = props.legendSelection ?? localLegendSelection;
+  const {onLegendSelectionChange} = props;
+  const handleLegendSelectionChange = useCallback(
+    (selection: Record<string, boolean>) => {
+      setLocalLegendSelection(selection);
+      onLegendSelectionChange?.(selection);
+    },
+    [onLegendSelectionChange]
+  );
 
   const {
-    connectReleaseBubbleChartRef,
-    releaseBubbleEventHandlers,
-    releaseBubbleSeries,
-    releaseBubbleXAxis,
-    releaseBubbleGrid,
-  } = useReleaseBubbles({
-    chartRenderer: ({start: trimStart, end: trimEnd}) => {
-      return (
-        <TimeSeriesWidgetVisualization
-          {...props}
-          disableReleaseNavigation
-          plottables={props.plottables.map(plottable =>
-            plottable.constrain(trimStart, trimEnd)
-          )}
-          showReleaseAs="line"
-        />
-      );
-    },
-    minTime: earliestTimeStamp ? new Date(earliestTimeStamp).getTime() : undefined,
-    maxTime: latestTimeStamp ? new Date(latestTimeStamp).getTime() : undefined,
-    releases: hasReleaseBubbles
-      ? props.releases?.map(({timestamp, version}) => ({date: timestamp, version}))
-      : [],
+    onDataZoom,
+    onChartReady: onChartReadyZoom,
+    ...chartZoomProps
+  } = useChartZoom({disabled: props.disableZoom, saveOnZoom: true});
+
+  const {brush, onBrushEnd, onBrushStart, toolBox, ActionMenu} = useChartXRangeSelection({
+    chartRef,
+    deps: [props.plottables],
+    disabled: true,
+    chartsGroupName: groupName,
+    ...props.chartXRangeSelection,
   });
 
-  const releaseSeries = props.releases
-    ? hasReleaseBubbles
-      ? releaseBubbleSeries
-      : ReleaseSeries(
-          theme,
-          props.releases,
-          function onReleaseClick(release: Release) {
-            if (props.disableReleaseNavigation) {
-              return;
-            }
-            navigate(
-              makeReleasesPathname({
-                organization,
-                path: `/${encodeURIComponent(release.version)}/`,
-              })
-            );
-          },
-          utc ?? false
-        )
-    : null;
+  // Partition plottables across left/right Y axes by data type. Shared with
+  // the Slack dashboards-widget unfurl chart so unfurls render multi-aggregate
+  // widgets (e.g. `count` + `avg(duration)`) the same way the UI does.
+  const {leftYAxisType, rightYAxisType, unitForType, getYAxisPosition} =
+    assignPlottablesToYAxes(props.plottables);
 
-  const hasReleaseBubblesSeries = hasReleaseBubbles && releaseSeries;
+  const axisRangeProp = getAxisRange(props.axisRange) ?? 'auto';
 
-  const handleChartRef = useCallback(
-    (e: ReactEchartsRef) => {
-      chartRef.current = e;
-
-      if (!e?.getEchartsInstance) {
-        return;
-      }
-
-      const echartsInstance = e.getEchartsInstance();
-      registerWithWidgetSyncContext(echartsInstance);
-
-      if (hasReleaseBubblesSeries) {
-        connectReleaseBubbleChartRef(e);
-      }
-    },
-    [hasReleaseBubblesSeries, connectReleaseBubbleChartRef, registerWithWidgetSyncContext]
-  );
-
-  const chartZoomProps = useChartZoom({
-    saveOnZoom: true,
-  });
-
-  const plottablesByType = groupBy(props.plottables, plottable => plottable.dataType);
-
-  // Count up the field types of all the plottables
-  const fieldTypeCounts = mapValues(plottablesByType, plottables => plottables.length);
-
-  // Sort the field types by how many plottables use each one
-  const axisTypes = Object.keys(fieldTypeCounts)
-    .toSorted(
-      // `dataTypes` is extracted from `dataTypeCounts`, so the counts are guaranteed to exist
-      (a, b) => fieldTypeCounts[b]! - fieldTypeCounts[a]!
-    )
-    .filter(axisType => !!axisType); // `TimeSeries` allows for a `null` data type , though it's not likely
-
-  // Partition the types between the two axes
-  let leftYAxisDataTypes: string[] = [];
-  let rightYAxisDataTypes: string[] = [];
-
-  if (axisTypes.length === 1) {
-    // The simplest case, there is just one type. Assign it to the left axis
-    leftYAxisDataTypes = axisTypes;
-  } else if (axisTypes.length === 2) {
-    // Also a simple case. If there are only two types, split them evenly
-    leftYAxisDataTypes = axisTypes.slice(0, 1);
-    rightYAxisDataTypes = axisTypes.slice(1, 2);
-  } else if (axisTypes.length > 2 && axisTypes.at(0) === FALLBACK_TYPE) {
-    // There are multiple types, and the most popular one is the fallback. Don't
-    // bother creating a second fallback axis, plot everything on the left
-    leftYAxisDataTypes = axisTypes;
-  } else {
-    // There are multiple types. Assign the most popular type to the left axis,
-    // the rest to the right axis
-    leftYAxisDataTypes = axisTypes.slice(0, 1);
-    rightYAxisDataTypes = axisTypes.slice(1);
-  }
-
-  // The left Y axis might be responsible for 1 or more types. If there's just
-  // one, use that type. If it's responsible for more than 1 type, use the
-  // fallback type
-  const leftYAxisType =
-    leftYAxisDataTypes.length === 1 ? leftYAxisDataTypes.at(0)! : FALLBACK_TYPE;
-
-  // The right Y axis might be responsible for 0, 1, or more types. If there are
-  // none, don't set a type at all. If there is 1, use that type. If there are
-  // two or more, use fallback type
-  const rightYAxisType =
-    rightYAxisDataTypes.length === 0
-      ? undefined
-      : rightYAxisDataTypes.length === 1
-        ? rightYAxisDataTypes.at(0)
-        : FALLBACK_TYPE;
-
-  if (axisTypes.length > 0) {
-    info('`TimeSeriesWidgetVisualization` assigned axes', {
-      labels: props.plottables.map(plottable => plottable.label),
-      types: props.plottables.map(plottable => plottable.dataType),
-      units: props.plottables.map(plottable => plottable.dataUnit),
-      leftYAxisDataTypes,
-      rightYAxisDataTypes,
-      leftYAxisType,
-      rightYAxisType,
-    });
-  }
-
-  // Create a map of used units by plottable data type
-  const unitsByType = mapValues(plottablesByType, plottables =>
-    uniq(plottables.map(plottable => plottable.dataUnit))
-  );
-
-  // Narrow down to just one unit for each plottable data type
-  const unitForType = mapValues(unitsByType, (relevantUnits, type) => {
-    if (relevantUnits.length === 1) {
-      // All plottables of this type have the same unit
-      return relevantUnits[0]!;
-    }
-
-    if (relevantUnits.length === 0) {
-      // None of the plottables of this type supplied a unit
-      return FALLBACK_UNIT_FOR_FIELD_TYPE[type as AggregationOutputType];
-    }
-
-    // Plottables of this type has mismatched units. Return a fallback. It
-    // would also be acceptable to return the unit of the _first_ plottable,
-    // probably
-    return FALLBACK_UNIT_FOR_FIELD_TYPE[type as AggregationOutputType];
-  });
-
-  const leftYAxis: YAXisComponentOption = TimeSeriesWidgetYAxis(
+  const leftYAxis = createTimeSeriesWidgetYAxisOptions(
     {
       axisLabel: {
+        hideOverlap: true,
         formatter: (value: number) =>
           formatYAxisValue(value, leftYAxisType, unitForType[leftYAxisType] ?? undefined),
       },
       position: 'left',
+      minInterval: props.yAxisMinInterval,
     },
-    leftYAxisType
+    leftYAxisType,
+    axisRangeProp
   );
 
-  const rightYAxis: YAXisComponentOption | undefined = rightYAxisType
-    ? TimeSeriesWidgetYAxis(
+  const rightYAxis = rightYAxisType
+    ? createTimeSeriesWidgetYAxisOptions(
         {
           axisLabel: {
+            hideOverlap: true,
             formatter: (value: number) =>
               formatYAxisValue(
                 value,
@@ -285,18 +345,24 @@ export function TimeSeriesWidgetVisualization(props: TimeSeriesWidgetVisualizati
               ),
           },
           position: 'right',
+          minInterval: props.yAxisMinInterval,
         },
-        rightYAxisType
+        rightYAxisType,
+        axisRangeProp
       )
     : undefined;
 
   // Set up a fallback palette for any plottable without a color
   const paletteSize = props.plottables.filter(plottable => plottable.needsColor).length;
 
-  const palette =
-    paletteSize > 0
-      ? getChartColorPalette(paletteSize - 2) // -2 because getColorPalette artificially adds 1, I'm not sure why
-      : [];
+  const palette = useMemo(
+    () => (paletteSize > 0 ? theme.chart.getColorPalette(paletteSize - 1) : []),
+    [paletteSize, theme.chart]
+  );
+
+  const plottablesByName = Object.fromEntries(
+    props.plottables.map(plottable => [plottable.name, plottable])
+  );
 
   // Create tooltip formatter
   const formatTooltip: TooltipFormatterCallback<TopLevelFormatterParams> = (
@@ -316,29 +382,72 @@ export function TimeSeriesWidgetVisualization(props: TimeSeriesWidgetVisualizati
       // have the same name. The two series overlap at one point on the chart,
       // to create a continuous line. This code prevents both series from
       // showing up on the tooltip
-      const uniqueSeries = new Set<string>();
+      const uniqueSeries = new Set<string | undefined>();
 
       deDupedParams = params.filter(param => {
+        // When a chart re-renders while its tooltip is open, ECharts replays the
+        // pre-render data indices against the new data. A shrunk series leaves
+        // the index past the end, so the param has no data tuple to read
+        if (!Array.isArray(param.value)) {
+          return false;
+        }
+
         // Filter null values from tooltip
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
         if (param.value[1] === null) {
           return false;
         }
 
-        // @ts-expect-error TS(2345): Argument of type 'string | undefined' is not assig... Remove this comment to see the full error message
         if (uniqueSeries.has(param.seriesName)) {
           return false;
         }
 
-        // @ts-expect-error TS(2345): Argument of type 'string | undefined' is not assig... Remove this comment to see the full error message
         uniqueSeries.add(param.seriesName);
         return true;
       });
+
+      // A shrunk series makes every replayed index stale, so nothing survives
+      // the filter. `getFormatter` reads the tooltip timestamp off the first
+      // series, so hand it an empty list and it throws
+      if (deDupedParams.length === 0) {
+        return '';
+      }
     }
 
     return getFormatter({
       isGroupedByDate: true,
       showTimeInTooltip: true,
+      nameFormatter: function (seriesName, nameFormatterParams) {
+        if (!nameFormatterParams) {
+          return seriesName;
+        }
+
+        if (
+          nameFormatterParams.seriesType === 'scatter' &&
+          Array.isArray(nameFormatterParams.data)
+        ) {
+          // For scatter series, the third point in the `data` array should be the sample's ID
+          const sampleId = nameFormatterParams.data.at(2);
+          return defined(sampleId) ? sampleId.toString() : seriesName;
+        }
+
+        // seriesName may be HTML-escaped, so we need to unescape it before looking up the alias
+        // to ensure the lookup works correctly for series with characters that are escaped.
+        const plottable = plottablesByName[unescape(seriesName)];
+        const alias = plottable?.label;
+        if (alias) {
+          // The alias value comes from `plottable.label` and is not
+          // HTML-escaped. Escape it for safe insertion into raw HTML
+          // tooltip strings.
+          const label = escape(truncationFormatter(alias, true, false));
+          return plottable.labelSuffix
+            ? `${label}<span style="color: ${theme.tokens.content.secondary}"> · ${escape(plottable.labelSuffix)}</span>`
+            : label;
+        }
+        // `seriesName` is already HTML-escaped by `getFormatter`, so
+        // skip escaping to avoid double-encoding (e.g., `>` → `&gt;`
+        // → `&amp;gt;`).
+        return truncationFormatter(seriesName, true, false);
+      },
       valueFormatter: function (value, _field, valueFormatterParams) {
         // Use the series to figure out the corresponding `Plottable`, and get the field type. From that, use whichever unit we chose for that field type.
 
@@ -362,21 +471,293 @@ export function TimeSeriesWidgetVisualization(props: TimeSeriesWidgetVisualizati
 
         const fieldType = correspondingPlottable?.dataType ?? FALLBACK_TYPE;
 
-        return formatTooltipValue(value, fieldType, unitForType[fieldType] ?? undefined);
+        const formattedValue = formatTooltipValue(
+          value,
+          fieldType,
+          unitForType[fieldType] ?? undefined
+        );
+
+        if (props.showConfidence && isLowConfidenceDataPoint(valueFormatterParams.data)) {
+          return renderToString(
+            // Trimming the text box, or laying the icon out in a flex row, moves
+            // the value's baseline and makes the row taller than its neighbours
+            <Text variant="inherit" wrap="nowrap" trim={false}>
+              <IconWarning size="xs" aria-hidden style={{verticalAlign: '-0.125em'}} />{' '}
+              {formattedValue}
+            </Text>
+          );
+        }
+
+        return escape(formattedValue);
       },
-      truncate: true,
+      renderHeader: seriesParams =>
+        props.showConfidence &&
+        seriesParams.some(param => isLowConfidenceDataPoint(param.data))
+          ? renderToString(
+              <Flex
+                className="tooltip-header"
+                align="center"
+                gap="sm"
+                background="secondary"
+                borderBottomColor="secondary"
+                padding="md xl"
+              >
+                <IconWarning size="xs" variant="muted" aria-hidden />
+                <Text size="sm" variant="muted">
+                  {t('Low confidence')}
+                </Text>
+              </Flex>
+            )
+          : '',
+      renderSeriesDetails: props.renderTooltipSeriesDetails,
+      limit: props.tooltipLimit,
+      truncate: false,
       utc: utc ?? false,
     })(deDupedParams, asyncTicket);
   };
 
   const yAxes: YAXisComponentOption[] = [leftYAxis, rightYAxis].filter(axis => !!axis);
 
+  // find min/max timestamp of *all* timeSeries. Drop null boundaries from
+  // non-time-bounded plottables (e.g. `Thresholds`) so they cannot become
+  // `latestTimeStamp`, leaving release bubbles with no `maxTime` to bucket.
+  // Find the bounds in one pass rather than sorting all boundaries.
+  const [earliestTimeStamp, latestTimeStamp] = useMemo(() => {
+    let earliest: number | undefined;
+    let latest: number | undefined;
+    for (const plottable of props.plottables) {
+      for (const timestamp of [plottable.start, plottable.end]) {
+        if (defined(timestamp)) {
+          earliest = earliest === undefined ? timestamp : Math.min(earliest, timestamp);
+          latest = latest === undefined ? timestamp : Math.max(latest, timestamp);
+        }
+      }
+    }
+    return [earliest, latest] as const;
+  }, [props.plottables]);
+  const bubbleReleases = useMemo(
+    () =>
+      hasReleaseBubbles
+        ? props.releases?.map(({timestamp, version}) => ({date: timestamp, version}))
+        : [],
+    [hasReleaseBubbles, props.releases]
+  );
+
+  const {
+    connectReleaseBubbleChartRef,
+    releaseBubbleSeries,
+    releaseBubbleXAxis,
+    releaseBubbleGrid,
+    releaseBubbleYAxis,
+  } = useReleaseBubbles({
+    chartId: props.id,
+    minTime: earliestTimeStamp,
+    maxTime: latestTimeStamp,
+    releases: bubbleReleases,
+    legendSelected: true,
+    yAxisIndex: yAxes.length,
+  });
+
+  if (releaseBubbleYAxis) {
+    yAxes.push(releaseBubbleYAxis);
+  }
+
+  // `useReleaseBubbles` returns an empty object when there are no bubbles to draw.
+  const releaseBubblesHeight =
+    'offset' in releaseBubbleXAxis ? releaseBubbleXAxis.offset : 0;
+  const releaseGridBottom = 'bottom' in releaseBubbleGrid ? releaseBubbleGrid.bottom : 0;
+
+  const hasAnnotations =
+    (props.annotationCounts?.length ?? 0) > 0 ||
+    (props.pinnedAnnotations?.length ?? 0) > 0;
+  const bandBuckets = useMemo(
+    () => (hasAnnotations ? getBandBuckets(props.plottables) : []),
+    [hasAnnotations, props.plottables]
+  );
+  const chartContainerRef = useRef<HTMLDivElement>(null);
+  const barsPerAnnotationBucket = useBarsPerAnnotationBucket(
+    chartContainerRef,
+    bandBuckets.length
+  );
+  const annotationBand = useAnnotationBand({
+    buckets: bandBuckets,
+    barsPerBucket: barsPerAnnotationBucket,
+    counts: props.annotationCounts,
+    onClick: props.onAnnotationClick,
+  });
+  const annotationMarkers = useAnnotationMarkers({
+    buckets: bandBuckets,
+    chartRef,
+    items: props.pinnedAnnotations,
+    onClick: props.onAnnotationClick,
+    utc,
+  });
+  const annotationMarkerSeries = annotationMarkers
+    ? {...annotationMarkers.series, yAxisIndex: yAxes.length}
+    : null;
+  if (annotationMarkerSeries) {
+    yAxes.push(BAND_Y_AXIS);
+  }
+
+  const droppedDataBand = useDroppedDataBand({droppedData: props.droppedData});
+  const bands = useBandTooltips([droppedDataBand, annotationBand], {chartRef, utc});
+
+  const showYAxisProp = props.showYAxis ?? 'auto';
+  const showYAxis = showYAxisProp === 'auto';
+
+  const releaseSeries =
+    props.releases && props.showReleaseAs !== 'none'
+      ? hasReleaseBubbles
+        ? releaseBubbleSeries
+        : createReleaseSeriesOptions(
+            theme,
+            props.releases,
+            function onReleaseClick(release: Release) {
+              navigate(
+                makeReleaseDrawerPathname({
+                  location,
+                  release: release.version,
+                  source: 'time-series-widget',
+                })
+              );
+            },
+            utc ?? false
+          )
+      : null;
+
+  const handleChartRef = useCallback(
+    (e: ReactEchartsRef | null) => {
+      connectReleaseBubbleChartRef(e);
+      if (!e?.getEchartsInstance) {
+        return;
+      }
+
+      for (const plottable of props.plottables) {
+        plottable.handleChartRef?.(e);
+      }
+    },
+    [connectReleaseBubbleChartRef, props.plottables]
+  );
+
+  const mergedChartRef = useMemo(
+    () => mergeRefs(forwardedRef, externalChartRef, connectChartRef, handleChartRef),
+    [forwardedRef, externalChartRef, connectChartRef, handleChartRef]
+  );
+
+  const handleLegendSelectChanged = useCallback<EChartLegendSelectChangeHandler>(
+    event => {
+      handleLegendSelectionChange(event.selected);
+    },
+    [handleLegendSelectionChange]
+  );
+
+  const {cursor} = props;
+  const handleChartReady = useCallback(
+    (instance: ECharts) => {
+      onChartReadyZoom(instance);
+      unregisterRef.current?.();
+      unregisterRef.current = registerWithWidgetSyncContext(instance);
+      if (cursor) {
+        const zr = instance.getZr();
+        zr.on('mousemove', () => zr.setCursorStyle(cursor));
+      }
+    },
+    [onChartReadyZoom, registerWithWidgetSyncContext, cursor]
+  );
+
+  const showXAxisProp = props.showXAxis ?? 'auto';
+  const showXAxis = showXAxisProp === 'auto';
+
+  const timezone = utc ? 'UTC' : getUserTimezone();
+  const customTicks = useMemo(() => {
+    if (earliestTimeStamp === undefined || latestTimeStamp === undefined) {
+      return;
+    }
+    return generateTimezoneAlignedTicks(
+      earliestTimeStamp,
+      latestTimeStamp,
+      X_AXIS_SPLIT_NUMBER,
+      timezone
+    );
+  }, [earliestTimeStamp, latestTimeStamp, timezone]);
+
+  const hasCustomTicks = customTicks && customTicks.length > 0;
+
+  const xAxis = showXAxis
+    ? {
+        animation: false,
+        type: 'value' as const,
+        min: 'dataMin' as const,
+        max: 'dataMax' as const,
+        axisLabel: {
+          padding: [0, 10, 0, 10],
+          formatter: (value: number) => {
+            return formatXAxisTimestamp(value, timezone);
+          },
+          ...(hasCustomTicks
+            ? // With `customValues`, `showMinLabel`/`showMaxLabel` govern the
+              // first and last custom tick. ECharts auto-hides them when it
+              // thinks they'd clip at the axis edge, so force both on.
+              {customValues: customTicks, showMinLabel: true, showMaxLabel: true}
+            : {}),
+        },
+        axisTick: {show: true, ...(hasCustomTicks ? {customValues: customTicks} : {})},
+        // When customValues are provided, suppress auto-tick generation
+        // so ECharts only renders our timezone-aligned ticks.
+        splitNumber: hasCustomTicks ? 0 : X_AXIS_SPLIT_NUMBER,
+        axisLine: {onZero: releaseBubblesHeight === 0},
+        offset: releaseBubblesHeight,
+      }
+    : HIDDEN_AXIS;
+
+  // Hiding the X axis removes all chart elements under the X axis line. This
+  // will cut off the bottom of the lowest Y axis label. To create space for
+  // that label, add some grid padding.
+  const xAxisGrid = showXAxis ? {} : {bottom: 5};
+
+  // Release bubbles are toggled from outside the chart (e.g., a dashboard
+  // widget's Layers menu), so only release lines get a legend item.
+  const releaseLegendSeries = hasReleaseBubbles ? null : releaseSeries;
+
   let visibleSeriesCount = props.plottables.length;
-  if (releaseSeries) {
+  if (releaseLegendSeries) {
     visibleSeriesCount += 1;
   }
 
-  const showLegend = visibleSeriesCount > 1;
+  const showLegendProp = props.showLegend ?? 'auto';
+  const showLegend =
+    (showLegendProp !== 'never' && visibleSeriesCount > 1) || showLegendProp === 'always';
+
+  const thresholdMaxOffset = 10;
+
+  const lowConfidenceAreas = props.showConfidence
+    ? new HatchAreas(
+        mergeTimeRanges(
+          props.plottables
+            // Series hidden from the legend don't mark their low confidence data
+            .filter(plottable => !showLegend || legendSelection[plottable.name] !== false)
+            .flatMap(plottable =>
+              plottable instanceof ContinuousTimeSeries
+                ? plottable.lowConfidenceRanges
+                : []
+            )
+        ),
+        {
+          name: LOW_CONFIDENCE_AREAS_NAME,
+          color: theme.tokens.background.tertiary,
+          fadeColor: theme.tokens.background.primary,
+          // The first plottable's type always gets the left axis
+          dataType: props.plottables[0]?.dataType ?? FALLBACK_TYPE,
+        }
+      )
+    : null;
+
+  // Plottables the chart creates itself go last, so they stay out of the
+  // legend and the Y axis assignment, which only read `props.plottables`
+  const plottables: Plottable[] =
+    lowConfidenceAreas && !lowConfidenceAreas.isEmpty
+      ? [...props.plottables, lowConfidenceAreas]
+      : props.plottables;
 
   // Keep track of which `Series[]` indexes correspond to which `Plottable` so
   // we can look up the types in the tooltip. We need this so we can find the
@@ -387,9 +768,15 @@ export function TimeSeriesWidgetVisualization(props: TimeSeriesWidgetVisualizati
   let seriesIndex = 0;
   const seriesIndexToPlottableMapRanges: Array<Range<Plottable>> = [];
 
+  const dataBounds =
+    defined(earliestTimeStamp) && defined(latestTimeStamp)
+      ? {start: earliestTimeStamp, end: latestTimeStamp}
+      : undefined;
+
   // Keep track of what color in the chosen palette we're assigning
   let seriesColorIndex = 0;
-  const series: SeriesOption[] = props.plottables.flatMap(plottable => {
+  const seriesFromPlottables: SeriesOption[] = [];
+  for (const plottable of plottables) {
     let color: string | undefined;
 
     if (plottable.needsColor) {
@@ -398,37 +785,14 @@ export function TimeSeriesWidgetVisualization(props: TimeSeriesWidgetVisualizati
       seriesColorIndex += 1;
     }
 
-    let yAxisPosition: 'left' | 'right' = 'left';
-
-    if (leftYAxisDataTypes.includes(plottable.dataType)) {
-      // This plottable is assigned to the left axis
-      yAxisPosition = 'left';
-    } else if (rightYAxisDataTypes.includes(plottable.dataType)) {
-      // This plottable is assigned to the right axis
-      yAxisPosition = 'right';
-    } else {
-      // This plottable's type isn't assignned to either axis! Mysterious.
-      // There's no graceful way to handle this.
-      Sentry.withScope(scope => {
-        const message =
-          '`TimeSeriesWidgetVisualization` Could not assign Plottable to an axis';
-
-        scope.setFingerprint(['could-not-assign-plottable-to-an-axis']);
-        Sentry.captureException(new Error(message));
-
-        error(message, {
-          dataType: plottable.dataType,
-          leftAxisType: leftYAxisType,
-          rightAxisType: rightYAxisType,
-        });
-      });
-    }
-
     // TODO: Type checking would be welcome here, but `plottingOptions` is unknown, since it depends on the implementation of the `Plottable` interface
     const seriesOfPlottable = plottable.toSeries({
       color,
-      yAxisPosition,
+      yAxisPosition: getYAxisPosition(plottable),
       unit: unitForType[plottable.dataType ?? FALLBACK_TYPE],
+      theme,
+      maxOffset: thresholdMaxOffset,
+      bounds: dataBounds,
     });
 
     seriesIndexToPlottableMapRanges.push({
@@ -438,111 +802,245 @@ export function TimeSeriesWidgetVisualization(props: TimeSeriesWidgetVisualizati
     });
     seriesIndex += seriesOfPlottable.length;
 
-    return seriesOfPlottable;
-  });
+    seriesFromPlottables.push(...seriesOfPlottable);
+  }
 
   const seriesIndexToPlottableRangeMap = new RangeMap<Plottable>(
     seriesIndexToPlottableMapRanges
   );
 
-  return (
-    <BaseChart
-      ref={handleChartRef}
-      {...releaseBubbleEventHandlers}
-      autoHeightResize
-      series={[...series, releaseSeries].filter(defined)}
-      grid={{
+  // Build legend items by extracting colors from the generated ECharts
+  // series. This is the single source of truth for color — we avoid
+  // re-deriving palette assignments so legend swatches can never diverge
+  // from the actual chart series. Some plottables (e.g. Samples) use a
+  // callback function for itemStyle.color; in that case we fall back to
+  // a neutral theme color for the legend swatch.
+  const chartLegendItems: LegendItem[] = props.plottables.map(plottable => {
+    const series = seriesFromPlottables.find(s => s.name === plottable.name);
+    const seriesColor =
+      (series as {color?: unknown})?.color ??
+      (series as {itemStyle?: {color?: unknown}})?.itemStyle?.color;
+    const color = typeof seriesColor === 'string' ? seriesColor : theme.colors.gray300;
+    return {
+      name: plottable.name,
+      label: plottable.label,
+      suffix: plottable.labelSuffix,
+      color,
+    };
+  });
+
+  if (releaseLegendSeries) {
+    const releaseName =
+      typeof releaseLegendSeries.name === 'string' ? releaseLegendSeries.name : '';
+    const releaseColor =
+      typeof releaseLegendSeries.color === 'string' ? releaseLegendSeries.color : '';
+    chartLegendItems.push({name: releaseName, label: releaseName, color: releaseColor});
+  }
+
+  // ECharts needs every known legend item to be present in the selection state.
+  // This ensures that when the legend is clicked, none of the series are permanently hidden.
+  const normalizedLegendSelection = chartLegendItems.reduce<Record<string, boolean>>(
+    (acc, item) => {
+      acc[item.name] = !showLegend || legendSelection[item.name] !== false;
+      return acc;
+    },
+    {}
+  );
+
+  const allSeries = [
+    ...seriesFromPlottables,
+    releaseSeries,
+    annotationMarkerSeries,
+  ].filter(defined);
+
+  const runHandler = (
+    batch: {dataIndex: number; seriesIndex?: number},
+    handlerName: 'onClick' | 'onHighlight' | 'onDownplay'
+  ): void => {
+    if (batch.seriesIndex === undefined) {
+      return;
+    }
+
+    const affectedRange = seriesIndexToPlottableRangeMap.getRange(batch.seriesIndex);
+    const affectedPlottable = affectedRange?.value;
+
+    if (
+      !defined(affectedRange) ||
+      !defined(affectedPlottable) ||
+      !defined(affectedPlottable[handlerName])
+    ) {
+      return;
+    }
+
+    affectedPlottable[handlerName](
+      getPlottableEventDataIndex(allSeries, batch, affectedRange)
+    );
+  };
+
+  const handleClick: EChartClickHandler = event => {
+    if (annotationMarkers && event.seriesId === annotationMarkers.series.id) {
+      annotationMarkers.onClick(event.dataIndex);
+      return;
+    }
+    runHandler(event, 'onClick');
+  };
+
+  const handleHighlight: EChartHighlightHandler = event => {
+    // Unlike click events, highlights happen to potentially more than one
+    // series at a time. We have to iterate each item in the batch
+    for (const batch of event.batch ?? []) {
+      runHandler(batch, 'onHighlight');
+    }
+  };
+
+  const handleDownplay: EChartDownplayHandler = event => {
+    // Unlike click events, downplays happen to potentially more than one
+    // series at a time. We have to iterate each item in the batch
+    for (const batch of event.batch ?? []) {
+      // Downplay events sometimes trigger for the entire series, rather than
+      // for individual points. We are ignoring these. It's not clear why or
+      // when they are called, but they appear to be redundant.
+      if (defined(batch.dataIndex) && defined(batch.seriesIndex)) {
+        runHandler(batch, 'onDownplay');
+      }
+    }
+  };
+
+  const band = mergeChartBands(
+    {
+      grid: {
         // NOTE: Adding a few pixels of left padding prevents ECharts from
         // incorrectly truncating long labels. See
         // https://github.com/apache/echarts/issues/15562
         left: 2,
-        top: showLegend ? 25 : 10,
+        top: 10,
         right: 8,
-        bottom: 0,
+        bottom: releaseGridBottom,
         containLabel: true,
-        ...releaseBubbleGrid,
-      }}
-      legend={
-        showLegend
-          ? {
-              top: 0,
-              left: 0,
-              formatter(seriesName: string) {
-                return truncationFormatter(
-                  seriesName,
-                  true,
-                  // Escaping the legend string will cause some special
-                  // characters to render as their HTML equivalents.
-                  // So disable it here.
-                  false
-                );
-              },
-              selected: props.legendSelection,
-            }
-          : undefined
-      }
-      onLegendSelectChanged={event => {
-        props?.onLegendSelectionChange?.(event.selected);
-      }}
-      tooltip={{
-        trigger: 'axis',
-        axisPointer: {
-          type: 'cross',
-        },
-        formatter: formatTooltip,
-      }}
-      xAxis={{
-        animation: false,
-        axisLabel: {
-          padding: [0, 10, 0, 10],
-          width: 60,
-          formatter: (value: number) => {
-            const string = formatXAxisTimestamp(value, {utc: utc ?? undefined});
+      },
+      xAxis,
+      yAxes,
+      series: allSeries,
+      onClick: handleClick,
+    },
+    bands,
+    {offset: releaseBubblesHeight}
+  );
 
-            // Adding whitespace around the label is equivalent to padding.
-            // ECharts doesn't respect padding when calculating overlaps, but it
-            // does respect whitespace. This prevents overlapping X axis labels
-            return ` ${string} `;
-          },
-        },
-        splitNumber: 5,
-        ...releaseBubbleXAxis,
-      }}
-      yAxes={yAxes}
-      {...chartZoomProps}
-      {...(props.onZoom ? {onDataZoom: props.onZoom} : {})}
-      isGroupedByDate
-      useMultilineDate
-      start={start ? new Date(start) : undefined}
-      end={end ? new Date(end) : undefined}
-      period={period}
-      utc={utc ?? undefined}
+  const legend = showLegend ? (
+    <ChartLegend
+      items={chartLegendItems}
+      selected={normalizedLegendSelection}
+      onSelectionChange={handleLegendSelectionChange}
+      truncateMenuLabels={props.truncateLegendMenuLabels}
     />
-  );
-}
+  ) : null;
 
-function LoadingPanel() {
   return (
-    <LoadingPlaceholder>
-      <LoadingMask visible />
-      <LoadingIndicator mini />
-    </LoadingPlaceholder>
+    <Stack height="100%">
+      {ActionMenu}
+      {props.legendActions ? (
+        <Flex align="center" gap="sm">
+          <Container flex="1" minWidth="0">
+            {legend}
+          </Container>
+          {props.legendActions}
+        </Flex>
+      ) : (
+        legend
+      )}
+      <Container ref={chartContainerRef} flex="1 1 0%" minHeight="0">
+        <BaseChart
+          ref={mergedChartRef}
+          autoHeightResize
+          renderer="canvas"
+          series={band.series}
+          grid={{...band.grid, ...xAxisGrid}}
+          legend={{show: false, selected: normalizedLegendSelection}}
+          onLegendSelectChanged={handleLegendSelectChanged}
+          tooltip={{
+            appendToBody: true,
+            trigger: 'axis',
+            axisPointer: {type: 'cross'},
+            showContent: props.showTooltip ?? true,
+            formatter: formatTooltip,
+          }}
+          xAxis={band.xAxis}
+          yAxes={showYAxis ? band.yAxes : band.yAxes.map(() => HIDDEN_AXIS)}
+          {...chartZoomProps}
+          onDataZoom={props.onZoom ?? onDataZoom}
+          toolBox={toolBox ?? chartZoomProps.toolBox}
+          brush={brush}
+          onBrushStart={onBrushStart}
+          onBrushEnd={onBrushEnd}
+          onChartReady={handleChartReady}
+          isGroupedByDate
+          useMultilineDate
+          start={start ? new Date(start) : undefined}
+          end={end ? new Date(end) : undefined}
+          period={period}
+          utc={utc ?? undefined}
+          onHighlight={handleHighlight}
+          onDownplay={handleDownplay}
+          onClick={band.onClick}
+        />
+      </Container>
+    </Stack>
   );
 }
 
-const LoadingPlaceholder = styled('div')`
-  position: absolute;
-  inset: 0;
+/**
+ * Each plottable creates anywhere from 1 to N `Series` objects. When an event fires on a `Series` object, ECharts reports a `dataIndex`. This index won't match the data inside inside the original `Plottable`, since it produced more than on `Series`. To map backwards, we need to calculate an offset, based on how many other `Series` this plottable produced.
+ *
+ * e.g., If this is the third series of the plottable, the data index in the plottable needs to be offset by the data counts of the first two.
+ *
+ * @param series All series plotted on the chart
+ * @param affectedRange The range of series that the plottable is responsible for
+ * @param seriesIndex The index of the series where the event fires
+ * @returns The offset, as a number, of how many points the previous series are responsible for
+ */
+function getPlottableEventDataIndex(
+  series: SeriesOption[],
+  event: {dataIndex: number; seriesIndex?: number},
+  affectedRange: Range<Plottable>
+): number {
+  const {dataIndex, seriesIndex} = event;
 
-  display: flex;
-  justify-content: center;
-  align-items: center;
+  const dataIndexOffset = sum(
+    series.slice(affectedRange.min ?? 0, seriesIndex).map(seriesOfPlottable => {
+      return Array.isArray(seriesOfPlottable.data) ? seriesOfPlottable.data.length : 0;
+    })
+  );
 
-  padding: ${Y_GUTTER} ${X_GUTTER};
-`;
+  return dataIndexOffset + dataIndex;
+}
 
-const LoadingMask = styled(TransparentLoadingMask)`
-  background: ${p => p.theme.background};
-`;
+function getBandBuckets(plottables: Plottable[]): BandBucket[] {
+  const plottable = plottables.find(item => item instanceof ContinuousTimeSeries);
+  if (!plottable) {
+    return [];
+  }
 
-TimeSeriesWidgetVisualization.LoadingPlaceholder = LoadingPanel;
+  const {meta, values} = plottable.timeSeries;
+  return values
+    .map(({timestamp}) => ({start: timestamp, end: timestamp + meta.interval}))
+    .toSorted((a, b) => a.start - b.start);
+}
+
+export const LOW_CONFIDENCE_AREAS_NAME = '__low_confidence__';
+
+// Hide every part of the axis so ECharts will remove those elements and also
+const X_AXIS_SPLIT_NUMBER = 10;
+
+// remove the visual space they would take up if they were there.
+const HIDDEN_AXIS = {
+  show: false,
+  splitLine: {show: false},
+  axisLine: {show: false},
+  axisTick: {show: false},
+  axisLabel: {show: false},
+  axisPointer: {label: {show: false}},
+} satisfies XAXisComponentOption | YAXisComponentOption;
+
+TimeSeriesWidgetVisualization.LoadingPlaceholder = WidgetLoadingPanel;
+TimeSeriesWidgetVisualization.NoData = WidgetNoDataPanel;

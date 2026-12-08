@@ -1,10 +1,11 @@
-import {useState} from 'react';
+import {createContext, useContext, useState} from 'react';
 import styled from '@emotion/styled';
 
-import {CompactSelect} from 'sentry/components/core/compactSelect';
-import Panel from 'sentry/components/panels/panel';
-import PanelHeader from 'sentry/components/panels/panelHeader';
-import {space} from 'sentry/styles/space';
+import {CompactSelect} from '@sentry/scraps/compactSelect';
+import {OverlayTrigger} from '@sentry/scraps/overlayTrigger';
+
+import {Panel} from 'sentry/components/panels/panel';
+import {PanelHeader} from 'sentry/components/panels/panelHeader';
 
 type SelectableContainerPanelProps = {
   children: React.ReactNode;
@@ -46,10 +47,6 @@ type Props = {
    */
   sections: Section[];
   /**
-   * The default section to show first
-   */
-  defaultSectionKey?: string;
-  /**
    * Text rendered infront of the dropdown button
    */
   dropdownPrefix?: string;
@@ -60,13 +57,30 @@ type Props = {
   panelTitle?: string;
 };
 
-function SelectableContainer({
-  dropdownPrefix,
-  sections,
-  panelTitle,
-  defaultSectionKey,
-}: Props) {
-  const [sectionKey, setSection] = useState(defaultSectionKey ?? sections[0]?.key ?? '');
+const SelectableContainerContext = createContext<{
+  selector: React.ReactNode;
+  panelTitle?: string;
+}>({selector: null});
+
+function InjectedPanel({children, extraActions}: SelectableContainerPanelProps) {
+  const {panelTitle, selector} = useContext(SelectableContainerContext);
+
+  return (
+    <Panel>
+      <PanelHeader hasButtons>
+        <div>{panelTitle}</div>
+        <Actions>
+          {extraActions}
+          {selector}
+        </Actions>
+      </PanelHeader>
+      {children}
+    </Panel>
+  );
+}
+
+export function SelectableContainer({dropdownPrefix, sections, panelTitle}: Props) {
+  const [sectionKey, setSection] = useState(sections[0]?.key ?? '');
 
   const section = sections.find(s => s.key === sectionKey);
 
@@ -76,31 +90,20 @@ function SelectableContainer({
 
   const selector = (
     <CompactSelect
-      triggerProps={{size: 'xs', prefix: dropdownPrefix}}
+      trigger={triggerProps => (
+        <OverlayTrigger.Button {...triggerProps} size="xs" prefix={dropdownPrefix} />
+      )}
       value={sectionKey}
       options={sections.map(s => ({value: s.key, label: s.name}))}
       onChange={opt => setSection(opt.value)}
     />
   );
 
-  // Setup a custom Panel component that renders with the selcetor at the top
-  // right corner
-  function InjectedPanel({children, extraActions}: SelectableContainerPanelProps) {
-    return (
-      <Panel>
-        <PanelHeader hasButtons>
-          <div>{panelTitle}</div>
-          <Actions>
-            {extraActions}
-            {selector}
-          </Actions>
-        </PanelHeader>
-        {children}
-      </Panel>
-    );
-  }
-
-  return section.content({selector, Panel: InjectedPanel});
+  return (
+    <SelectableContainerContext value={{panelTitle, selector}}>
+      {section.content({selector, Panel: InjectedPanel})}
+    </SelectableContainerContext>
+  );
 }
 
 const Actions = styled('div')`
@@ -108,7 +111,5 @@ const Actions = styled('div')`
   font-weight: normal;
   display: flex;
   align-items: center;
-  gap: ${space(1)};
+  gap: ${p => p.theme.space.md};
 `;
-
-export default SelectableContainer;

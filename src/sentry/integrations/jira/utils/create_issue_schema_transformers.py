@@ -83,8 +83,10 @@ def get_transformer_for_field(
 
 
 def transform_fields(
-    user_id_field: str, jira_fields: Iterable[JiraField], **data
-) -> Mapping[str, Any]:
+    user_id_field: str,
+    jira_fields: Iterable[JiraField],
+    **data: Any,
+) -> Mapping[str, object]:
     transformed_data = {}
 
     # Special handling for fields that don't map cleanly to the transformer logic
@@ -98,8 +100,10 @@ def transform_fields(
     type_transformers = get_type_transformer_mappings(user_id_field)
     custom_field_transformers = get_custom_field_transformer_mappings()
 
+    lowercased_data = {k.lower(): v for k, v in data.items()}
+
     for field in jira_fields:
-        field_data = data.get(field.key)
+        field_data = lowercased_data.get(field.key.lower())
 
         # Skip any values that indicate no value should be provided.
         # We have some older alert templates with "" values, which will raise

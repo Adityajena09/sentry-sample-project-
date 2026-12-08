@@ -2,8 +2,6 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import styled from '@emotion/styled';
 import {AnimatePresence, motion} from 'framer-motion';
 
-import testableTransition from 'sentry/utils/testableTransition';
-
 /**
  * The minimum number in pixels which the selection should be considered valid
  * and will fire the onSelect handler.
@@ -90,12 +88,16 @@ function useTimelineZoom<E extends HTMLElement>({enabled = true, onSelect}: Opti
     const containerRect = containerRef.current.getBoundingClientRect();
     const offset = e.clientX - containerRect.left;
 
-    // Selection is only activated when inside the container
+    // Selection is only activated when inside the container. Also tests that
+    // the mouse is not occluded by a overlay element.
     const isInsideContainer =
       e.clientX > containerRect.left &&
       e.clientX < containerRect.right &&
       e.clientY > containerRect.top &&
-      e.clientY < containerRect.bottom;
+      e.clientY < containerRect.bottom &&
+      !document
+        .elementsFromPoint(e.clientX, e.clientY)
+        .some(el => el.hasAttribute('data-overlay'));
 
     if (!isInsideContainer) {
       return;
@@ -135,6 +137,7 @@ function useTimelineZoom<E extends HTMLElement>({enabled = true, onSelect}: Opti
       window.addEventListener('mousedown', handleMouseDown);
       window.addEventListener('mouseup', handleMouseUp);
     } else {
+      // oxlint-disable-next-line react/set-state-in-effect
       setIsActive(false);
     }
 
@@ -153,12 +156,8 @@ function useTimelineZoom<E extends HTMLElement>({enabled = true, onSelect}: Opti
           initial="initial"
           animate="animate"
           exit="exit"
-          transition={testableTransition({duration: 0.2})}
-          variants={{
-            initial: {opacity: 0},
-            animate: {opacity: 1},
-            exit: {opacity: 0},
-          }}
+          transition={{duration: 0.2}}
+          variants={{initial: {opacity: 0}, animate: {opacity: 1}, exit: {opacity: 0}}}
         />
       )}
     </AnimatePresence>
@@ -167,11 +166,11 @@ function useTimelineZoom<E extends HTMLElement>({enabled = true, onSelect}: Opti
   return {selectionContainerRef: containerRef, isActive, timelineSelector};
 }
 
-const Selection = styled(motion.div)<React.HTMLAttributes<HTMLDivElement>>`
+const Selection = styled(motion.div)`
   pointer-events: none;
-  background: ${p => p.theme.translucentBorder};
-  border-left: 1px solid ${p => p.theme.purple200};
-  border-right: 1px solid ${p => p.theme.purple200};
+  background: ${p => p.theme.tokens.background.transparent.neutral.muted};
+  border-left: 1px solid ${p => p.theme.tokens.border.transparent.accent.moderate};
+  border-right: 1px solid ${p => p.theme.tokens.border.transparent.accent.moderate};
   height: 100%;
   position: absolute;
   top: 0;

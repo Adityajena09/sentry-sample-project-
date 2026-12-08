@@ -1,15 +1,15 @@
 import {Fragment} from 'react';
 
 import {initializeOrg} from 'sentry-test/initializeOrg';
-import {render, screen, userEvent} from 'sentry-test/reactTestingLibrary';
+import {render, screen, userEvent, waitFor} from 'sentry-test/reactTestingLibrary';
 import {textWithMarkupMatcher} from 'sentry-test/utils';
 
-import GlobalModal from 'sentry/components/globalModal';
+import {GlobalModal} from '@sentry/scraps/modal';
+
 import {DEBUG_SOURCE_TYPES} from 'sentry/data/debugFileSources';
-import ModalStore from 'sentry/stores/modalStore';
 import type {CustomRepo, CustomRepoHttp} from 'sentry/types/debugFiles';
 import {CustomRepoType} from 'sentry/types/debugFiles';
-import CustomRepositories from 'sentry/views/settings/projectDebugFiles/sources/customRepositories';
+import {CustomRepositories} from 'sentry/views/settings/projectDebugFiles/sources/customRepositories';
 
 function TestComponent({
   organization,
@@ -31,21 +31,12 @@ function TestComponent({
 }
 
 function getProps(props?: Parameters<typeof initializeOrg>[0]) {
-  const {organization, router, project} = initializeOrg({
-    router: props?.router,
-  });
+  const {organization, project} = initializeOrg({router: props?.router});
 
-  return {
-    api: new MockApiClient(),
-    organization,
-    project,
-    router,
-    isLoading: false,
-    location: router.location,
-  };
+  return {organization, project};
 }
 
-describe('Custom Repositories', function () {
+describe('Custom Repositories', () => {
   const httpRepository: CustomRepo = {
     id: '7ebdb871-eb65-0183-8001-ea7df90613a7',
     layout: {type: 'native', casing: 'default'},
@@ -56,23 +47,18 @@ describe('Custom Repositories', function () {
     username: 'admin',
   };
 
-  beforeEach(() => {
-    ModalStore.reset();
-  });
-
-  beforeAll(async function () {
+  beforeAll(async () => {
     // TODO: figure out why this transpile is so slow
     // transpile the modal upfront so the test runs fast
     await import('sentry/components/modals/debugFileCustomRepository');
   });
 
-  it('renders with custom-symbol-sources feature enabled', async function () {
+  it('renders with custom-symbol-sources feature enabled', async () => {
     const props = getProps();
     const newOrganization = {...props.organization, features: ['custom-symbol-sources']};
 
     const {rerender} = render(
-      <TestComponent {...props} organization={newOrganization} />,
-      {router: props.router}
+      <TestComponent {...props} organization={newOrganization} />
     );
 
     // Section title
@@ -114,5 +100,35 @@ describe('Custom Repositories', function () {
     expect(screen.getByText(httpRepository.name)).toBeInTheDocument();
     expect(screen.getByText(DEBUG_SOURCE_TYPES.http)).toBeInTheDocument();
     expect(actions[0]).toBeEnabled();
+  });
+
+  it('opens the repository in the URL and removes it from the URL when the modal closes', async () => {
+    const props = getProps();
+    const newOrganization = {...props.organization, features: ['custom-symbol-sources']};
+
+    const {router} = render(
+      <TestComponent
+        {...props}
+        organization={newOrganization}
+        customRepositories={[httpRepository]}
+      />,
+      {
+        initialRouterConfig: {
+          location: {
+            pathname: '/settings/org-slug/projects/project-slug/debug-symbols/',
+            query: {customRepository: httpRepository.id, query: 'abc'},
+          },
+        },
+      }
+    );
+
+    expect(
+      await screen.findByText(
+        textWithMarkupMatcher(`Update ${DEBUG_SOURCE_TYPES.http} Repository`)
+      )
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText('Close Modal'));
+
+    await waitFor(() => expect(router.location.query).toEqual({query: 'abc'}));
   });
 });

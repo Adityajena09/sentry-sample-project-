@@ -1,3 +1,4 @@
+import {RouteComponentPropsFixture} from 'sentry-fixture/routeComponentPropsFixture';
 import {SecretFixture} from 'sentry-fixture/secret';
 
 import {initializeOrg} from 'sentry-test/initializeOrg';
@@ -8,65 +9,69 @@ import {
   userEvent,
 } from 'sentry-test/reactTestingLibrary';
 
-import OrganizationsStore from 'sentry/stores/organizationsStore';
-import type {Secret} from 'sentry/views/settings/featureFlags/changeTracking';
-import {OrganizationFeatureFlagsProviderRow} from 'sentry/views/settings/featureFlags/changeTracking/organizationFeatureFlagsProviderRow';
+import {Table} from '@sentry/scraps/table';
 
-describe('OrganizationFeatureFlagsProviderRow', function () {
-  const {organization, router} = initializeOrg();
+import {OrganizationsStore} from 'sentry/stores/organizationsStore';
+
+import {OrganizationFeatureFlagsProviderRow} from './organizationFeatureFlagsProviderRow';
+
+describe('OrganizationFeatureFlagsProviderRow', () => {
+  const {organization} = initializeOrg();
 
   const removeSecret = jest.fn();
 
-  const secret: Secret = SecretFixture();
+  const secret = SecretFixture();
 
   const defaultProps = {
     organization,
     isRemoving: false,
     secret,
     removeSecret,
-    router,
-    location: router.location,
-    params: {orgId: organization.slug},
-    routes: router.routes,
+    ...RouteComponentPropsFixture({params: {orgId: organization.slug}}),
     route: {},
-    routeParams: router.params,
   };
 
-  beforeEach(function () {
-    MockApiClient.addMockResponse({
-      url: '/organizations/org-slug/users/1234/',
-      body: {},
-    });
+  beforeEach(() => {
+    MockApiClient.addMockResponse({url: '/organizations/org-slug/users/1234/', body: {}});
     OrganizationsStore.addOrReplace(organization);
   });
 
-  afterEach(function () {
+  afterEach(() => {
     MockApiClient.clearMockResponses();
   });
 
-  it('shows secret and provider name', function () {
-    render(<OrganizationFeatureFlagsProviderRow {...defaultProps} />);
+  it('shows secret and provider name', () => {
+    render(
+      <Table>
+        <OrganizationFeatureFlagsProviderRow {...defaultProps} />
+      </Table>
+    );
 
     expect(screen.getByLabelText('Secret preview')).toHaveTextContent('123abc*****');
     expect(screen.getByText('launchdarkly')).toBeInTheDocument();
   });
 
-  describe('removing', function () {
-    it('does not allow to remove without access', function () {
-      const props = {
-        ...defaultProps,
-        removeSecret: undefined,
-      };
+  describe('removing', () => {
+    it('does not allow to remove without access', () => {
+      const props = {...defaultProps, removeSecret: undefined};
 
-      render(<OrganizationFeatureFlagsProviderRow {...props} />);
+      render(
+        <Table>
+          <OrganizationFeatureFlagsProviderRow {...props} />
+        </Table>
+      );
 
       expect(
         screen.getByRole('button', {name: 'Remove secret for launchdarkly provider'})
       ).toBeDisabled();
     });
 
-    it('allows to remove', async function () {
-      render(<OrganizationFeatureFlagsProviderRow {...defaultProps} />);
+    it('allows to remove', async () => {
+      render(
+        <Table>
+          <OrganizationFeatureFlagsProviderRow {...defaultProps} />
+        </Table>
+      );
       renderGlobalModal();
 
       expect(
@@ -82,13 +87,14 @@ describe('OrganizationFeatureFlagsProviderRow', function () {
       expect(removeSecret).toHaveBeenCalledWith(1); // the id of the secret
     });
 
-    it('does not allow to remove while removing in progress', function () {
-      const props = {
-        ...defaultProps,
-        isRemoving: true,
-      };
+    it('does not allow to remove while removing in progress', () => {
+      const props = {...defaultProps, isRemoving: true};
 
-      render(<OrganizationFeatureFlagsProviderRow {...props} />);
+      render(
+        <Table>
+          <OrganizationFeatureFlagsProviderRow {...props} />
+        </Table>
+      );
 
       expect(
         screen.getByRole('button', {name: 'Remove secret for launchdarkly provider'})

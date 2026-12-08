@@ -1,0 +1,44 @@
+import styled from '@emotion/styled';
+
+import {Stack} from '@sentry/scraps/layout';
+
+import {TransparentLoadingMask} from 'sentry/components/charts/transparentLoadingMask';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+
+export function WidgetLoadingPanel({
+  loadingMessage,
+  expectMessage,
+}: {
+  // If we expect that a message will be provided, we can render a non-visible element that will
+  // be replaced with the message to prevent layout shift.
+  expectMessage?: boolean;
+  loadingMessage?: string;
+}) {
+  return (
+    <Stack
+      position="absolute"
+      inset="0"
+      justify="center"
+      align="center"
+      gap="md"
+      padding="lg xl"
+    >
+      <LoadingMask visible />
+      <LoadingIndicator mini />
+      {(expectMessage || loadingMessage) && (
+        <LoadingMessage visible={Boolean(loadingMessage)}>
+          {loadingMessage}
+        </LoadingMessage>
+      )}
+    </Stack>
+  );
+}
+
+const LoadingMessage = styled('div')<{visible: boolean}>`
+  opacity: ${p => (p.visible ? 1 : 0)};
+  height: ${p => p.theme.font.size.sm};
+`;
+
+const LoadingMask = styled(TransparentLoadingMask)`
+  background: ${p => p.theme.tokens.background.primary};
+`;

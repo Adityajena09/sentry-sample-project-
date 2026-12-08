@@ -1,26 +1,39 @@
-import {Fragment, useState} from 'react';
-import styled from '@emotion/styled';
+import {useMutation} from '@tanstack/react-query';
+import {z} from 'zod';
 
-import {addSuccessMessage} from 'sentry/actionCreators/indicator';
-import type {ModalRenderProps} from 'sentry/actionCreators/modal';
-import {openModal} from 'sentry/actionCreators/modal';
-import Form from 'sentry/components/deprecatedforms/form';
-import NumberField from 'sentry/components/deprecatedforms/numberField';
-import InputField from 'sentry/components/forms/fields/inputField';
-import TextField from 'sentry/components/forms/fields/textField';
-import {space} from 'sentry/styles/space';
-import useApi from 'sentry/utils/useApi';
+import {Button} from '@sentry/scraps/button';
+import {defaultFormOptions, setFieldErrors, useScrapsForm} from '@sentry/scraps/form';
+import {Flex, Stack} from '@sentry/scraps/layout';
+import type {ModalRenderProps} from '@sentry/scraps/modal';
+import {openModal} from '@sentry/scraps/modal';
+import {Heading, Text} from '@sentry/scraps/text';
+import {toast} from '@sentry/scraps/toast';
+
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {fetchMutation} from 'sentry/utils/queryClient';
+import {RequestError} from 'sentry/utils/requestError/requestError';
+import {requestErrorToFieldErrors} from 'sentry/utils/requestError/requestErrorToFieldErrors';
 
 import type {Subscription} from 'getsentry/types';
 import {formatBalance} from 'getsentry/utils/billing';
 
-type Props = {
+const schema = z.object({
+  creditAmount: z
+    .number()
+    .nullable()
+    .refine(
+      (value): value is number => value !== null && value !== 0,
+      'Enter a non-zero credit amount'
+    ),
+  ticketUrl: z.string(),
+  notes: z.string().max(500),
+});
+
+interface ChangeBalanceModalProps extends ModalRenderProps {
   onSuccess: () => void;
   orgId: string;
   subscription: Subscription;
-};
-
-type ModalProps = Props & ModalRenderProps;
+}
 
 function ChangeBalanceModal({
   orgId,
@@ -29,101 +42,107 @@ function ChangeBalanceModal({
   closeModal,
   Header,
   Body,
-}: ModalProps) {
-  const [ticketUrl, setTicketUrl] = useState('');
-  const [notes, setNotes] = useState('');
-  const api = useApi();
-
-  function coerceValue(value: number) {
-    if (isNaN(value)) {
-      return undefined;
-    }
-    return value * 100;
-  }
-
-  async function onSubmit(data: any, _onSubmitSuccess: unknown, onSubmitError: any) {
-    const creditAmount = coerceValue(data.creditAmount);
-    if (!creditAmount) {
-      return;
-    }
-
-    try {
-      await api.requestPromise(`/_admin/customers/${orgId}/balance-changes/`, {
+  Footer,
+}: ChangeBalanceModalProps) {
+  const mutation = useMutation({
+    mutationFn: (data: {creditAmount: number; notes: string; ticketUrl: string}) =>
+      fetchMutation({
         method: 'POST',
-        data: {ticketUrl, notes, creditAmount},
-      });
-
-      addSuccessMessage('Customer balance updated');
+        url: getApiUrl('/_admin/customers/$organizationIdOrSlug/balance-changes/', {
+          path: {organizationIdOrSlug: orgId},
+        }),
+        data: {...data, creditAmount: Math.round(data.creditAmount * 100)},
+      }),
+    onSuccess: () => {
+      toast.success('Customer balance updated');
       onSuccess();
       closeModal();
-    } catch (err) {
-      onSubmitError({
-        responseJSON: err.responseJSON,
-      });
-    }
-  }
+    },
+    onError: error => {
+      if (
+        error instanceof RequestError &&
+        setFieldErrors(form, requestErrorToFieldErrors(error, form.state.values))
+      ) {
+        return;
+      }
+      toast.error('Unable to update customer balance.');
+    },
+  });
+
+  const defaultValues: z.input<typeof schema> = {
+    creditAmount: null,
+    ticketUrl: '',
+    notes: '',
+  };
+  const form = useScrapsForm({
+    ...defaultFormOptions,
+    defaultValues,
+    validators: {onDynamic: schema},
+    onSubmit: ({value}) => mutation.mutateAsync(schema.parse(value)).catch(() => {}),
+  });
 
   return (
-    <Fragment>
-      <Header>Add or Remove Credit</Header>
+    <form.AppForm form={form}>
+      <Header>
+        <Heading as="h2">Add or Remove Credit</Heading>
+      </Header>
       <Body>
-        <p data-test-id="balance">
-          <span>
-            <CurrentBalance>Current Balance: </CurrentBalance>
+        <Stack gap="lg">
+          <Text>
+            <Text bold>Current Balance: </Text>
             {formatBalance(subscription.accountBalance)}
-          </span>
-        </p>
-        <Form
-          onSubmit={onSubmit}
-          onCancel={closeModal}
-          submitLabel="Submit"
-          cancelLabel="Cancel"
-          footerClass="modal-footer"
-        >
-          <NumberField
-            label="Credit Amount"
-            name="creditAmount"
-            help="Add or remove credit, in dollars"
-          />
-          <AuditFields>
-            <InputField
-              data-test-id="url-field"
-              name="ticket-url"
-              type="url"
-              label="TicketUrl"
-              inline={false}
-              stacked
-              flexibleControlStateSize
-              onChange={(ticketUrlInput: any) => setTicketUrl(ticketUrlInput)}
-            />
-            <TextField
-              data-test-id="notes-field"
-              name="notes"
-              label="Notes"
-              inline={false}
-              stacked
-              flexibleControlStateSize
-              maxLength={500}
-              onChange={(notesInput: any) => setNotes(notesInput)}
-            />
-          </AuditFields>
-        </Form>
+          </Text>
+          <form.AppField name="creditAmount">
+            {field => (
+              <field.Layout.Stack
+                label="Credit Amount"
+                hintText="Add or remove credit, in dollars"
+                required
+              >
+                <field.Number
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                  disabled={mutation.isPending}
+                />
+              </field.Layout.Stack>
+            )}
+          </form.AppField>
+          <form.AppField name="ticketUrl">
+            {field => (
+              <field.Layout.Stack label="Ticket URL">
+                <field.Input
+                  type="url"
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                  disabled={mutation.isPending}
+                />
+              </field.Layout.Stack>
+            )}
+          </form.AppField>
+          <form.AppField name="notes">
+            {field => (
+              <field.Layout.Stack label="Notes">
+                <field.Input
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                  maxLength={500}
+                  disabled={mutation.isPending}
+                />
+              </field.Layout.Stack>
+            )}
+          </form.AppField>
+        </Stack>
       </Body>
-    </Fragment>
+      <Footer>
+        <Flex gap="md" justify="end">
+          <Button onClick={closeModal}>Cancel</Button>
+          <form.SubmitButton>Submit</form.SubmitButton>
+        </Flex>
+      </Footer>
+    </form.AppForm>
   );
 }
 
-type Options = Pick<Props, 'orgId' | 'subscription' | 'onSuccess'>;
-
-const triggerChangeBalanceModal = (opts: Options) =>
-  openModal(deps => <ChangeBalanceModal {...deps} {...opts} />);
-
-const CurrentBalance = styled('span')`
-  font-weight: bold;
-`;
-
-const AuditFields = styled('div')`
-  margin-top: ${space(2)};
-`;
-
-export default triggerChangeBalanceModal;
+export const triggerChangeBalanceModal = (
+  opts: Omit<ChangeBalanceModalProps, keyof ModalRenderProps>
+) => openModal(deps => <ChangeBalanceModal {...deps} {...opts} />);

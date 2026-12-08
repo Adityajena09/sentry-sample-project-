@@ -1,39 +1,50 @@
 import type {PropsWithChildren, ReactNode} from 'react';
-import {Fragment, useState} from 'react';
+import {Fragment, useMemo, useState} from 'react';
 import {useTheme} from '@emotion/react';
 import styled from '@emotion/styled';
+import {IconCheckmark} from '@sentry/icons/checkmark';
+import {IconCircle} from '@sentry/icons/circle';
+import {IconInfo} from '@sentry/icons/info';
+import {IconMegaphone} from '@sentry/icons/megaphone';
+import {IconOpen} from '@sentry/icons/open';
+import {IconRefresh} from '@sentry/icons/refresh';
+import {IconWarning} from '@sentry/icons/warning';
 
-import type {ModalRenderProps} from 'sentry/actionCreators/modal';
-import {openModal} from 'sentry/actionCreators/modal';
-import {CodeSnippet} from 'sentry/components/codeSnippet';
-import {Alert} from 'sentry/components/core/alert';
-import {sourceMapSdkDocsMap} from 'sentry/components/events/interfaces/crashContent/exception/utils';
+import BadStackTraceExample from 'sentry-images/issue_details/bad-stack-trace-example.png';
+import GoodStackTraceExample from 'sentry-images/issue_details/good-stack-trace-example.png';
+
+import {Alert} from '@sentry/scraps/alert';
+import {LinkButton} from '@sentry/scraps/button';
+import {CodeBlock} from '@sentry/scraps/codeBlock';
+import {Flex, Stack, Container} from '@sentry/scraps/layout';
+import {ExternalLink, Link} from '@sentry/scraps/link';
+import {useModal} from '@sentry/scraps/modal';
+import type {ModalRenderProps} from '@sentry/scraps/modal';
+import {Tabs} from '@sentry/scraps/tabs';
+
+import {ContentSliderDiff} from 'sentry/components/contentSliderDiff';
 import {FeedbackModal} from 'sentry/components/featureFeedback/feedbackModal';
-import ExternalLink from 'sentry/components/links/externalLink';
-import Link from 'sentry/components/links/link';
-import ProgressRing from 'sentry/components/progressRing';
-import {TabPanels, Tabs} from 'sentry/components/tabs';
-import {TabList} from 'sentry/components/tabs/tabList';
-import {
-  IconCheckmark,
-  IconCircle,
-  IconMegaphone,
-  IconOpen,
-  IconQuestion,
-  IconRefresh,
-  IconWarning,
-} from 'sentry/icons';
+import {ProgressRing} from 'sentry/components/progressRing';
 import {t, tct} from 'sentry/locale';
-import ConfigStore from 'sentry/stores/configStore';
-import {space} from 'sentry/styles/space';
+import {ConfigStore} from 'sentry/stores/configStore';
 import type {Organization} from 'sentry/types/organization';
-import type {PlatformKey} from 'sentry/types/project';
-import {defined} from 'sentry/utils';
+import type {PlatformKey} from 'sentry/types/platform';
+import type {Project} from 'sentry/types/project';
 import {trackAnalytics} from 'sentry/utils/analytics';
 import type {SourceMapWizardBlueThunderAnalyticsParams} from 'sentry/utils/analytics/stackTraceAnalyticsEvents';
-import useProjects from 'sentry/utils/useProjects';
+import {defined} from 'sentry/utils/defined';
+import {getSourceMapsWizardSnippet} from 'sentry/utils/getSourceMapsWizardSnippet';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useProjects} from 'sentry/utils/useProjects';
 
-const SOURCE_MAP_SCRAPING_REASON_MAP = {
+import {sourceMapSdkDocsMap} from './crashContent/exception/utils';
+
+type ScrapingReasonText = {explanation: string; shortName: string};
+type ScrapingReasonMap = Partial<Record<string, ScrapingReasonText>> & {
+  other: ScrapingReasonText;
+};
+
+const SOURCE_MAP_SCRAPING_REASON_MAP: ScrapingReasonMap = {
   not_found: {
     shortName: t('Not Found'),
     explanation: t('The source map could not be found at its defined location.'),
@@ -66,9 +77,9 @@ const SOURCE_MAP_SCRAPING_REASON_MAP = {
     shortName: t('Unknown'),
     explanation: t('Fetching the source map failed for an unknown reason.'),
   },
-} as const;
+};
 
-const SOURCE_FILE_SCRAPING_REASON_MAP = {
+const SOURCE_FILE_SCRAPING_REASON_MAP: ScrapingReasonMap = {
   not_found: {
     shortName: t('Not Found'),
     explanation: t('The source file could not be found at its defined location.'),
@@ -101,7 +112,7 @@ const SOURCE_FILE_SCRAPING_REASON_MAP = {
     shortName: t('Unknown'),
     explanation: t('Fetching the source file failed for an unknown reason.'),
   },
-} as const;
+};
 
 export interface FrameSourceMapDebuggerData {
   debugIdProgress: number;
@@ -150,10 +161,10 @@ export interface SourceMapsDebuggerModalProps extends ModalRenderProps {
   };
   projectId: string;
   sourceResolutionResults: FrameSourceMapDebuggerData;
-  orgSlug?: string;
+  organization?: Organization;
 }
 
-const projectPlatformToDocsMap: Record<string, string> = {
+export const projectPlatformToDocsMap: Record<string, string> = {
   'node-azurefunctions': 'azure-functions',
   'node-cloudflare-pages': 'cloudflare',
   'node-cloudflare-workers': 'cloudflare',
@@ -162,10 +173,27 @@ const projectPlatformToDocsMap: Record<string, string> = {
   'node-fastify': 'fastify',
   'node-gcpfunctions': 'gcp-functions',
   'node-hapi': 'hapi',
+  'node-hono': 'hono',
   'node-koa': 'koa',
   'node-nestjs': 'nestjs',
   'node-restify': 'restify',
   'node-awslambda': 'aws-lambda',
+  'javascript-react': 'react',
+  'javascript-angular': 'angular',
+  'javascript-ember': 'ember',
+  'javascript-gatsby': 'gatsby',
+  'javascript-vue': 'vue',
+  'javascript-nextjs': 'nextjs',
+  'javascript-nuxt': 'nuxt',
+  'javascript-remix': 'remix',
+  'javascript-solid': 'solid',
+  'javascript-solidstart': 'solidstart',
+  'javascript-svelte': 'svelte',
+  'javascript-sveltekit': 'sveltekit',
+  'javascript-astro': 'astro',
+  'javascript-tanstackstart-react': 'tanstackstart-react',
+  'react-native': 'react-native',
+  expo: 'react-native',
 };
 
 function isReactNativeSDK({sdkName}: Pick<FrameSourceMapDebuggerData, 'sdkName'>) {
@@ -186,13 +214,16 @@ function getPlatform({
   );
 }
 
-function getSourceMapsDocLinks(platform: string) {
+export function getSourceMapsDocLinks(platform: string) {
   if (platform === 'react-native') {
     return {
-      sourcemaps: `https://docs.sentry.io/platforms/react-native/sourcemaps/`,
-      legacyUploadingMethods: `https://docs.sentry.io/platforms/react-native/sourcemaps/troubleshooting/legacy-uploading-methods/`,
-      sentryCli: `https://docs.sentry.io/platforms/react-native/sourcemaps/uploading/`,
-      bundlerPluginRepoLink: `https://docs.sentry.io/platforms/react-native/manual-setup/metro/`,
+      sourcemaps: 'https://docs.sentry.io/platforms/react-native/sourcemaps/',
+      legacyUploadingMethods:
+        'https://docs.sentry.io/platforms/react-native/sourcemaps/troubleshooting/legacy-uploading-methods/',
+      sentryCli: 'https://docs.sentry.io/platforms/react-native/sourcemaps/uploading/',
+      bundlerPluginRepoLink:
+        'https://docs.sentry.io/platforms/react-native/manual-setup/metro/',
+      debugIds: 'https://docs.sentry.io/platforms/react-native/sourcemaps/debug-ids/',
     };
   }
 
@@ -206,7 +237,8 @@ function getSourceMapsDocLinks(platform: string) {
     // Although we have a few specific sourcemap pages (see: https://github.com/getsentry/sentry-docs/tree/master/platform-includes/sourcemaps/primer),
     // they don't include the Sentry bundler section. All the others just render content for JavaScript.
     // Therefore, we have a static link here.
-    sentryBundleSupport: `https://docs.sentry.io/platforms/javascript/sourcemaps/#sentry-bundler-support`,
+    sentryBundleSupport:
+      'https://docs.sentry.io/platforms/javascript/sourcemaps/#sentry-bundler-support',
     // cordova and capacitor are not supported. (see: https://github.com/getsentry/sentry-docs/blob/c64fb081cad715dc9dd7639265e09c372c3a65e3/docs/platforms/javascript/common/sourcemaps/troubleshooting_js/artifact-bundles.mdx?plain=1#L4-L6)
     debugIds: ['cordova', 'capacitor'].includes(platform)
       ? undefined
@@ -222,7 +254,7 @@ function getSourceMapsDocLinks(platform: string) {
     )
       ? undefined
       : `${basePlatformUrl}/sourcemaps/uploading/cli/`,
-    // a few platforms are not supported. (see: https://github.com/getsentry/sentry-docs/blob/c341c7679d84bc0fdb05335ebe150c2ca6469e1d/docs/platforms/javascript/common/sourcemaps/uploading/hosting-publicly.mdx?plain=1#L5-L16)
+    // a few platforms are not supported. (see: https://github.com/getsentry/sentry-docs/blob/db4ea29ed330b69bf95b526c7dd988a1dda5e542/docs/platforms/javascript/common/sourcemaps/uploading/hosting-publicly.mdx?plain=1#L5-L22)
     hostingPublicly: [
       'node',
       'aws-lambda',
@@ -235,30 +267,33 @@ function getSourceMapsDocLinks(platform: string) {
       'hono',
       'koa',
       'nestjs',
+      'nextjs',
+      'astro',
+      'nuxt',
+      'remix',
+      'solidstart',
+      'sveltekit',
     ].includes(platform)
       ? undefined
       : `${basePlatformUrl}/sourcemaps/uploading/hosting-publicly/`,
-    bundlerPluginRepoLink: `https://github.com/getsentry/sentry-javascript-bundler-plugins`,
+    bundlerPluginRepoLink:
+      'https://github.com/getsentry/sentry-javascript-bundler-plugins',
   };
 }
 
 function SentryWizardCallout({
   analyticsParams,
-  orgSlug = 'example-org',
-  projectSlug = 'example-project',
-}: Pick<SourceMapsDebuggerModalProps, 'analyticsParams'> & {
-  orgSlug?: string;
-  projectSlug?: string;
+  organization,
+  project,
+}: Pick<SourceMapsDebuggerModalProps, 'analyticsParams' | 'organization'> & {
+  project?: Project;
 }) {
   const isSelfHosted = ConfigStore.get('isSelfHosted');
   return (
     <Fragment>
       <WizardInstructionParagraph>
-        {tct(
-          'Firstly, have you already run the Sentry Wizard with [code:sourcemaps] in your project’s terminal? It’s the easiest way to get source maps set up:',
-          {
-            code: <code />,
-          }
+        {t(
+          "Have you already run the Sentry Wizard with `sourcemaps` in your project's terminal? It's the easiest way to get source maps set up:"
         )}
       </WizardInstructionParagraph>
       <InstructionCodeSnippet
@@ -277,7 +312,7 @@ function SentryWizardCallout({
           );
         }}
       >
-        {`npx @sentry/wizard@latest -i sourcemaps${isSelfHosted ? '' : ' --saas'} --org ${orgSlug} --project ${projectSlug}`}
+        {getSourceMapsWizardSnippet({isSelfHosted, organization, project})}
       </InstructionCodeSnippet>
     </Fragment>
   );
@@ -301,15 +336,17 @@ function MetaFrameworkConfigInfo({
 }) {
   if (framework === 'nextjs') {
     return (
-      <p>
-        {tct(
-          'Firstly, ensure that source maps are enabled as in the snippet below. For more details [docLink:read the docs].',
-          {
-            docLink: (
-              <ExternalLink href="https://docs.sentry.io/platforms/javascript/guides/nextjs/manual-setup/#step-5-add-readable-stack-traces-with-source-maps-optional" />
-            ),
-          }
-        )}
+      <Fragment>
+        <p>
+          {tct(
+            'Ensure that source maps are enabled as in the snippet below. For more details [docLink:read the docs].',
+            {
+              docLink: (
+                <ExternalLink href="https://docs.sentry.io/platforms/javascript/guides/nextjs/manual-setup/#step-5-add-readable-stack-traces-with-source-maps-optional" />
+              ),
+            }
+          )}
+        </p>
         <InstructionCodeSnippet
           language="javascript"
           dark
@@ -326,21 +363,23 @@ function MetaFrameworkConfigInfo({
   // ... rest of your sentry config
 });`}
         </InstructionCodeSnippet>
-      </p>
+      </Fragment>
     );
   }
 
   if (framework === 'nuxt') {
     return (
-      <p>
-        {tct(
-          'Firstly, ensure that source maps are enabled as in the snippet below. For more details [docLink:read the docs].',
-          {
-            docLink: (
-              <ExternalLink href="https://docs.sentry.io/platforms/javascript/guides/nuxt/manual-setup/#source-maps-upload" />
-            ),
-          }
-        )}
+      <Fragment>
+        <p>
+          {tct(
+            'Ensure that source maps are enabled as in the snippet below. For more details [docLink:read the docs].',
+            {
+              docLink: (
+                <ExternalLink href="https://docs.sentry.io/platforms/javascript/guides/nuxt/manual-setup/#source-maps-upload" />
+              ),
+            }
+          )}
+        </p>
         <InstructionCodeSnippet language="javascript" dark filename="nuxt.config.ts">
           {`export default defineNuxtConfig({
   modules: ["@sentry/nuxt/module"],
@@ -361,24 +400,26 @@ function MetaFrameworkConfigInfo({
 });
 `}
         </InstructionCodeSnippet>
-      </p>
+      </Fragment>
     );
   }
 
   if (framework === 'remix') {
     return (
-      <p>
-        {tct(
-          'Firstly, if you are using the [vitePluginLink:Sentry Vite Plugin] (recommended), ensure that source maps are enabled as in the snippet below. For more details [docLink:read the docs].',
-          {
-            vitePluginLink: (
-              <ExternalLink href="https://docs.sentry.io/platforms/javascript/sourcemaps/uploading/vite/" />
-            ),
-            docLink: (
-              <ExternalLink href="https://docs.sentry.io/platforms/javascript/guides/remix/sourcemaps/#using-vite-plugin-recommended" />
-            ),
-          }
-        )}
+      <Fragment>
+        <p>
+          {tct(
+            'If you are using the [vitePluginLink:Sentry Vite Plugin] (recommended), ensure that source maps are enabled as in the snippet below. For more details [docLink:read the docs].',
+            {
+              vitePluginLink: (
+                <ExternalLink href="https://docs.sentry.io/platforms/javascript/sourcemaps/uploading/vite/" />
+              ),
+              docLink: (
+                <ExternalLink href="https://docs.sentry.io/platforms/javascript/guides/remix/sourcemaps/#using-vite-plugin-recommended" />
+              ),
+            }
+          )}
+        </p>
         <InstructionCodeSnippet language="javascript" dark filename="vite.config.ts">
           {`export default defineConfig({
   plugins: [
@@ -401,21 +442,23 @@ function MetaFrameworkConfigInfo({
   // ... rest of your Vite config
 });`}
         </InstructionCodeSnippet>
-      </p>
+      </Fragment>
     );
   }
 
   // Sveltekit
   return (
-    <p>
-      {tct(
-        'Firstly, make sure source maps is not disabled as in the snippet below. For more details [docLink:read the docs].',
-        {
-          docLink: (
-            <ExternalLink href="https://docs.sentry.io/platforms/javascript/guides/sveltekit/manual-setup/#source-maps-upload" />
-          ),
-        }
-      )}
+    <Fragment>
+      <p>
+        {tct(
+          'Make sure source maps is not disabled as in the snippet below. For more details [docLink:read the docs].',
+          {
+            docLink: (
+              <ExternalLink href="https://docs.sentry.io/platforms/javascript/guides/sveltekit/manual-setup/#source-maps-upload" />
+            ),
+          }
+        )}
+      </p>
       <InstructionCodeSnippet language="javascript" dark filename="vite.config.(js|ts)">
         {`export default {
   plugins: [
@@ -433,10 +476,25 @@ function MetaFrameworkConfigInfo({
   // ... rest of your Vite config
 };`}
       </InstructionCodeSnippet>
-    </p>
+    </Fragment>
   );
 }
 type SourceMapsDocLinks = ReturnType<typeof getSourceMapsDocLinks>;
+
+function DebuggerSection({
+  title,
+  children,
+}: {
+  children: React.ReactNode;
+  title: React.ReactNode;
+}) {
+  return (
+    <DebuggerSectionContainer>
+      <h5>{title}</h5>
+      {children}
+    </DebuggerSectionContainer>
+  );
+}
 
 export function SourceMapsDebuggerModal({
   Body,
@@ -444,9 +502,11 @@ export function SourceMapsDebuggerModal({
   Footer,
   sourceResolutionResults,
   analyticsParams,
-  orgSlug,
+  organization,
   projectId,
 }: SourceMapsDebuggerModalProps) {
+  const {openModal} = useModal();
+
   const theme = useTheme();
 
   const {projects} = useProjects();
@@ -455,23 +515,55 @@ export function SourceMapsDebuggerModal({
   const platform = getPlatform(sourceResolutionResults);
   const sourceMapsDocLinks = getSourceMapsDocLinks(platform);
 
+  const hideDebugIdsTab = sourceResolutionResults.sdkDebugIdSupport === 'not-supported';
+  const hideReleasesTab = sourceResolutionResults.sdkDebugIdSupport === 'full';
+  const hideHostingPubliclyTab =
+    !sourceResolutionResults.hasScrapingData ||
+    isReactNativeSDK({sdkName: sourceResolutionResults.sdkName});
+
+  const tabOptions = useMemo(
+    () => [
+      {
+        key: 'debug-ids' as const,
+        hidden: hideDebugIdsTab,
+        progress: sourceResolutionResults.debugIdProgressPercent,
+      },
+      {
+        key: 'release' as const,
+        hidden: hideReleasesTab,
+        progress: sourceResolutionResults.releaseProgressPercent,
+      },
+      {
+        key: 'fetching' as const,
+        hidden: hideHostingPubliclyTab,
+        progress: sourceResolutionResults.scrapingProgressPercent,
+      },
+    ],
+    [
+      hideDebugIdsTab,
+      hideReleasesTab,
+      hideHostingPubliclyTab,
+      sourceResolutionResults.debugIdProgressPercent,
+      sourceResolutionResults.releaseProgressPercent,
+      sourceResolutionResults.scrapingProgressPercent,
+    ]
+  );
+
+  const visibleTabs = tabOptions.filter(tab => !tab.hidden);
+  const hideAllTabs = visibleTabs.length === 1;
+
   const [activeTab, setActiveTab] = useState<'debug-ids' | 'release' | 'fetching'>(() => {
-    // If the SDK supports Debug IDs, the Debug IDs tab should be shown by default
-    if (sourceResolutionResults.sdkDebugIdSupport === 'full') {
-      return 'debug-ids';
+    if (hideAllTabs) {
+      const onlyVisible = visibleTabs[0];
+      if (onlyVisible) {
+        return onlyVisible.key;
+      }
     }
 
-    const possibleTabs = [
-      {tab: 'debug-ids', progress: sourceResolutionResults.debugIdProgressPercent},
-      {tab: 'release', progress: sourceResolutionResults.releaseProgressPercent},
-      {tab: 'fetching', progress: sourceResolutionResults.scrapingProgressPercent},
-    ] as const;
-
     // Get the tab with the most progress
-    return possibleTabs.reduce(
-      (prev, curr) => (curr.progress > prev.progress ? curr : prev),
-      possibleTabs[sourceResolutionResults.sdkDebugIdSupport === 'not-supported' ? 1 : 0]
-    ).tab;
+    return visibleTabs.reduce((prev, curr) =>
+      curr.progress > prev.progress ? curr : prev
+    ).key;
   });
 
   return (
@@ -482,199 +574,321 @@ export function SourceMapsDebuggerModal({
       <Body>
         <p>
           {t(
-            "It looks like the original source code for this stack frame couldn't be determined when this error was captured. To get the original code for this stack frame, Sentry needs source maps to be configured."
+            "It looks like the original source code for this stack frame couldn't be determined when this error was captured. To get the original code for this stack frame, Sentry needs source maps to be uploaded."
           )}
         </p>
-        {metaFrameworksWithSentryWizardInOnboarding.includes(platform) ? (
-          <MetaFrameworkConfigInfo
-            framework={platform}
-            orgSlug={orgSlug}
-            projectSlug={project?.slug}
-          />
-        ) : (
-          <SentryWizardCallout
-            analyticsParams={analyticsParams}
-            orgSlug={orgSlug}
-            projectSlug={project?.slug}
-          />
-        )}
-        <p>
-          {t(
-            "Secondly, let's go through a checklist to help you troubleshoot why source maps aren't showing up. There are a few ways to configure them:"
-          )}
-        </p>
-        <Tabs<'debug-ids' | 'release' | 'fetching'>
-          value={activeTab}
-          onChange={setActiveTab}
-        >
-          <TabList>
-            <TabList.Item
-              key="debug-ids"
-              textValue={`${t('Debug IDs')} (${
-                sourceResolutionResults.debugIdProgress
-              }/4)`}
-              hidden={sourceResolutionResults.sdkDebugIdSupport === 'not-supported'}
-            >
-              <StyledProgressRing
-                progressColor={
-                  activeTab === 'debug-ids' ? theme.purple300 : theme.gray300
-                }
-                backgroundColor={theme.gray200}
-                value={sourceResolutionResults.debugIdProgressPercent * 100}
-                size={16}
-                barWidth={4}
-              />
-              {`${t('Debug IDs')}${
-                sourceResolutionResults.sdkDebugIdSupport === 'not-supported'
-                  ? ''
-                  : ' ' + t('(recommended)')
-              }`}
-            </TabList.Item>
-            <TabList.Item
-              key="release"
-              textValue={`${t('Releases')} (${
-                sourceResolutionResults.releaseProgress
-              }/4)`}
-            >
-              <StyledProgressRing
-                progressColor={activeTab === 'release' ? theme.purple300 : theme.gray300}
-                backgroundColor={theme.gray200}
-                value={sourceResolutionResults.releaseProgressPercent * 100}
-                size={16}
-                barWidth={4}
-              />
-              {t('Releases')}
-            </TabList.Item>
-            <TabList.Item
-              key="fetching"
-              textValue={`${t('Hosting Publicly')} (${
-                sourceResolutionResults.scrapingProgress
-              }/4)`}
-              hidden={
-                !sourceResolutionResults.hasScrapingData ||
-                isReactNativeSDK({sdkName: sourceResolutionResults.sdkName})
+        <DebuggerSection title={t('Why Configure Source Maps?')}>
+          <p>
+            {t(
+              "With properly configured source maps, you'll see the code that was written instead of minified, obfuscated code. This makes debugging significantly easier and faster."
+            )}
+          </p>
+          <p>
+            {t(
+              'An image says more than a thousand words. Below you can see a comparison of how a bad and a good stack trace look like:'
+            )}
+          </p>
+          <div>
+            <ContentSliderDiff.Header>
+              <Flex align="center">{t('Without Source Maps')}</Flex>
+              <Flex align="center">{t('With Source Maps')}</Flex>
+            </ContentSliderDiff.Header>
+            <ContentSliderDiff.Body
+              before={
+                <img src={BadStackTraceExample} alt={t('Bad Stack Trace Example')} />
               }
-            >
-              <StyledProgressRing
-                progressColor={activeTab === 'fetching' ? theme.purple300 : theme.gray300}
-                backgroundColor={theme.gray200}
-                value={sourceResolutionResults.scrapingProgressPercent * 100}
-                size={16}
-                barWidth={4}
-              />
-              {t('Hosting Publicly')}
-            </TabList.Item>
-          </TabList>
-          <StyledTabPanels>
-            <TabPanels.Item key="debug-ids">
-              <p>
-                {tct(
-                  '[link:Debug IDs] are a way of matching your source files to source maps. Follow all of the steps below to get a readable stack trace:',
-                  {
-                    link: defined(sourceMapsDocLinks.debugIds) ? (
-                      <ExternalLinkWithIcon href={sourceMapsDocLinks.debugIds} />
-                    ) : (
-                      <Fragment />
-                    ),
-                  }
-                )}
-              </p>
-              <CheckList>
-                <InstalledSdkChecklistItem
-                  setActiveTab={setActiveTab}
-                  sourceResolutionResults={sourceResolutionResults}
-                />
-                <HasDebugIdChecklistItem
-                  shouldValidate={
-                    sourceResolutionResults.sdkDebugIdSupport === 'full' ||
-                    sourceResolutionResults.sdkDebugIdSupport === 'unofficial-sdk' ||
-                    sourceResolutionResults.eventHasDebugIds
-                  }
-                  sourceResolutionResults={sourceResolutionResults}
-                />
-                <UploadedSourceFileWithCorrectDebugIdChecklistItem
-                  shouldValidate={sourceResolutionResults.stackFrameDebugId !== null}
-                  sourceResolutionResults={sourceResolutionResults}
-                />
-                <UploadedSourceMapWithCorrectDebugIdChecklistItem
-                  shouldValidate={
-                    sourceResolutionResults.uploadedSourceFileWithCorrectDebugId
-                  }
-                  sourceResolutionResults={sourceResolutionResults}
-                />
-              </CheckList>
-              {sourceResolutionResults.debugIdProgressPercent === 1 ? (
-                <ChecklistDoneNote />
-              ) : (
-                <VerifyAgainNote />
+              after={
+                <img src={GoodStackTraceExample} alt={t('Good Stack Trace Example')} />
+              }
+              minHeight="300px"
+            />
+          </div>
+        </DebuggerSection>
+        <DebuggerSection title={t('Troubleshooting Your Source Maps')}>
+          <h6>{t('Latest Sentry Tools')}</h6>
+          <p>
+            {t(
+              'Keep your Sentry tools up to date to avoid issues with source map uploads and ensure full compatibility.'
+            )}
+          </p>
+          <h6>{t('Source Maps Setup')}</h6>
+          {isReactNativeSDK({sdkName: sourceResolutionResults.sdkName}) ? (
+            <WizardInstructionParagraph>
+              {tct(
+                "For React Native projects, source maps should be generated and uploaded automatically during the build process. If they're not showing up, chances are something's off in your setup. [link:Our docs] can help you double-check.",
+                {
+                  link: (
+                    <ExternalLinkWithIcon href="https://docs.sentry.io/platforms/react-native/sourcemaps/" />
+                  ),
+                }
               )}
-            </TabPanels.Item>
-            <TabPanels.Item key="release">
-              <p>
-                {tct(
-                  'You can match your stack trace to your source code based on [link:Releases] and artifact names. Follow all of the steps below to get a readable stack trace:',
-                  {
-                    link: (
-                      <ExternalLinkWithIcon href="https://docs.sentry.io/product/releases/" />
-                    ),
-                  }
-                )}
-              </p>
-              <CheckList>
-                <EventHasReleaseNameChecklistItem
-                  sourceResolutionResults={sourceResolutionResults}
-                />
-                <ReleaseHasUploadedArtifactsChecklistItem
-                  shouldValidate={sourceResolutionResults.release !== null}
-                  sourceResolutionResults={sourceResolutionResults}
-                />
-                <ReleaseSourceFileMatchingChecklistItem
-                  shouldValidate={sourceResolutionResults.releaseHasSomeArtifact}
-                  sourceResolutionResults={sourceResolutionResults}
-                />
-                <ReleaseSourceMapMatchingChecklistItem
-                  shouldValidate={
-                    sourceResolutionResults.sourceFileReleaseNameFetchingResult ===
-                    'found'
-                  }
-                  sourceResolutionResults={sourceResolutionResults}
-                />
-              </CheckList>
-              {sourceResolutionResults.releaseProgressPercent === 1 ? (
-                <ChecklistDoneNote />
-              ) : (
-                <VerifyAgainNote />
+            </WizardInstructionParagraph>
+          ) : metaFrameworksWithSentryWizardInOnboarding.includes(platform) ? (
+            <MetaFrameworkConfigInfo
+              framework={platform}
+              orgSlug={organization?.slug}
+              projectSlug={project?.slug}
+            />
+          ) : (
+            <SentryWizardCallout
+              analyticsParams={analyticsParams}
+              organization={organization}
+              project={project}
+            />
+          )}
+          <h6>{t('Troubleshooting Checklist')}</h6>
+          {!hideAllTabs && (
+            <p>
+              {t(
+                "Now, let's go through a quick checklist to help you troubleshoot your source maps further. There are a few ways to configure them:"
               )}
-            </TabPanels.Item>
-            <TabPanels.Item key="fetching">
-              <p>
-                {tct(
-                  'Sentry will fetch your source files and source maps if you [link:host them publicly].',
-                  {
-                    link: defined(sourceMapsDocLinks.hostingPublicly) ? (
-                      <ExternalLinkWithIcon href={sourceMapsDocLinks.hostingPublicly} />
-                    ) : (
-                      <Fragment />
-                    ),
-                  }
-                )}
-              </p>
-              <CheckList>
-                <ScrapingSourceFileAvailableChecklistItem
-                  sourceResolutionResults={sourceResolutionResults}
-                />
-                <ScrapingSourceMapAvailableChecklistItem
-                  sourceResolutionResults={sourceResolutionResults}
-                />
-              </CheckList>
-              {sourceResolutionResults.scrapingProgressPercent === 1 ? (
-                <ChecklistDoneNote />
-              ) : (
-                <VerifyAgainNote />
-              )}
-            </TabPanels.Item>
-          </StyledTabPanels>
-        </Tabs>
+            </p>
+          )}
+          <Tabs
+            aria-label={t('Source map debug details')}
+            value={activeTab}
+            onChange={setActiveTab}
+          >
+            {({TabList, TabPanels}) => (
+              <Fragment>
+                <TabList>
+                  <TabList.Item
+                    key="debug-ids"
+                    textValue={`${t('Debug IDs')} (${
+                      sourceResolutionResults.debugIdProgress
+                    }/4)`}
+                    hidden={hideDebugIdsTab || hideAllTabs}
+                  >
+                    <StyledProgressRing
+                      progressColor={
+                        activeTab === 'debug-ids'
+                          ? theme.tokens.graphics.accent.vibrant
+                          : theme.tokens.graphics.neutral.vibrant
+                      }
+                      backgroundColor={theme.tokens.background.transparent.neutral.muted}
+                      value={sourceResolutionResults.debugIdProgressPercent * 100}
+                      size={16}
+                      barWidth={4}
+                    />
+                    {`${t('Debug IDs')}${
+                      sourceResolutionResults.sdkDebugIdSupport === 'not-supported'
+                        ? ''
+                        : ' ' + t('(recommended)')
+                    }`}
+                  </TabList.Item>
+                  <TabList.Item
+                    key="release"
+                    textValue={`${t('Releases')} (${
+                      sourceResolutionResults.releaseProgress
+                    }/4)`}
+                    hidden={hideReleasesTab || hideAllTabs}
+                  >
+                    <StyledProgressRing
+                      progressColor={
+                        activeTab === 'release'
+                          ? theme.tokens.graphics.accent.vibrant
+                          : theme.tokens.graphics.neutral.vibrant
+                      }
+                      backgroundColor={theme.tokens.background.transparent.neutral.muted}
+                      value={sourceResolutionResults.releaseProgressPercent * 100}
+                      size={16}
+                      barWidth={4}
+                    />
+                    {t('Releases')}
+                  </TabList.Item>
+                  <TabList.Item
+                    key="fetching"
+                    textValue={`${t('Hosting Publicly')} (${
+                      sourceResolutionResults.scrapingProgress
+                    }/4)`}
+                    hidden={hideHostingPubliclyTab || hideAllTabs}
+                  >
+                    <StyledProgressRing
+                      progressColor={
+                        activeTab === 'fetching'
+                          ? theme.tokens.graphics.accent.vibrant
+                          : theme.tokens.graphics.neutral.vibrant
+                      }
+                      backgroundColor={theme.tokens.background.transparent.neutral.muted}
+                      value={sourceResolutionResults.scrapingProgressPercent * 100}
+                      size={16}
+                      barWidth={4}
+                    />
+                    {t('Hosting Publicly')}
+                  </TabList.Item>
+                </TabList>
+                <Container paddingTop={hideAllTabs ? undefined : 'xl'}>
+                  {layoutProps => (
+                    <TabPanels {...layoutProps}>
+                      <TabPanels.Item key="debug-ids">
+                        {hideAllTabs ? (
+                          <p>
+                            {isReactNativeSDK({sdkName: sourceResolutionResults.sdkName})
+                              ? tct(
+                                  "After confirming your setup is correct, the next step is verifying your Debug IDs, which link your source files to the source maps. Let's make sure they're set up properly by running through this quick checklist:",
+                                  {
+                                    link: sourceMapsDocLinks.debugIds ? (
+                                      <ExternalLink href={sourceMapsDocLinks.debugIds} />
+                                    ) : undefined,
+                                  }
+                                )
+                              : tct(
+                                  "We rely on [link:Debug IDs] to link your source files to the maps, so let's make sure they're set up correctly:",
+                                  {
+                                    link: sourceMapsDocLinks.debugIds ? (
+                                      <ExternalLink href={sourceMapsDocLinks.debugIds} />
+                                    ) : undefined,
+                                  }
+                                )}
+                          </p>
+                        ) : (
+                          <p>
+                            {tct(
+                              '[link:Debug IDs] are a way of matching your source files to source maps. Follow all of the steps below to get a readable stack trace:',
+                              {
+                                link: defined(sourceMapsDocLinks.debugIds) ? (
+                                  <ExternalLinkWithIcon
+                                    href={sourceMapsDocLinks.debugIds}
+                                  />
+                                ) : (
+                                  <Fragment />
+                                ),
+                              }
+                            )}
+                          </p>
+                        )}
+                        <CheckList>
+                          <InstalledSdkChecklistItem
+                            setActiveTab={setActiveTab}
+                            sourceResolutionResults={sourceResolutionResults}
+                          />
+                          <HasDebugIdChecklistItem
+                            shouldValidate={
+                              sourceResolutionResults.sdkDebugIdSupport === 'full' ||
+                              sourceResolutionResults.sdkDebugIdSupport ===
+                                'unofficial-sdk' ||
+                              sourceResolutionResults.eventHasDebugIds
+                            }
+                            sourceResolutionResults={sourceResolutionResults}
+                          />
+                          <UploadedSourceFileWithCorrectDebugIdChecklistItem
+                            shouldValidate={
+                              sourceResolutionResults.stackFrameDebugId !== null
+                            }
+                            sourceResolutionResults={sourceResolutionResults}
+                            projectSlug={project?.slug}
+                          />
+                          <UploadedSourceMapWithCorrectDebugIdChecklistItem
+                            shouldValidate={
+                              sourceResolutionResults.uploadedSourceFileWithCorrectDebugId
+                            }
+                            sourceResolutionResults={sourceResolutionResults}
+                            projectSlug={project?.slug}
+                          />
+                        </CheckList>
+                        {sourceResolutionResults.debugIdProgressPercent === 1 ? (
+                          <ChecklistDoneNote />
+                        ) : (
+                          <VerifyAgainNote />
+                        )}
+                      </TabPanels.Item>
+                      <TabPanels.Item key="release">
+                        {hideAllTabs ? (
+                          <p>
+                            {isReactNativeSDK({sdkName: sourceResolutionResults.sdkName})
+                              ? tct(
+                                  "After confirming your setup is correct, the next step is to check whether your source maps are properly linked to your stack traces. This happens through [link:Releases] and artifact names, so let's make sure those are configured correctly:",
+                                  {
+                                    link: (
+                                      <ExternalLinkWithIcon href="https://docs.sentry.io/product/releases/" />
+                                    ),
+                                  }
+                                )
+                              : t(
+                                  "Now, let's go through a checklist to troubleshoot why your source maps aren't showing up. Your stack trace is matched to your source code using [link:Releases] and artifact names, so let's ensure that's set up correctly:",
+                                  {
+                                    link: (
+                                      <ExternalLinkWithIcon href="https://docs.sentry.io/product/releases/" />
+                                    ),
+                                  }
+                                )}
+                          </p>
+                        ) : (
+                          <p>
+                            {tct(
+                              'You can match your stack trace to your source code based on [link:Releases] and artifact names. Follow all of the steps below to get a readable stack trace:',
+                              {
+                                link: (
+                                  <ExternalLinkWithIcon href="https://docs.sentry.io/product/releases/" />
+                                ),
+                              }
+                            )}
+                          </p>
+                        )}
+                        <CheckList>
+                          <EventHasReleaseNameChecklistItem
+                            sourceResolutionResults={sourceResolutionResults}
+                          />
+                          <ReleaseHasUploadedArtifactsChecklistItem
+                            shouldValidate={sourceResolutionResults.release !== null}
+                            sourceResolutionResults={sourceResolutionResults}
+                          />
+                          <ReleaseSourceFileMatchingChecklistItem
+                            shouldValidate={
+                              sourceResolutionResults.releaseHasSomeArtifact
+                            }
+                            sourceResolutionResults={sourceResolutionResults}
+                          />
+                          <ReleaseSourceMapMatchingChecklistItem
+                            shouldValidate={
+                              sourceResolutionResults.sourceFileReleaseNameFetchingResult ===
+                              'found'
+                            }
+                            sourceResolutionResults={sourceResolutionResults}
+                          />
+                        </CheckList>
+                        {sourceResolutionResults.releaseProgressPercent === 1 ? (
+                          <ChecklistDoneNote />
+                        ) : (
+                          <VerifyAgainNote />
+                        )}
+                      </TabPanels.Item>
+                      <TabPanels.Item key="fetching">
+                        <p>
+                          {tct(
+                            'Sentry will fetch your source files and source maps if you [link:host them publicly].',
+                            {
+                              link: defined(sourceMapsDocLinks.hostingPublicly) ? (
+                                <ExternalLinkWithIcon
+                                  href={sourceMapsDocLinks.hostingPublicly}
+                                />
+                              ) : (
+                                <Fragment />
+                              ),
+                            }
+                          )}
+                        </p>
+                        <CheckList>
+                          <ScrapingSourceFileAvailableChecklistItem
+                            sourceResolutionResults={sourceResolutionResults}
+                          />
+                          <ScrapingSourceMapAvailableChecklistItem
+                            sourceResolutionResults={sourceResolutionResults}
+                          />
+                        </CheckList>
+                        {sourceResolutionResults.scrapingProgressPercent === 1 ? (
+                          <ChecklistDoneNote />
+                        ) : (
+                          <VerifyAgainNote />
+                        )}
+                      </TabPanels.Item>
+                    </TabPanels>
+                  )}
+                </Container>
+              </Fragment>
+            )}
+          </Tabs>
+        </DebuggerSection>
       </Body>
       <Footer>
         <Link
@@ -702,23 +916,23 @@ export function SourceMapsDebuggerModal({
 function CheckListItem({children, title, status}: PropsWithChildren<CheckListItemProps>) {
   return (
     <ListItemContainer>
-      <CheckMarkContainer>
+      <Stack align="center">
         {
           {
-            none: <IconCircle size="md" color="gray200" />,
-            checked: <IconCheckmark size="md" color="green300" isCircled />,
-            alert: <IconWarning size="md" color="yellow300" />,
-            question: <IconQuestion size="md" color="gray300" />,
+            none: <IconCircle size="md" variant="muted" />,
+            checked: <IconCheckmark size="md" variant="success" />,
+            alert: <IconWarning size="md" variant="warning" />,
+            question: <IconInfo size="md" variant="muted" />,
           }[status]
         }
         <Line className="source-map-debugger-modal-checklist-line" />
-      </CheckMarkContainer>
-      <ListItemContentContainer>
-        <ListItemTitleWrapper>
+      </Stack>
+      <Container flexGrow={1} paddingBottom="xl" marginLeft="lg" maxWidth="100%">
+        <Flex align="center" minHeight="20px">
           <ListItemTitle status={status}>{title}</ListItemTitle>
-        </ListItemTitleWrapper>
+        </Flex>
         {children}
-      </ListItemContentContainer>
+      </Container>
     </ListItemContainer>
   );
 }
@@ -746,7 +960,7 @@ function InstalledSdkChecklistItem({
   if (sourceResolutionResults.sdkDebugIdSupport === 'needs-upgrade') {
     return (
       <CheckListItem status="alert" title={errorMessage}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>{t('Outdated SDK')}</h6>
           <p>
             {sourceResolutionResults.sdkVersion === null
@@ -772,9 +986,7 @@ function InstalledSdkChecklistItem({
           <p>
             {tct(
               'If upgrading the SDK is not an option for you, you can use the [link:Release] process instead.',
-              {
-                link: <Link to="" onClick={() => setActiveTab('release')} />,
-              }
+              {link: <Link to="" onClick={() => setActiveTab('release')} />}
             )}
           </p>
         </CheckListInstruction>
@@ -785,14 +997,12 @@ function InstalledSdkChecklistItem({
   if (sourceResolutionResults.sdkDebugIdSupport === 'not-supported') {
     return (
       <CheckListItem status="alert" title={errorMessage}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>{t("SDK Doesn't Support Debug IDs")}</h6>
           <p>
             {tct(
               'The SDK you are using does not support debug IDs yet. We recommend using the [link:Release] process instead.',
-              {
-                link: <Link to="" onClick={() => setActiveTab('release')} />,
-              }
+              {link: <Link to="" onClick={() => setActiveTab('release')} />}
             )}
           </p>
         </CheckListInstruction>
@@ -802,14 +1012,12 @@ function InstalledSdkChecklistItem({
 
   return (
     <CheckListItem status="question" title={maybeErrorMessage}>
-      <CheckListInstruction type="muted">
+      <CheckListInstruction variant="muted">
         <h6>{t('Unofficial SDK')}</h6>
         <p>
           {tct(
             "You are using an unofficial Sentry SDK. Please check whether this SDK already supports Debug IDs. It's possible that this SDK supports debug IDs but you may be better off using the [link:Release Name] method of uploading source maps.",
-            {
-              link: <Link to="" onClick={() => setActiveTab('release')} />,
-            }
+            {link: <Link to="" onClick={() => setActiveTab('release')} />}
           )}
         </p>
         <p>
@@ -833,25 +1041,18 @@ function getToolUsedToUploadSourceMaps({
     'esbuild-plugin',
   ];
 
-  return tools.reduce(
-    (acc, tool) => {
-      const key = tool.replace(/-([a-z])/g, (_match, name) => name.toUpperCase());
-      acc[key] = releaseUserAgent?.includes(tool) ?? false;
-      return acc;
-    },
-    {} as Record<string, boolean>
-  );
+  return tools.reduce<Record<string, boolean>>((acc, tool) => {
+    const key = tool.replace(/-([a-z])/g, (_match, name) => name.toUpperCase());
+    acc[key] = releaseUserAgent?.includes(tool) ?? false;
+    return acc;
+  }, {});
 }
 
 type ToolUsedToUploadSourceMaps = ReturnType<typeof getToolUsedToUploadSourceMaps>;
 
 const pluginConfig: Record<
   keyof Omit<ToolUsedToUploadSourceMaps, 'sentryCli'>,
-  {
-    configFile: string;
-    link: string;
-    name: string;
-  }
+  {configFile: string; link: string; name: string}
 > = {
   vitePlugin: {
     name: 'Vite',
@@ -892,7 +1093,7 @@ function SentryPluginMessage({
     return (
       <p>
         {tct(
-          'For your Sentry [pluginNameAndLink] Plugin, check your [configFile] and ensure the plugin is active when building your production app. You cannot do two separate builds—one for uploading to Sentry with the plugin active, and one for deploying without it. The plugin needs to be active for every build.',
+          'For your Sentry [pluginNameAndLink] Plugin, check your [configFile] and ensure the plugin is active when building your production app. You cannot do two separate builds—one for uploading to Sentry with the plugin active, and one for deploying without it.',
           {
             pluginNameAndLink: (
               <ExternalLinkWithIcon href={plugin.link}>
@@ -909,7 +1110,7 @@ function SentryPluginMessage({
   return (
     <p>
       {tct(
-        'If you are using a [bundlerPluginRepoLink:Sentry Plugin for your Bundler], the plugin needs to be active when building your production app. You cannot do two separate builds, for example, one for uploading to Sentry with the plugin being active and one for deploying without the plugin. The plugin needs to be active for every build.',
+        'If you are using a [bundlerPluginRepoLink:Sentry Plugin for your Bundler], the plugin needs to be active when building your production app. You cannot do two separate builds, for example, one for uploading to Sentry with the plugin being active and one for deploying without the plugin.',
         {
           bundlerPluginRepoLink: (
             <ExternalLinkWithIcon href={sourceMapsDocLinks.bundlerPluginRepoLink} />
@@ -953,7 +1154,7 @@ function SentryCliMessage({
           'Since you are utilizing [sentryCliLink:Sentry CLI], ensure that you deploy the exact files that the [injectCommand] command has modified.',
           {
             sentryCliLink: <ExternalLinkWithIcon href={sourceMapsDocLinks.sentryCli} />,
-            injectCommand: <MonoBlock>sentry-cli sourcemaps inject</MonoBlock>,
+            injectCommand: <MonoBlock>sentry sourcemap inject</MonoBlock>,
           }
         )}
       </p>
@@ -966,7 +1167,7 @@ function SentryCliMessage({
         'If you are utilizing [sentryCliLink:Sentry CLI], ensure that you deploy the exact files that the [injectCommand] command has modified.',
         {
           sentryCliLink: <ExternalLinkWithIcon href={sourceMapsDocLinks.sentryCli} />,
-          injectCommand: <MonoBlock>sentry-cli sourcemaps inject</MonoBlock>,
+          injectCommand: <MonoBlock>sentry sourcemap inject</MonoBlock>,
         }
       )}
     </p>
@@ -996,7 +1197,7 @@ function HasDebugIdChecklistItem({
   if (sourceResolutionResults.eventHasDebugIds) {
     return (
       <CheckListItem status="alert" title={errorMessage}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>{t('Source Is Missing Injection')}</h6>
           <p>
             {tct(
@@ -1015,7 +1216,7 @@ function HasDebugIdChecklistItem({
     );
     return (
       <CheckListItem status="alert" title={errorMessage}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>Uploaded Files Not Deployed</h6>
           {isReactNativeSDK({sdkName: sourceResolutionResults.sdkName}) ? (
             <Fragment>
@@ -1031,7 +1232,7 @@ function HasDebugIdChecklistItem({
               </p>
               <p>
                 {tct(
-                  'The [bundlerPluginRepoLink:Sentry Metro Plugin] needs to be active when building your production app. You cannot do two separate builds, for example, one for uploading to Sentry with the plugin being active and one for deploying without the plugin. The plugin needs to be active for every build.',
+                  'The [bundlerPluginRepoLink:Sentry Metro Plugin] needs to be active when building your production app. You cannot do two separate builds, for example, one for uploading to Sentry with the plugin being active and one for deploying without the plugin.',
                   {
                     bundlerPluginRepoLink: (
                       <ExternalLinkWithIcon
@@ -1065,14 +1266,6 @@ function HasDebugIdChecklistItem({
               toolUsedToUploadSourceMaps={toolUsedToUploadSourceMaps}
             />
           )}
-          <p>
-            {tct(
-              'Read the [link:Sentry Source Maps Documentation] to learn how to inject Debug IDs into your build artifacts and how to upload them to Sentry.',
-              {
-                link: <ExternalLinkWithIcon href={sourceMapsDocLinks.sourcemaps} />,
-              }
-            )}
-          </p>
         </CheckListInstruction>
       </CheckListItem>
     );
@@ -1080,14 +1273,12 @@ function HasDebugIdChecklistItem({
 
   return (
     <CheckListItem status="alert" title={errorMessage}>
-      <CheckListInstruction type="muted">
+      <CheckListInstruction variant="muted">
         <h6>{t('No Debug ID Tooling Used')}</h6>
         <p>
           {tct(
             "This event doesn't contain any Debug IDs. Read the [link:Sentry Source Maps Documentation] to learn how to inject Debug IDs into your build artifacts and how to upload them to Sentry.",
-            {
-              link: <ExternalLinkWithIcon href={sourceMapsDocLinks.sourcemaps} />,
-            }
+            {link: <ExternalLinkWithIcon href={sourceMapsDocLinks.sourcemaps} />}
           )}
         </p>
       </CheckListInstruction>
@@ -1095,17 +1286,62 @@ function HasDebugIdChecklistItem({
   );
 }
 
+function DebugIdMismatchMessage({
+  debugId,
+  projectSlug,
+}: {
+  debugId: string | null;
+  projectSlug?: string;
+}) {
+  const organization = useOrganization();
+  // At this point debugId is always defined. The types need to be fixed
+  if (!debugId) {
+    return (
+      <Fragment>
+        {t(
+          "When Sentry processed this event, it did not find a file with this stack frame's Debug ID."
+        )}
+      </Fragment>
+    );
+  }
+
+  return tct(
+    "When Sentry processed this event, it did not find a file with this stack frame's Debug ID: [debugId]",
+    {
+      debugId: projectSlug ? (
+        <LinkButton
+          to={{
+            pathname: `/settings/${organization.slug}/projects/${projectSlug}/source-maps/`,
+            query: {query: debugId},
+          }}
+          icon={<IconOpen />}
+          aria-label={t('View source map Debug ID %(debugId)s in project settings', {
+            debugId,
+          })}
+          size="xs"
+        >
+          {debugId}
+        </LinkButton>
+      ) : (
+        <MonoBlock>{debugId}</MonoBlock>
+      ),
+    }
+  );
+}
+
 function UploadedSourceFileWithCorrectDebugIdChecklistItem({
   sourceResolutionResults,
   shouldValidate,
+  projectSlug,
 }: {
   shouldValidate: boolean;
   sourceResolutionResults: FrameSourceMapDebuggerData;
+  projectSlug?: string;
 }) {
   const platform = getPlatform(sourceResolutionResults);
   const sourceMapsDocLinks = getSourceMapsDocLinks(platform);
-  const successMessage = t('Source file with a matching Debug ID was uploaded');
-  const errorMessage = t('Missing source file with a matching Debug ID');
+  const successMessage = t('Source file with a matching Debug ID was found');
+  const errorMessage = t('No source file with a matching Debug ID was found');
 
   if (!shouldValidate) {
     return <CheckListItem status="none" title={successMessage} />;
@@ -1118,24 +1354,19 @@ function UploadedSourceFileWithCorrectDebugIdChecklistItem({
   if (sourceResolutionResults.uploadedSomeArtifactWithDebugId) {
     return (
       <CheckListItem status="alert" title={errorMessage}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>{t('No Source File With Matching Debug ID')}</h6>
           <p>
-            {tct(
-              "You already uploaded artifacts with Debug IDs but none of the uploaded source files had a Debug ID matching this stack frame's Debug ID: [debugId]",
-              {
-                debugId: (
-                  <MonoBlock>{sourceResolutionResults.stackFrameDebugId}</MonoBlock>
-                ),
-              }
-            )}
+            <DebugIdMismatchMessage
+              projectSlug={projectSlug}
+              debugId={sourceResolutionResults.stackFrameDebugId}
+            />
           </p>
           <p>
             {t(
-              'Make sure to inject Debug IDs into all of your source files and to upload all of them to Sentry.'
+              'Your project has artifacts with Debug IDs. You may have uploaded the matching source file after Sentry processed this event. Inject Debug IDs into all of your source files and upload them before you deploy. Then redeploy and capture a new event.'
             )}
           </p>
-          {/* TODO: Link to Uploaded Artifacts */}
         </CheckListInstruction>
       </CheckListItem>
     );
@@ -1143,14 +1374,12 @@ function UploadedSourceFileWithCorrectDebugIdChecklistItem({
 
   return (
     <CheckListItem status="alert" title={errorMessage}>
-      <CheckListInstruction type="muted">
+      <CheckListInstruction variant="muted">
         <h6>{t('No Artifacts With Debug IDs Uploaded')}</h6>
         <p>
           {tct(
             "You didn't upload any artifacts with debug IDs yet. Read the [link:Sentry Source Maps Documentation] to learn how to inject Debug IDs into your build artifacts and how to upload them to Sentry.",
-            {
-              link: <ExternalLinkWithIcon href={sourceMapsDocLinks.sourcemaps} />,
-            }
+            {link: <ExternalLinkWithIcon href={sourceMapsDocLinks.sourcemaps} />}
           )}
         </p>
         {/* TODO: Link to Uploaded Artifacts */}
@@ -1162,14 +1391,16 @@ function UploadedSourceFileWithCorrectDebugIdChecklistItem({
 function UploadedSourceMapWithCorrectDebugIdChecklistItem({
   sourceResolutionResults,
   shouldValidate,
+  projectSlug,
 }: {
   shouldValidate: boolean;
   sourceResolutionResults: FrameSourceMapDebuggerData;
+  projectSlug?: string;
 }) {
   const platform = getPlatform(sourceResolutionResults);
   const sourceMapsDocLinks = getSourceMapsDocLinks(platform);
-  const successMessage = t('Uploaded source map with a matching Debug ID');
-  const errorMessage = t('Missing source map with a matching Debug ID');
+  const successMessage = t('Source map with a matching Debug ID was found');
+  const errorMessage = t('No source map with a matching Debug ID was found');
 
   if (!shouldValidate) {
     return <CheckListItem status="none" title={successMessage} />;
@@ -1182,24 +1413,19 @@ function UploadedSourceMapWithCorrectDebugIdChecklistItem({
   if (sourceResolutionResults.uploadedSomeArtifactWithDebugId) {
     return (
       <CheckListItem status="alert" title={errorMessage}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>{t('No Source Map With Matching Debug ID')}</h6>
           <p>
-            {tct(
-              "You already uploaded artifacts with Debug IDs but none of the uploaded source maps had a Debug ID matching this stack frame's Debug ID: [debugId]",
-              {
-                debugId: (
-                  <MonoBlock>{sourceResolutionResults.stackFrameDebugId}</MonoBlock>
-                ),
-              }
-            )}
+            <DebugIdMismatchMessage
+              projectSlug={projectSlug}
+              debugId={sourceResolutionResults.stackFrameDebugId}
+            />
           </p>
           <p>
             {t(
-              'Make sure to inject Debug IDs into all of your source files and to upload all of them to Sentry.'
+              'Your project has artifacts with Debug IDs. You may have uploaded the matching source map after Sentry processed this event. Inject Debug IDs into all of your source files and upload the source files and source maps before you deploy. Then redeploy and capture a new event.'
             )}
           </p>
-          {/* TODO: Link to Uploaded Artifacts */}
         </CheckListInstruction>
         <SourceMapStepNotRequiredNote />
       </CheckListItem>
@@ -1208,14 +1434,12 @@ function UploadedSourceMapWithCorrectDebugIdChecklistItem({
 
   return (
     <CheckListItem status="alert" title={errorMessage}>
-      <CheckListInstruction type="muted">
+      <CheckListInstruction variant="muted">
         <h6>{t('No Artifacts Uploaded')}</h6>
         <p>
           {tct(
             "You didn't upload any artifacts with debug IDs yet. Read the [link:Sentry Source Maps Documentation] to learn how to inject Debug IDs into your build artifacts and how to upload them to Sentry.",
-            {
-              link: <ExternalLinkWithIcon href={sourceMapsDocLinks.sourcemaps} />,
-            }
+            {link: <ExternalLinkWithIcon href={sourceMapsDocLinks.sourcemaps} />}
           )}
         </p>
         {/* TODO: Link to Uploaded Artifacts */}
@@ -1241,7 +1465,7 @@ function EventHasReleaseNameChecklistItem({
 
   return (
     <CheckListItem status="alert" title={errorMessage}>
-      <CheckListInstruction type="muted">
+      <CheckListInstruction variant="muted">
         <h6>{t('No Release Value')}</h6>
         <p>
           {tct(
@@ -1293,7 +1517,7 @@ function ReleaseHasUploadedArtifactsChecklistItem({
 
   return (
     <CheckListItem status="alert" title={errorMessage}>
-      <CheckListInstruction type="muted">
+      <CheckListInstruction variant="muted">
         <h6>{t('No Uploaded Artifacts')}</h6>
         <p>
           {t(
@@ -1303,7 +1527,7 @@ function ReleaseHasUploadedArtifactsChecklistItem({
         </p>
         <p>
           {tct(
-            'Read the [link:Sentry Source Maps Documentation] to learn how to to upload your build artifacts to Sentry.',
+            'Read the [link:Sentry Source Maps Documentation] to learn how to upload your build artifacts to Sentry.',
             {
               link: defined(sourceMapsDocLinks.legacyUploadingMethods) ? (
                 <ExternalLinkWithIcon href={sourceMapsDocLinks.legacyUploadingMethods} />
@@ -1341,7 +1565,7 @@ function ReleaseSourceFileMatchingChecklistItem({
   if (sourceResolutionResults.sourceFileReleaseNameFetchingResult === 'wrong-dist') {
     return (
       <CheckListItem status="alert" title={errorMessage}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>{t('Dist Value Not Matching')}</h6>
           <p>
             {t(
@@ -1373,7 +1597,7 @@ function ReleaseSourceFileMatchingChecklistItem({
   if (sourceResolutionResults.stackFramePath === null) {
     return (
       <CheckListItem status="alert" title={errorMessage}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>{t('Stack Frame Without Path')}</h6>
           <p>
             {t(
@@ -1387,7 +1611,7 @@ function ReleaseSourceFileMatchingChecklistItem({
 
   return (
     <CheckListItem status="alert" title={errorMessage}>
-      <CheckListInstruction type="muted">
+      <CheckListInstruction variant="muted">
         <h6>{t('Stack Frame Not Matching Artifact Name')}</h6>
         <p>
           {tct(
@@ -1420,9 +1644,7 @@ function ReleaseSourceFileMatchingChecklistItem({
               )
             : tct(
                 'This event has a dist value [dist]. Please check that you uploaded your artifacts with dist [dist].',
-                {
-                  dist: <MonoBlock>{sourceResolutionResults.dist}</MonoBlock>,
-                }
+                {dist: <MonoBlock>{sourceResolutionResults.dist}</MonoBlock>}
               )}
         </p>
         {/* TODO: Link to uploaded files for this release. */}
@@ -1430,9 +1652,7 @@ function ReleaseSourceFileMatchingChecklistItem({
           <p>
             {tct(
               'If the stack frame path is changing based on runtime parameters, you can use the [link:RewriteFrames integration] to dynamically change the stack frame path.',
-              {
-                link: <ExternalLinkWithIcon href={sourceMapsDocLinks.rewriteFrames} />,
-              }
+              {link: <ExternalLinkWithIcon href={sourceMapsDocLinks.rewriteFrames} />}
             )}
           </p>
         )}
@@ -1462,7 +1682,7 @@ function ReleaseSourceMapMatchingChecklistItem({
   if (sourceResolutionResults.releaseSourceMapReference === null) {
     return (
       <CheckListItem status="alert" title={errorMessage}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>{t('Missing Source Map Reference')}</h6>
           <p>
             {tct(
@@ -1485,7 +1705,7 @@ function ReleaseSourceMapMatchingChecklistItem({
   if (sourceResolutionResults.sourceMapReleaseNameFetchingResult === 'wrong-dist') {
     return (
       <CheckListItem status="alert" title={errorMessage}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>{t('Dist Value Not Matching')}</h6>
           <p>
             {t(
@@ -1516,7 +1736,7 @@ function ReleaseSourceMapMatchingChecklistItem({
 
   return (
     <CheckListItem status="alert" title={errorMessage}>
-      <CheckListInstruction type="muted">
+      <CheckListInstruction variant="muted">
         <h6>{t('Not Found')}</h6>
         <p>
           {tct(
@@ -1539,9 +1759,7 @@ function ReleaseSourceMapMatchingChecklistItem({
               )
             : tct(
                 'This event has a dist value [dist]. Please check that you uploaded your sourcemaps with dist [dist].',
-                {
-                  dist: <MonoBlock>{sourceResolutionResults.dist}</MonoBlock>,
-                }
+                {dist: <MonoBlock>{sourceResolutionResults.dist}</MonoBlock>}
               )}
         </p>
         {/* TODO: Link to Uploaded Artifacts */}
@@ -1559,7 +1777,7 @@ function ScrapingSourceFileAvailableChecklistItem({
   if (sourceResolutionResults.sourceFileScrapingStatus === null) {
     return (
       <CheckListItem status="alert" title={t('Source file was not fetched')}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>{t('Missing Information')}</h6>
           <p>
             {t(
@@ -1581,7 +1799,7 @@ function ScrapingSourceFileAvailableChecklistItem({
   if (sourceResolutionResults.sourceFileScrapingStatus.status === 'not_attempted') {
     return (
       <CheckListItem status="alert" title={t('Source file was not fetched')}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>{t('Fetching Was Not Attempted')}</h6>
           <p>
             {t(
@@ -1595,13 +1813,13 @@ function ScrapingSourceFileAvailableChecklistItem({
   }
 
   const failureReasonTexts =
-    (SOURCE_FILE_SCRAPING_REASON_MAP as any)[
+    SOURCE_FILE_SCRAPING_REASON_MAP[
       sourceResolutionResults.sourceFileScrapingStatus.reason
     ] ?? SOURCE_FILE_SCRAPING_REASON_MAP.other;
 
   return (
     <CheckListItem status="alert" title={t('Source file is not available to Sentry')}>
-      <CheckListInstruction type="muted">
+      <CheckListInstruction variant="muted">
         <h6>
           {t('Error While Fetching The Source File:')} {failureReasonTexts.shortName}
         </h6>
@@ -1639,7 +1857,7 @@ function ScrapingSourceMapAvailableChecklistItem({
   if (sourceResolutionResults.sourceMapScrapingStatus === null) {
     return (
       <CheckListItem status="none" title={t('Source map was not fetched')}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>{t('No Source Map Reference')}</h6>
           <p>{t('There was no source map reference on the source file.')}</p>
         </CheckListInstruction>
@@ -1651,7 +1869,7 @@ function ScrapingSourceMapAvailableChecklistItem({
   if (sourceResolutionResults.sourceMapScrapingStatus.status === 'not_attempted') {
     return (
       <CheckListItem status="alert" title={t('Source map was not fetched')}>
-        <CheckListInstruction type="muted">
+        <CheckListInstruction variant="muted">
           <h6>{t('Fetching Was Not Attempted')}</h6>
           <p>
             {t(
@@ -1665,14 +1883,13 @@ function ScrapingSourceMapAvailableChecklistItem({
   }
 
   const failureReasonTexts =
-    // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
     SOURCE_MAP_SCRAPING_REASON_MAP[
       sourceResolutionResults.sourceMapScrapingStatus.reason
     ] ?? SOURCE_MAP_SCRAPING_REASON_MAP.other;
 
   return (
     <CheckListItem status="alert" title={t('Source map is not available to Sentry')}>
-      <CheckListInstruction type="muted">
+      <CheckListInstruction variant="muted">
         <h6>
           {t('Error While Fetching The Source Map:')} {failureReasonTexts.shortName}
         </h6>
@@ -1715,7 +1932,7 @@ function DistCodeSnippet() {
 function VerifyAgainNote() {
   return (
     <CompletionNoteContainer>
-      <IconRefresh size="lg" color="gray300" />
+      <IconRefresh size="lg" variant="muted" />
       <p>
         {t(
           'Once you changed your configuration, redeploy your app and capture a new event to verify your changes!'
@@ -1729,18 +1946,15 @@ function ChecklistDoneNote() {
   const isSelfHosted = ConfigStore.get('isSelfHosted');
   return (
     <CompletionNoteContainer>
-      <IconCheckmark size="md" color="green200" />
+      <IconCheckmark size="md" variant="success" />
       <p>
         {t(
           'You completed all of the steps above. Capture a new event to verify your setup!'
         )}
         {isSelfHosted
-          ? ' ' +
-            tct(
-              'If the newly captured event is still not sourcemapped, please check the logs of the [symbolicator] service of your self-hosted instance.',
-              {
-                symbolicator: <MonoBlock>symbolicator</MonoBlock>,
-              }
+          ? tct(
+              ' If the newly captured event is still not sourcemapped, please check the logs of the [symbolicator] service of your self-hosted instance.',
+              {symbolicator: <MonoBlock>symbolicator</MonoBlock>}
             )
           : ''}
       </p>
@@ -1750,7 +1964,7 @@ function ChecklistDoneNote() {
 
 function SourceMapStepNotRequiredNote() {
   return (
-    <CheckListInstruction type="muted" showIcon>
+    <CheckListInstruction variant="muted">
       {
         "You can safely ignore this step if you don't do any transformations to your code before deploying."
       }
@@ -1758,13 +1972,9 @@ function SourceMapStepNotRequiredNote() {
   );
 }
 
-const StyledTabPanels = styled(TabPanels)`
-  padding-top: ${space(2)};
-`;
-
 const CheckList = styled('ul')`
   margin: 0;
-  padding: 0 ${space(1.5)};
+  padding: 0 ${p => p.theme.space.lg};
   list-style-type: none;
 `;
 
@@ -1783,102 +1993,103 @@ const ListItemContainer = styled('li')`
   }
 `;
 
-const CheckMarkContainer = styled('div')`
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-`;
-
 const Line = styled('div')`
-  margin: ${space(0.5)} 0;
+  margin: ${p => p.theme.space.xs} 0;
   flex-grow: 1;
-  width: ${space(0.25)};
-  background-color: ${p => p.theme.gray200};
-  border-radius: ${space(0.25)};
-`;
-
-const ListItemContentContainer = styled('div')`
-  flex-grow: 1;
-  margin-left: ${space(1.5)};
-  padding-bottom: ${space(2)};
-  max-width: 100%;
+  width: ${p => p.theme.space['2xs']};
+  background-color: ${p => p.theme.colors.gray200};
+  border-radius: ${p => p.theme.space['2xs']};
 `;
 
 const CompletionNoteContainer = styled('div')`
   display: flex;
   align-items: center;
-  gap: ${space(2)};
-  margin-top: ${space(1)};
-  margin-bottom: ${space(0.5)};
-  padding: 0 ${space(2)} 0 0;
-`;
-
-const ListItemTitleWrapper = styled('div')`
-  min-height: 20px;
-  display: flex;
-  align-items: center;
+  gap: ${p => p.theme.space.xl};
+  margin-top: ${p => p.theme.space.md};
+  margin-bottom: ${p => p.theme.space.xs};
+  padding: 0 ${p => p.theme.space.xl} 0 0;
 `;
 
 const ListItemTitle = styled('p')<{status: 'none' | 'checked' | 'alert' | 'question'}>`
-  font-weight: ${p => p.theme.fontWeightBold};
+  font-weight: ${p => p.theme.font.weight.sans.medium};
   color: ${p =>
     ({
-      none: p.theme.subText,
-      question: p.theme.subText,
-      checked: p.theme.green300,
-      alert: p.theme.yellow400,
+      none: p.theme.tokens.content.secondary,
+      question: p.theme.tokens.content.secondary,
+      alert: p.theme.colors.yellow500,
+      checked: p.theme.colors.green400,
     })[p.status]};
 `;
 
 const CheckListInstruction = styled(Alert)`
   width: 100%;
-  margin-top: ${space(1)};
+  margin-top: ${p => p.theme.space.md};
   overflow-x: auto;
 
   h6 {
     font-size: 1rem;
-    margin-bottom: ${space(1)};
+    margin-bottom: ${p => p.theme.space.md};
   }
 
   p {
-    margin-bottom: ${space(1.5)};
+    margin-bottom: ${p => p.theme.space.lg};
   }
 `;
 
 const MonoBlock = styled('code')`
-  padding: ${space(0.25)} ${space(0.5)};
-  color: ${p => p.theme.gray400};
-  background: ${p => p.theme.gray100};
-  border: 1px solid ${p => p.theme.gray200};
-  font-family: ${p => p.theme.text.familyMono};
-  font-size: ${p => p.theme.fontSizeExtraSmall};
-  font-weight: ${p => p.theme.fontWeightNormal};
+  padding: ${p => p.theme.space['2xs']} ${p => p.theme.space.xs};
+  color: ${p => p.theme.colors.gray500};
+  background: ${p => p.theme.colors.gray100};
+  border: 1px solid ${p => p.theme.tokens.border.primary};
+  font-family: ${p => p.theme.font.family.mono};
+  font-size: ${p => p.theme.font.size.xs};
+  font-weight: ${p => p.theme.font.weight.sans.regular};
   white-space: nowrap;
 `;
 
 const StyledProgressRing = styled(ProgressRing)`
-  margin-right: ${space(0.5)};
+  margin-right: ${p => p.theme.space.xs};
 `;
 
 const WizardInstructionParagraph = styled('p')`
-  margin-bottom: ${space(1)};
+  margin-bottom: ${p => p.theme.space.md};
 `;
 
-const InstructionCodeSnippet = styled(CodeSnippet)`
-  margin: ${space(1)} 0 ${space(2)};
+const InstructionCodeSnippet = styled(CodeBlock)`
+  margin: ${p => p.theme.space.md} 0 ${p => p.theme.space.xl};
 `;
 
 const InstructionList = styled('ul')`
-  margin-bottom: ${space(1.5)};
+  margin-bottom: ${p => p.theme.space.lg};
 
   li {
-    margin-bottom: ${space(0.5)};
+    margin-bottom: ${p => p.theme.space.xs};
   }
 `;
 
 const ScrapingSymbolificationErrorMessage = styled('p')`
-  color: ${p => p.theme.subText};
-  border-left: 2px solid ${p => p.theme.gray200};
-  padding-left: ${space(1)};
-  margin-top: -${space(1)};
+  color: ${p => p.theme.tokens.content.secondary};
+  border-left: 2px solid ${p => p.theme.colors.gray200};
+  padding-left: ${p => p.theme.space.md};
+  margin-top: -${p => p.theme.space.md};
+`;
+
+const DebuggerSectionContainer = styled('div')`
+  display: flex;
+  flex-direction: column;
+  gap: ${p => p.theme.space.lg};
+  h5 {
+    margin-bottom: 0;
+    font-size: ${p => p.theme.font.size.xl};
+  }
+  h6 {
+    font-size: 1rem;
+  }
+  && {
+    > * {
+      margin-bottom: 0;
+      margin-top: 0;
+    }
+  }
+  margin-bottom: ${p => p.theme.space['2xl']};
 `;

@@ -1,13 +1,9 @@
 import {render, screen, userEvent} from 'sentry-test/reactTestingLibrary';
 
-import {WidgetFrame} from 'sentry/views/dashboards/widgetCard/widgetFrame';
+import {WidgetFrame} from './widgetFrame';
 
 describe('WidgetFrame', () => {
   describe('Layout', () => {
-    beforeEach(() => {
-      jest.spyOn(console, 'error').mockImplementation();
-    });
-
     afterEach(() => {
       jest.resetAllMocks();
     });
@@ -21,7 +17,9 @@ describe('WidgetFrame', () => {
       expect(await screen.findByText('Number of events per second')).toBeInTheDocument();
     });
 
-    it('Catches errors in the visualization', async () => {
+    it('Catches errors in the visualization and hides the internal message', async () => {
+      // React reports the error caught by the widget's error boundary.
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation();
       render(
         <WidgetFrame title="Uh Oh">
           <UhOh />
@@ -30,7 +28,14 @@ describe('WidgetFrame', () => {
 
       expect(screen.getByText('Uh Oh')).toBeInTheDocument();
 
-      expect(await screen.findByText(/cannot read properties/i)).toBeInTheDocument();
+      // The raw error is caught and reported to Sentry, but not surfaced to the
+      // user — a friendly message is shown instead.
+      expect(
+        await screen.findByText('Something went wrong displaying this widget.')
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/cannot read properties/i)).not.toBeInTheDocument();
+      expect(errorSpy).toHaveBeenCalled();
+      errorSpy.mockRestore();
     });
   });
 
@@ -52,7 +57,7 @@ describe('WidgetFrame', () => {
 
       expect(screen.queryByText('Sampled')).not.toBeInTheDocument();
 
-      rerender(<WidgetFrame title="count()" badgeProps={'Sampled'} />);
+      rerender(<WidgetFrame title="count()" badgeProps="Sampled" />);
 
       expect(screen.getByText('Sampled')).toBeInTheDocument();
     });
@@ -77,13 +82,7 @@ describe('WidgetFrame', () => {
         <WidgetFrame
           title="EPS"
           description="Number of events per second"
-          actions={[
-            {
-              key: 'hello',
-              label: 'Make Go',
-              onAction,
-            },
-          ]}
+          actions={[{key: 'hello', label: 'Make Go', onAction}]}
         />
       );
 
@@ -103,13 +102,7 @@ describe('WidgetFrame', () => {
           description="Number of events per second"
           actionsDisabled
           actionsMessage="Actions are not supported"
-          actions={[
-            {
-              key: 'hello',
-              label: 'Make Go',
-              onAction,
-            },
-          ]}
+          actions={[{key: 'hello', label: 'Make Go', onAction}]}
         />
       );
 
@@ -133,25 +126,21 @@ describe('WidgetFrame', () => {
           title="EPS"
           description="Number of events per second"
           actions={[
-            {
-              key: 'one',
-              label: 'One',
-              onAction: onAction1,
-            },
-            {
-              key: 'two',
-              label: 'Two',
-              onAction: onAction2,
-            },
+            {key: 'one', label: 'One', onAction: onAction1},
+            {key: 'two', label: 'Two', onAction: onAction2},
           ]}
         />
       );
 
-      await userEvent.click(screen.getByRole('button', {name: 'Widget actions'}));
+      const $trigger = screen.getByRole('button', {name: 'Widget actions'});
+      await userEvent.hover($trigger);
+      expect(await screen.findByText('Widget actions')).toBeInTheDocument();
+
+      await userEvent.click($trigger);
       await userEvent.click(screen.getByRole('menuitemradio', {name: 'One'}));
       expect(onAction1).toHaveBeenCalledTimes(1);
 
-      await userEvent.click(screen.getByRole('button', {name: 'Widget actions'}));
+      await userEvent.click($trigger);
       await userEvent.click(screen.getByRole('menuitemradio', {name: 'Two'}));
       expect(onAction2).toHaveBeenCalledTimes(1);
     });
@@ -164,14 +153,8 @@ describe('WidgetFrame', () => {
           actionsDisabled
           actionsMessage="Actions are not supported"
           actions={[
-            {
-              key: 'one',
-              label: 'One',
-            },
-            {
-              key: 'two',
-              label: 'Two',
-            },
+            {key: 'one', label: 'One'},
+            {key: 'two', label: 'Two'},
           ]}
         />
       );
@@ -195,13 +178,7 @@ describe('WidgetFrame', () => {
           title="EPS"
           description="Number of events per second"
           error={error}
-          actions={[
-            {
-              key: 'hello',
-              label: 'Make Go',
-              onAction,
-            },
-          ]}
+          actions={[{key: 'hello', label: 'Make Go', onAction}]}
         />
       );
 
@@ -222,6 +199,40 @@ describe('WidgetFrame', () => {
     });
   });
 
+  describe('Header Actions', () => {
+    it('Renders the header actions between the widget actions and the copy URL button', () => {
+      render(
+        <WidgetFrame
+          title="count()"
+          actions={[
+            {key: 'one', label: 'One'},
+            {key: 'two', label: 'Two'},
+          ]}
+          onCopyUrlClick={jest.fn()}
+          headerActions={<button>Layers</button>}
+        />
+      );
+
+      expect(
+        screen
+          .getAllByRole('button')
+          .map(button => button.getAttribute('aria-label') ?? button.textContent)
+      ).toEqual(['Widget actions', 'Layers', 'Copy Widget URL']);
+    });
+
+    it('Hides the header actions if the widget has an error', () => {
+      render(
+        <WidgetFrame
+          title="count()"
+          headerActions={<button>Layers</button>}
+          error={new Error('Something went wrong')}
+        />
+      );
+
+      expect(screen.queryByRole('button', {name: 'Layers'})).not.toBeInTheDocument();
+    });
+  });
+
   describe('Full Screen View Button', () => {
     it('Renders a full screen view button', async () => {
       const onFullScreenViewClick = jest.fn();
@@ -237,6 +248,10 @@ describe('WidgetFrame', () => {
 
       const $button = screen.getByRole('button', {name: 'Open Full-Screen View'});
       expect($button).toBeInTheDocument();
+
+      await userEvent.hover($button);
+      expect(await screen.findByText('Open Full-Screen View')).toBeInTheDocument();
+
       await userEvent.click($button);
 
       expect(onFullScreenViewClick).toHaveBeenCalledTimes(1);

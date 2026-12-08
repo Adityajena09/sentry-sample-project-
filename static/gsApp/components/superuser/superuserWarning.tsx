@@ -1,21 +1,27 @@
-import {Fragment, useEffect} from 'react';
+import {Fragment, useEffect, useRef, useState} from 'react';
+import {keyframes, useTheme} from '@emotion/react';
+import styled from '@emotion/styled';
+import {useResizeObserver} from '@react-aria/utils';
+
+import {Button} from '@sentry/scraps/button';
+import {Flex, Container} from '@sentry/scraps/layout';
+import {Text} from '@sentry/scraps/text';
+import {Tooltip} from '@sentry/scraps/tooltip';
 
 import type {Client} from 'sentry/api';
-import {Badge} from 'sentry/components/core/badge';
-import {Button} from 'sentry/components/core/button';
-import {Tooltip} from 'sentry/components/tooltip';
-import AlertStore from 'sentry/stores/alertStore';
-import {space} from 'sentry/styles/space';
 import type {Organization} from 'sentry/types/organization';
-import useApi from 'sentry/utils/useApi';
+import {useApi} from 'sentry/utils/useApi';
+import {useGlobalAlerts} from 'sentry/views/app/globalAlerts';
+import {SUPERUSER_MARQUEE_HEIGHT} from 'sentry/views/navigation/constants';
 
 const POLICY_URL =
   'https://www.notion.so/sentry/Sentry-Rules-for-Handling-Customer-Data-9612532c37e14eeb943a6a584abbac99';
 
-const SUPERUSER_MESSAGE = 'You are in superuser mode.';
+const SUPERUSER_MESSAGE = 'You are in superuser mode / Hover to exit or learn more';
+const SUPERUSER_SEPARATOR = ' ///// ';
 const WARNING_MESSAGE = (
   <Fragment>
-    Please be familiar with the{' '}
+    Please refer to Sentry's{' '}
     <a href={POLICY_URL} target="_none">
       rules for handling customer data
     </a>
@@ -30,22 +36,18 @@ export function shouldExcludeOrg(organization?: Organization | null) {
 
 function handleExitSuperuser(api: Client) {
   api
-    .requestPromise('/staff-auth/', {
-      method: 'DELETE',
-    })
+    .requestPromise('/staff-auth/', {method: 'DELETE'})
     .then(() => window.location.reload());
 }
 
 function ExitSuperuserButton() {
+  const theme = useTheme();
   const api = useApi({persistInFlight: true});
   return (
     <Button
-      style={{
-        top: space(0.5),
-        bottom: space(0.75),
-      }}
-      size="xs"
-      priority="primary"
+      style={{top: theme.space.xs, bottom: theme.space.sm}}
+      size="sm"
+      variant="primary"
       onClick={() => {
         handleExitSuperuser(api);
       }}
@@ -55,52 +57,138 @@ function ExitSuperuserButton() {
   );
 }
 
-type Props = {
-  className?: string;
-  organization?: Organization;
-};
+type Props = {className?: string; organization?: Organization};
 
-function SuperuserWarning({organization, className}: Props) {
+export function SuperuserWarning({organization}: Props) {
+  const {addAlert} = useGlobalAlerts();
   const isExcludedOrg = shouldExcludeOrg(organization);
+
+  const stripRef = useRef<HTMLDivElement>(null);
+  const textRef = useRef<HTMLSpanElement>(null);
+  const [marqueeCount, setMarqueeCount] = useState(8);
+
+  useResizeObserver({
+    ref: stripRef,
+    onResize() {
+      const strip = stripRef.current;
+      const text = textRef.current;
+      if (!strip || !text) {
+        return;
+      }
+      const stripWidth = strip.clientWidth;
+      if (!stripWidth || !text.offsetWidth) {
+        return;
+      }
+      setMarqueeCount(currentCount => {
+        const repWidth = text.offsetWidth / currentCount;
+        return repWidth ? Math.ceil(stripWidth / repWidth) + 2 : currentCount;
+      });
+    },
+  });
 
   useEffect(() => {
     if (!isExcludedOrg) {
-      AlertStore.addAlert({
+      addAlert({
         id: 'superuser-warning',
-        message: (
-          <Fragment>
-            {SUPERUSER_MESSAGE} {WARNING_MESSAGE}
-          </Fragment>
-        ),
-        type: 'error',
+        message: WARNING_MESSAGE,
+        variant: 'danger',
         opaque: true,
         neverExpire: true,
         noDuplicates: true,
       });
     }
-  }, [isExcludedOrg]);
+  }, [isExcludedOrg, addAlert]);
 
   if (isExcludedOrg) {
     return null;
   }
 
   return (
-    <Badge type="warning" className={className}>
-      <Tooltip
-        isHoverable
-        title={
-          <Fragment>
-            <ExitSuperuserButton />
-            <br />
-            <br />
-            {WARNING_MESSAGE}
-          </Fragment>
-        }
+    <Fragment>
+      <Container height={`${SUPERUSER_MARQUEE_HEIGHT}px`} />
+      <Frame
+        position="fixed"
+        top="0"
+        right="0"
+        bottom="0"
+        left="0"
+        borderColor="danger.vibrant"
+        display="flex"
       >
-        Superuser
-      </Tooltip>
-    </Badge>
+        <Tooltip
+          position="bottom-start"
+          containerDisplayMode="block"
+          title={
+            <TooltipContent>
+              <Content>{WARNING_MESSAGE}</Content>
+              <ExitSuperuserButton />
+            </TooltipContent>
+          }
+        >
+          <MarqueeStrip ref={stripRef} align="baseline" overflow="hidden">
+            <MarqueeText
+              ref={textRef}
+              wrap="nowrap"
+              monospace
+              bold
+              uppercase
+              style={
+                {
+                  '--len': `${SUPERUSER_MESSAGE}${SUPERUSER_SEPARATOR}`.length,
+                } as React.CSSProperties
+              }
+            >
+              {`${SUPERUSER_MESSAGE}${SUPERUSER_SEPARATOR}`.repeat(marqueeCount)}
+            </MarqueeText>
+          </MarqueeStrip>
+        </Tooltip>
+      </Frame>
+    </Fragment>
   );
 }
 
-export default SuperuserWarning;
+const TooltipContent = styled('div')`
+  padding: ${p => p.theme.space.xs} ${p => p.theme.space['2xs']};
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  flex-direction: column;
+  gap: ${p => p.theme.space.md};
+  text-align: left;
+`;
+
+const Content = styled('p')`
+  margin: 0;
+`;
+
+const scrollLeft = keyframes`
+  from { transform: translateY(1px) translateX(0); }
+  to { transform: translateY(1px) translateX(calc(var(--len, 1) * -1ch)); }
+`;
+
+const Frame = styled(Container)`
+  /* Allows clicks to pass through to content */
+  pointer-events: none;
+  /* Ensures it stays on top of all content */
+  z-index: 9999;
+  border-width: ${p => p.theme.border.xl};
+  /* Keep the marquee strip pinned to the top so the tooltip anchors there too */
+  align-items: flex-start;
+`;
+
+const MarqueeStrip = styled(Flex)`
+  background: ${p => p.theme.tokens.background.danger.vibrant};
+  color: ${p => p.theme.tokens.content.onVibrant.light};
+  height: ${SUPERUSER_MARQUEE_HEIGHT}px;
+  width: 100%;
+  flex-shrink: 0;
+  /* Re-enable pointer events so the tooltip is hoverable */
+  pointer-events: auto;
+  cursor: help;
+`;
+
+const MarqueeText = styled(Text)`
+  display: inline-block;
+  animation: ${scrollLeft} 24s linear infinite;
+  color: ${p => p.theme.tokens.content.onVibrant.light};
+`;

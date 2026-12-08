@@ -1,55 +1,41 @@
-import {Fragment, useMemo, useRef} from 'react';
+import {Fragment, useMemo} from 'react';
+import {useTheme} from '@emotion/react';
 import styled from '@emotion/styled';
+import {IconStack} from '@sentry/icons/stack';
 
-import EmptyStateWarning from 'sentry/components/emptyStateWarning';
-import type {Alignments} from 'sentry/components/gridEditable/sortLink';
-import {GridBodyCell, GridHeadCell} from 'sentry/components/gridEditable/styles';
-import Link from 'sentry/components/links/link';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import {Tooltip} from 'sentry/components/tooltip';
-import {getChartColorPalette} from 'sentry/constants/chartPalette';
-import {IconArrow} from 'sentry/icons/iconArrow';
-import {IconStack} from 'sentry/icons/iconStack';
-import {IconWarning} from 'sentry/icons/iconWarning';
+import {Flex} from '@sentry/scraps/layout';
+import {Link} from '@sentry/scraps/link';
+import {Table} from '@sentry/scraps/table';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import type {Confidence} from 'sentry/types/organization';
-import {defined} from 'sentry/utils';
+import type {MetaType} from 'sentry/utils/discover/eventView';
 import {
   fieldAlignment,
   parseFunction,
   prettifyParsedFunction,
-  prettifyTagKey,
 } from 'sentry/utils/discover/fields';
+import {prettifyTagKey} from 'sentry/utils/fields';
 import {useLocation} from 'sentry/utils/useLocation';
-import {
-  TableBody,
-  TableHead,
-  TableRow,
-  TableStatus,
-  useTableStyles,
-} from 'sentry/views/explore/components/table';
 import {Mode} from 'sentry/views/explore/contexts/pageParamsContext/mode';
-import {useSpanTags} from 'sentry/views/explore/contexts/spanTagsContext';
+import {TOP_EVENTS_LIMIT} from 'sentry/views/explore/hooks/topEventsConstants';
 import type {AggregatesTableResult} from 'sentry/views/explore/hooks/useExploreAggregatesTable';
 import type {SpansTableResult} from 'sentry/views/explore/hooks/useExploreSpansTable';
-import {TOP_EVENTS_LIMIT} from 'sentry/views/explore/hooks/useTopEvents';
-import {Table} from 'sentry/views/explore/multiQueryMode/components/miniTable';
+import {useSpanItemAttributes} from 'sentry/views/explore/hooks/useTraceItemAttributes';
 import type {
   useMultiQueryTableAggregateMode,
   useMultiQueryTableSampleMode,
 } from 'sentry/views/explore/multiQueryMode/hooks/useMultiQueryTable';
 import {
   getSamplesTargetAtIndex,
-  type ReadableExploreQueryParts,
   useReadQueriesFromLocation,
+  type ReadableExploreQueryParts,
 } from 'sentry/views/explore/multiQueryMode/locationUtils';
 import {MultiQueryFieldRenderer} from 'sentry/views/explore/tables/fieldRenderer';
 
-const TABLE_HEIGHT = 258;
+const TABLE_HEIGHT = '258px';
 
 interface MultiQueryTableBaseProps {
-  confidences: Confidence[];
   index: number;
   mode: Mode;
   query: ReadableExploreQueryParts;
@@ -84,48 +70,49 @@ function AggregatesTable({
   query: queryParts,
   index,
 }: AggregateTableProps) {
+  const theme = useTheme();
   const location = useLocation();
   const queries = useReadQueriesFromLocation();
 
-  const topEvents = 5;
   const {result, eventView, fields} = aggregatesTableResult;
   const {sortBys} = queryParts;
-  const meta = result.meta ?? {};
+  const meta: MetaType = result.meta ?? {};
 
   const columns = useMemo(() => eventView.getColumns(), [eventView]);
 
-  const {tags: numberTags} = useSpanTags('number');
-  const {tags: stringTags} = useSpanTags('string');
-
-  const tableRef = useRef<HTMLTableElement>(null);
-  const {initialTableStyles} = useTableStyles(fields, tableRef, {
-    minimumColumnWidth: 50,
-    prefixColumnWidth: 'min-content',
-  });
+  const {attributes: numberTags} = useSpanItemAttributes({}, 'number');
+  const {attributes: stringTags} = useSpanItemAttributes({}, 'string');
+  const {attributes: booleanTags} = useSpanItemAttributes({}, 'boolean');
 
   const numberOfRowsNeedingColor = Math.min(result.data?.length ?? 0, TOP_EVENTS_LIMIT);
 
-  const palette = getChartColorPalette(numberOfRowsNeedingColor - 2); // -2 because getColorPalette artificially adds 1, I'm not sure why
+  const palette = theme.chart.getColorPalette(numberOfRowsNeedingColor - 1);
 
   return (
     <Fragment>
-      <Table ref={tableRef} styles={initialTableStyles} scrollable height={TABLE_HEIGHT}>
-        <TableHead>
-          <TableRow>
-            <TableHeadCell isFirst={false}>
-              <TableHeadCellContent />
-            </TableHeadCell>
+      <Table
+        columns={fields.map(field => ({key: field}))}
+        maxHeight={TABLE_HEIGHT}
+        minimumColumnWidth={50}
+        prependColumnWidths={['min-content']}
+        scrollable
+        header={
+          <Table.HeaderRow>
+            <Table.HeaderCell>
+              <Flex align="center" gap="xs" />
+            </Table.HeaderCell>
             {fields.map((field, i) => {
               // Hide column names before alignment is determined
               if (result.isPending) {
-                return <TableHeadCell key={i} isFirst={i === 0} />;
+                return <Table.HeaderCell key={i} />;
               }
 
               let label = field;
 
               const fieldType = meta.fields?.[field];
               const align = fieldAlignment(field, fieldType);
-              const tag = stringTags[field] ?? numberTags[field] ?? null;
+              const tag =
+                stringTags[field] ?? numberTags[field] ?? booleanTags[field] ?? null;
               if (tag) {
                 label = tag.name;
               }
@@ -138,77 +125,50 @@ function AggregatesTable({
               const direction = sortBys.find(s => s.field === field)?.kind;
 
               return (
-                <TableHeadCell align={align} key={i} isFirst={i === 0}>
-                  <TableHeadCellContent>
-                    <Tooltip showOnlyOnOverflow title={label}>
-                      {label}
-                    </Tooltip>
-                    {defined(direction) && (
-                      <IconArrow
-                        size="xs"
-                        direction={
-                          direction === 'desc'
-                            ? 'down'
-                            : direction === 'asc'
-                              ? 'up'
-                              : undefined
-                        }
-                      />
-                    )}
-                  </TableHeadCellContent>
-                </TableHeadCell>
+                <Table.HeaderCell align={align} key={i} sort={direction}>
+                  {label}
+                </Table.HeaderCell>
               );
             })}
-          </TableRow>
-        </TableHead>
-        <TableBody>
-          {result.isPending ? (
-            <TableStatus>
-              <LoadingIndicator />
-            </TableStatus>
-          ) : result.isError ? (
-            <TableStatus>
-              <IconWarning data-test-id="error-indicator" color="gray300" size="lg" />
-            </TableStatus>
-          ) : result.isFetched && result.data?.length ? (
-            result.data?.map((row, i) => {
-              const target = getSamplesTargetAtIndex(index, [...queries], row, location);
-              return (
-                <TableRow key={i}>
-                  <TableBodyCell key={`samples-${i}`}>
-                    {topEvents && i < topEvents && (
-                      <TopResultsIndicator color={palette[i]!} />
-                    )}
-                    <Tooltip title={t('View Samples')} containerDisplayMode="flex">
-                      <StyledLink to={target} data-test-id={'unstack-link'}>
-                        <IconStack />
-                      </StyledLink>
-                    </Tooltip>
-                  </TableBodyCell>
-                  {fields.map((field, j) => {
-                    return (
-                      <TableBodyCell key={j}>
-                        <MultiQueryFieldRenderer
-                          index={index}
-                          column={columns[j]!}
-                          data={row}
-                          unit={meta?.units?.[field]}
-                          meta={meta}
-                        />
-                      </TableBodyCell>
-                    );
-                  })}
-                </TableRow>
-              );
-            })
-          ) : (
-            <TableStatus>
-              <EmptyStateWarning>
-                <p>{t('No spans found')}</p>
-              </EmptyStateWarning>
-            </TableStatus>
-          )}
-        </TableBody>
+          </Table.HeaderRow>
+        }
+      >
+        {result.isPending ? (
+          <Table.Loading />
+        ) : result.isError ? (
+          <Table.Error />
+        ) : result.isFetched && result.data?.length ? (
+          result.data?.map((row, i) => {
+            const target = getSamplesTargetAtIndex(index, [...queries], row, location);
+            return (
+              <Table.Row key={i}>
+                <Table.RowCell key={`samples-${i}`}>
+                  {i < TOP_EVENTS_LIMIT && <TopResultsIndicator color={palette[i]!} />}
+                  <Tooltip title={t('View Samples')} containerDisplayMode="flex">
+                    <StyledLink to={target} data-test-id="unstack-link">
+                      <IconStack />
+                    </StyledLink>
+                  </Tooltip>
+                </Table.RowCell>
+                {fields.map((field, j) => {
+                  return (
+                    <Table.RowCell key={j}>
+                      <MultiQueryFieldRenderer
+                        index={index}
+                        column={columns[j]}
+                        data={row}
+                        unit={meta?.units?.[field]}
+                        meta={meta}
+                      />
+                    </Table.RowCell>
+                  );
+                })}
+              </Table.Row>
+            );
+          })
+        ) : (
+          <Table.Empty>{t('No spans found')}</Table.Empty>
+        )}
       </Table>
     </Fragment>
   );
@@ -221,7 +181,7 @@ interface SampleTableProps extends MultiQueryTableBaseProps {
 function SpansTable({spansTableResult, query: queryParts, index}: SampleTableProps) {
   const {result, eventView} = spansTableResult;
   const {fields, sortBys} = queryParts;
-  const meta = result.meta ?? {};
+  const meta: MetaType = result.meta ?? {};
 
   const columnsFromEventView = useMemo(() => eventView.getColumns(), [eventView]);
 
@@ -230,91 +190,67 @@ function SpansTable({spansTableResult, query: queryParts, index}: SampleTablePro
     [fields]
   );
 
-  const {tags: numberTags} = useSpanTags('number');
-  const {tags: stringTags} = useSpanTags('string');
-
-  const tableRef = useRef<HTMLTableElement>(null);
-  const {initialTableStyles} = useTableStyles(visibleFields, tableRef, {
-    minimumColumnWidth: 50,
-  });
+  const {attributes: numberTags} = useSpanItemAttributes({}, 'number');
+  const {attributes: stringTags} = useSpanItemAttributes({}, 'string');
+  const {attributes: booleanTags} = useSpanItemAttributes({}, 'boolean');
 
   return (
     <Fragment>
-      <Table ref={tableRef} styles={initialTableStyles} scrollable height={TABLE_HEIGHT}>
-        <TableHead>
-          <TableRow>
+      <Table
+        columns={visibleFields.map(field => ({key: field}))}
+        maxHeight={TABLE_HEIGHT}
+        minimumColumnWidth={50}
+        scrollable
+        header={
+          <Table.HeaderRow>
             {visibleFields.map((field, i) => {
               // Hide column names before alignment is determined
               if (result.isPending) {
-                return <TableHeadCell key={i} isFirst={i === 0} />;
+                return <Table.HeaderCell key={i} />;
               }
 
               const fieldType = meta.fields?.[field];
               const align = fieldAlignment(field, fieldType);
-              const tag = stringTags[field] ?? numberTags[field] ?? null;
+              const tag =
+                stringTags[field] ?? numberTags[field] ?? booleanTags[field] ?? null;
 
               const direction = sortBys.find(s => s.field === field)?.kind;
               const label = tag?.name ?? prettifyTagKey(field);
 
               return (
-                <TableHeadCell align={align} key={i} isFirst={i === 0}>
-                  <TableHeadCellContent>
-                    <Tooltip showOnlyOnOverflow title={label}>
-                      {label}
-                    </Tooltip>
-                    {defined(direction) && (
-                      <IconArrow
-                        size="xs"
-                        direction={
-                          direction === 'desc'
-                            ? 'down'
-                            : direction === 'asc'
-                              ? 'up'
-                              : undefined
-                        }
-                      />
-                    )}
-                  </TableHeadCellContent>
-                </TableHeadCell>
+                <Table.HeaderCell align={align} key={i} sort={direction}>
+                  {label}
+                </Table.HeaderCell>
               );
             })}
-          </TableRow>
-        </TableHead>
-        <TableBody>
-          {result.isPending ? (
-            <TableStatus>
-              <LoadingIndicator />
-            </TableStatus>
-          ) : result.isError ? (
-            <TableStatus>
-              <IconWarning data-test-id="error-indicator" color="gray300" size="lg" />
-            </TableStatus>
-          ) : result.isFetched && result.data?.length ? (
-            result.data?.map((row, i) => (
-              <TableRow key={i}>
-                {visibleFields.map((field, j) => {
-                  return (
-                    <TableBodyCell key={j}>
-                      <MultiQueryFieldRenderer
-                        index={index}
-                        column={columnsFromEventView[j]!}
-                        data={row}
-                        unit={meta?.units?.[field]}
-                        meta={meta}
-                      />
-                    </TableBodyCell>
-                  );
-                })}
-              </TableRow>
-            ))
-          ) : (
-            <TableStatus>
-              <EmptyStateWarning>
-                <p>{t('No spans found')}</p>
-              </EmptyStateWarning>
-            </TableStatus>
-          )}
-        </TableBody>
+          </Table.HeaderRow>
+        }
+      >
+        {result.isPending ? (
+          <Table.Loading />
+        ) : result.isError ? (
+          <Table.Error />
+        ) : result.isFetched && result.data?.length ? (
+          result.data?.map((row, i) => (
+            <Table.Row key={i}>
+              {visibleFields.map((field, j) => {
+                return (
+                  <Table.RowCell key={j}>
+                    <MultiQueryFieldRenderer
+                      index={index}
+                      column={columnsFromEventView[j]}
+                      data={row}
+                      unit={meta?.units?.[field]}
+                      meta={meta}
+                    />
+                  </Table.RowCell>
+                );
+              })}
+            </Table.Row>
+          ))
+        ) : (
+          <Table.Empty>{t('No spans found')}</Table.Empty>
+        )}
       </Table>
     </Fragment>
   );
@@ -332,21 +268,4 @@ const TopResultsIndicator = styled('div')<{color: string}>`
 
 const StyledLink = styled(Link)`
   display: flex;
-`;
-
-const TableBodyCell = styled(GridBodyCell)`
-  font-size: ${p => p.theme.fontSizeSmall};
-  min-height: 12px;
-`;
-
-const TableHeadCell = styled(GridHeadCell)<{align?: Alignments}>`
-  ${p => p.align && `justify-content: ${p.align};`}
-  font-size: ${p => p.theme.fontSizeSmall};
-  height: 33px;
-`;
-
-const TableHeadCellContent = styled('div')`
-  display: flex;
-  align-items: center;
-  gap: ${space(0.5)};
 `;

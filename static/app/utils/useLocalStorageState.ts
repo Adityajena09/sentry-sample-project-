@@ -1,34 +1,14 @@
 import {useCallback, useLayoutEffect, useRef, useState} from 'react';
 
-import localStorageWrapper from 'sentry/utils/localStorage';
+import {localStorageWrapper} from './localStorage';
+import {scheduleMicroTask} from './scheduleMicroTask';
 
-const SUPPORTS_QUEUE_MICROTASK = window && 'queueMicrotask' in window;
 const SUPPORTS_LOCAL_STORAGE = window && 'localStorage' in window;
-
-function scheduleMicroTask(callback: () => void) {
-  if (SUPPORTS_QUEUE_MICROTASK) {
-    window.queueMicrotask(callback);
-  } else {
-    Promise.resolve()
-      .then(callback)
-      .catch(e => {
-        // Escape the promise and throw the error so it gets reported
-        if (window) {
-          window.setTimeout(() => {
-            throw e;
-          });
-        } else {
-          // Best effort and just rethrow
-          throw e;
-        }
-      });
-  }
-}
 
 // Attempt to parse JSON. If it fails, swallow the error and return null.
 // As an improvement, we should maybe allow users to intercept here or possibly use
 // a different parsing function from JSON.parse
-function tryParseStorage<T>(jsonEncodedValue: string): T | null {
+function tryParseStorage(jsonEncodedValue: string): unknown {
   try {
     return JSON.parse(jsonEncodedValue);
   } catch (e) {
@@ -102,7 +82,7 @@ function initializeStorage<S>(
   }
 
   // We may have failed to parse the value, so just pass it down raw to the initializer
-  const decodedValue = tryParseStorage<S>(jsonEncodedValue);
+  const decodedValue = tryParseStorage(jsonEncodedValue) as S | null;
   if (decodedValue === null) {
     return defaultOrInitializer(defaultValueOrInitializeFn, undefined, jsonEncodedValue);
   }
@@ -136,7 +116,7 @@ export function useLocalStorageState<S>(
 
     setValue(initializeStorage(key, initialState));
     // We only want to update the value when the key changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps, react/exhaustive-effect-dependencies
   }, [key]);
 
   const setStoredValue = useCallback(

@@ -4,20 +4,13 @@ import {UserFixture} from 'sentry-fixture/user';
 
 import {render, screen} from 'sentry-test/reactTestingLibrary';
 
-import {ActorAvatar} from 'sentry/components/core/avatar/actorAvatar';
-import MemberListStore from 'sentry/stores/memberListStore';
-import OrganizationStore from 'sentry/stores/organizationStore';
-import TeamStore from 'sentry/stores/teamStore';
-import type {Team as TeamType} from 'sentry/types/organization';
-import type {User as UserType} from 'sentry/types/user';
+import {ActorAvatar} from '@sentry/scraps/avatar';
 
-describe('ActorAvatar', function () {
-  const user: UserType = {
-    ...UserFixture(),
-    id: '1',
-    name: 'JanActore Bloggs',
-    email: 'janebloggs@example.com',
-  };
+import {OrganizationStore} from 'sentry/stores/organizationStore';
+import {TeamStore} from 'sentry/stores/teamStore';
+import type {Team as TeamType} from 'sentry/types/organization';
+
+describe('ActorAvatar', () => {
   const team1: TeamType = {
     ...TeamFixture(),
     id: '3',
@@ -25,52 +18,34 @@ describe('ActorAvatar', function () {
     name: 'COOL TEAM',
   };
 
-  beforeEach(function () {
-    MemberListStore.loadInitialData([user]);
+  beforeEach(() => {
     TeamStore.loadInitialData([team1]);
+    MockApiClient.addMockResponse({
+      url: '/organizations/org-slug/members/',
+      method: 'GET',
+      body: [],
+    });
   });
 
-  it('should show a gravatar when actor type is a user', function () {
-    render(
-      <ActorAvatar
-        actor={{
-          id: '1',
-          name: 'Jane Bloggs',
-          type: 'user',
-        }}
-      />
-    );
+  it('should show a gravatar when actor type is a user', async () => {
+    render(<ActorAvatar actor={{id: '1', name: 'Jane Bloggs', type: 'user'}} />);
+
+    expect(await screen.findByText('JB')).toBeInTheDocument();
   });
 
-  it('should not show a gravatar when actor type is a team', function () {
-    render(
-      <ActorAvatar
-        actor={{
-          id: '3',
-          name: 'COOL TEAM',
-          type: 'team',
-        }}
-      />
-    );
+  it('should not show a gravatar when actor type is a team', () => {
+    render(<ActorAvatar actor={{id: '3', name: 'COOL TEAM', type: 'team'}} />);
 
     expect(screen.getByText('CT')).toBeInTheDocument();
   });
 
-  it('should show an avatar even if the user is not in the memberlist', function () {
-    render(
-      <ActorAvatar
-        actor={{
-          id: '2',
-          name: 'Jane Vloggs',
-          type: 'user',
-        }}
-      />
-    );
+  it('should show an avatar even if the user is not in the memberlist', async () => {
+    render(<ActorAvatar actor={{id: '2', name: 'Jane Vloggs', type: 'user'}} />);
 
-    expect(screen.getByText('JV')).toBeInTheDocument();
+    expect(await screen.findByText('JV')).toBeInTheDocument();
   });
 
-  it('should return null when actor type is a unknown', function () {
+  it('should return null when actor type is a unknown', () => {
     render(
       <ActorAvatar
         actor={{
@@ -85,7 +60,7 @@ describe('ActorAvatar', function () {
     expect(screen.queryByText('CT')).not.toBeInTheDocument();
   });
 
-  it('should fetch a team not in the store', async function () {
+  it('should fetch a team not in the store', async () => {
     const organization = OrganizationFixture();
 
     OrganizationStore.onUpdate(organization, {replace: true});
@@ -98,21 +73,13 @@ describe('ActorAvatar', function () {
       body: [team2],
     });
 
-    render(
-      <ActorAvatar
-        actor={{
-          id: team2.id,
-          name: team2.name,
-          type: 'team',
-        }}
-      />
-    );
+    render(<ActorAvatar actor={{id: team2.id, name: team2.name, type: 'team'}} />);
 
     expect(await screen.findByText('CT')).toBeInTheDocument();
     expect(mockRequest).toHaveBeenCalled();
   });
 
-  it('should fetch a user not in the store', async function () {
+  it('should fetch a user not in the store', async () => {
     const organization = OrganizationFixture();
 
     OrganizationStore.onUpdate(organization, {replace: true});
@@ -125,16 +92,7 @@ describe('ActorAvatar', function () {
       body: [{user: user2}],
     });
 
-    render(
-      <ActorAvatar
-        actor={{
-          id: user2.id,
-          name: user2.name,
-          email: user2.email,
-          type: 'user',
-        }}
-      />
-    );
+    render(<ActorAvatar actor={{id: user2.id, type: 'user'}} />);
 
     expect(await screen.findByText('CU')).toBeInTheDocument();
     expect(mockRequest).toHaveBeenCalled();

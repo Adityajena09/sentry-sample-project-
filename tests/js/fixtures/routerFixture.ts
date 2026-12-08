@@ -1,7 +1,34 @@
-import type {InjectedRouter} from 'sentry/types/legacyReactRouter';
-import {stringify} from 'query-string';
+import type {Location, LocationDescriptor} from 'history';
 import {LocationFixture} from 'sentry-fixture/locationFixture';
 
+/**
+ * Vendored from react-router v3 for the legacy router fixtures.
+ */
+export interface PlainRoute<Props = any> {
+  childRoutes?: PlainRoute[] | undefined;
+  children?: React.ReactNode;
+  component?: React.ComponentType<any> | undefined;
+  indexRoute?: PlainRoute | undefined;
+  path?: string | undefined;
+  props?: Props | undefined;
+}
+
+export interface InjectedRouter<P = Record<string, string | undefined>, Q = any> {
+  go: (n: number) => void;
+  goBack: () => void;
+  goForward: () => void;
+  isActive: (location: LocationDescriptor, indexOnly?: boolean) => boolean;
+  location: Location<Q>;
+  params: P;
+  push: (location: LocationDescriptor) => void;
+  replace: (location: LocationDescriptor) => void;
+  routes: PlainRoute[];
+}
+
+/**
+ * @deprecated Use `initialRouterConfig` and the real react-router instead.
+ * https://develop.sentry.dev/frontend/using-rtl/#testing-route-changes
+ */
 export function RouterFixture(params = {}): InjectedRouter {
   return {
     push: jest.fn(),
@@ -9,25 +36,8 @@ export function RouterFixture(params = {}): InjectedRouter {
     go: jest.fn(),
     goBack: jest.fn(),
     goForward: jest.fn(),
-    setRouteLeaveHook: jest.fn(),
     isActive: jest.fn(),
-    createHref: jest.fn().mockImplementation(to => {
-      if (typeof to === 'string') {
-        return to;
-      }
-
-      if (typeof to === 'object') {
-        if (!to.query) {
-          return to.pathname;
-        }
-
-        return `${to.pathname}?${stringify(to.query)}`;
-      }
-
-      return '';
-    }),
     location: LocationFixture(),
-    createPath: jest.fn(),
     routes: [],
     params: {},
     ...params,

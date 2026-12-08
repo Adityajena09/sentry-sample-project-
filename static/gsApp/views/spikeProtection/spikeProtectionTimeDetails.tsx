@@ -1,20 +1,34 @@
 import styled from '@emotion/styled';
+import {IconCalendar} from '@sentry/icons/calendar';
+
+import {formatDateTime, type DateTimeOptions} from '@sentry/scraps/dateTime';
+import {Stack} from '@sentry/scraps/layout';
 
 import {AlertBadge} from 'sentry/components/core/badge/alertBadge';
-import {IconCalendar} from 'sentry/icons';
-import {space} from 'sentry/styles/space';
-import {getFormattedDate, getTimeFormat} from 'sentry/utils/dates';
 import {IncidentStatus} from 'sentry/views/alerts/types';
 
 import type {SpikeDetails} from 'getsentry/views/spikeProtection/types';
 
-function SpikeProtectionTimeDetails({spike}: {spike: SpikeDetails}) {
+export function SpikeProtectionTimeDetails({spike}: {spike: SpikeDetails}) {
   const {start, end} = spike;
-  const timeFormat = getTimeFormat();
+  const format = {
+    mode: 'time',
+    showTimezone: false,
+    timezone: 'UTC',
+  } satisfies DateTimeOptions;
   const formattedTime = end
-    ? `${getFormattedDate(start, timeFormat)} - ${getFormattedDate(end, timeFormat)}`
-    : `${getFormattedDate(start, timeFormat)} - present`;
-  const [startDate, endDate] = [start, end].map(d => getFormattedDate(d, 'MMM Do YYYY'));
+    ? `${formatDateTime(start, format)} - ${formatDateTime(end, format)}`
+    : `${formatDateTime(start, format)} - present`;
+  const [startDate, endDate] = [start, end].map(d =>
+    d
+      ? formatDateTime(d, {
+          mode: 'date',
+          year: 'always',
+          showTimezone: false,
+          timezone: 'UTC',
+        })
+      : undefined
+  );
   const dateFormat =
     startDate === endDate
       ? startDate
@@ -25,38 +39,31 @@ function SpikeProtectionTimeDetails({spike}: {spike: SpikeDetails}) {
   return (
     <SpikeTimeDetailsWrapper>
       <AlertBadge status={IncidentStatus.CRITICAL} />
-      <SpikeTimeDetailsTextWrapper>
+      <Stack>
         <strong>{formattedTime.toLowerCase()}</strong>
         <span>
-          <StyledIconCalendar size="xs" color="gray300" />
+          <StyledIconCalendar size="xs" variant="muted" />
           {dateFormat}
         </span>
-      </SpikeTimeDetailsTextWrapper>
+      </Stack>
     </SpikeTimeDetailsWrapper>
   );
 }
 
-export default SpikeProtectionTimeDetails;
-
 const SpikeTimeDetailsWrapper = styled('div')`
   display: grid;
   grid-template-columns: 40px auto;
-  gap: ${space(1)};
+  gap: ${p => p.theme.space.md};
   strong {
     display: block;
     white-space: nowrap;
   }
   span {
-    color: ${p => p.theme.subText};
+    color: ${p => p.theme.tokens.content.secondary};
     display: inline-block;
   }
 `;
 
-const SpikeTimeDetailsTextWrapper = styled('div')`
-  display: flex;
-  flex-direction: column;
-`;
-
 const StyledIconCalendar = styled(IconCalendar)`
-  margin-right: ${space(0.5)};
+  margin-right: ${p => p.theme.space.xs};
 `;

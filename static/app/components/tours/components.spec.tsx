@@ -1,22 +1,18 @@
-import {render, screen, userEvent, within} from 'sentry-test/reactTestingLibrary';
+import {useState} from 'react';
+import {flushSync} from 'react-dom';
 
-import {
-  TourAction,
-  TourContextProvider,
-  TourElement,
-  TourGuide,
-} from 'sentry/components/tours/components';
+import {render, screen, userEvent} from 'sentry-test/reactTestingLibrary';
+
+import {TourAction, TourContextProvider, TourElement, TourGuide} from './components';
 import {
   emptyTourContext,
   ORDERED_TEST_TOUR,
   TestTour,
   TestTourContext,
-} from 'sentry/components/tours/testUtils';
-import {useTourReducer} from 'sentry/components/tours/tourContext';
+} from './testUtils';
+import {useTourReducer} from './tourContext';
 
-jest.mock('sentry/components/tours/tourContext', () => ({
-  useTourReducer: jest.fn(),
-}));
+jest.mock('sentry/components/tours/tourContext', () => ({useTourReducer: jest.fn()}));
 
 const mockUseTourReducer = jest.mocked(useTourReducer);
 
@@ -32,44 +28,12 @@ describe('Tour Components', () => {
         <TourContextProvider<TestTour>
           isCompleted
           orderedStepIds={ORDERED_TEST_TOUR}
-          tourContext={TestTourContext}
+          TourContext={TestTourContext}
         >
           <div>Child Content</div>
         </TourContextProvider>
       );
       expect(screen.getByText('Child Content')).toBeInTheDocument();
-    });
-
-    it('does render blur based on omitBlur', () => {
-      mockUseTourReducer.mockReturnValue({
-        ...emptyTourContext,
-        isRegistered: true,
-        currentStepId: TestTour.NAME,
-      });
-      const {container: blurContainer} = render(
-        <TourContextProvider<TestTour>
-          isCompleted={false}
-          orderedStepIds={ORDERED_TEST_TOUR}
-          tourContext={TestTourContext}
-        >
-          <div>Child Content</div>
-        </TourContextProvider>
-      );
-      expect(within(blurContainer).getByTestId('tour-blur-window')).toBeInTheDocument();
-
-      const {container: noBlurContainer} = render(
-        <TourContextProvider<TestTour>
-          isCompleted={false}
-          orderedStepIds={ORDERED_TEST_TOUR}
-          tourContext={TestTourContext}
-          omitBlur
-        >
-          <div>Child Content</div>
-        </TourContextProvider>
-      );
-      expect(
-        within(noBlurContainer).queryByTestId('tour-blur-window')
-      ).not.toBeInTheDocument();
     });
 
     it('just updates the assistant when opened', async () => {
@@ -89,7 +53,7 @@ describe('Tour Components', () => {
           tourKey={tourKey}
           isCompleted={false}
           orderedStepIds={ORDERED_TEST_TOUR}
-          tourContext={TestTourContext}
+          TourContext={TestTourContext}
         >
           <div>Child Content</div>
         </TourContextProvider>
@@ -110,7 +74,7 @@ describe('Tour Components', () => {
         <TourContextProvider<TestTour>
           isCompleted={false}
           orderedStepIds={ORDERED_TEST_TOUR}
-          tourContext={TestTourContext}
+          TourContext={TestTourContext}
         >
           <TourElement<TestTour>
             id={TestTour.NAME}
@@ -118,7 +82,7 @@ describe('Tour Components', () => {
             description="Test Description"
             tourContext={TestTourContext}
           >
-            <div>Child Element</div>
+            {props => <div {...props}>Child Element</div>}
           </TourElement>
         </TourContextProvider>
       );
@@ -135,7 +99,7 @@ describe('Tour Components', () => {
         <TourContextProvider<TestTour>
           isCompleted={false}
           orderedStepIds={ORDERED_TEST_TOUR}
-          tourContext={TestTourContext}
+          TourContext={TestTourContext}
         >
           <TourElement<TestTour>
             id={TestTour.NAME}
@@ -143,7 +107,7 @@ describe('Tour Components', () => {
             description="Test Description"
             tourContext={TestTourContext}
           >
-            <div>Child Element</div>
+            {props => <div {...props}>Child Element</div>}
           </TourElement>
         </TourContextProvider>
       );
@@ -162,7 +126,7 @@ describe('Tour Components', () => {
         <TourContextProvider<TestTour>
           isCompleted={false}
           orderedStepIds={ORDERED_TEST_TOUR}
-          tourContext={TestTourContext}
+          TourContext={TestTourContext}
         >
           <TourElement<TestTour>
             id={TestTour.NAME}
@@ -170,7 +134,7 @@ describe('Tour Components', () => {
             description="Test Description"
             tourContext={TestTourContext}
           >
-            <div>Child Element</div>
+            {props => <div {...props}>Child Element</div>}
           </TourElement>
         </TourContextProvider>
       );
@@ -182,7 +146,7 @@ describe('Tour Components', () => {
       expect(screen.getByText('1/3')).toBeInTheDocument();
       expect(screen.queryByRole('button', {name: 'Previous'})).not.toBeInTheDocument();
       expect(screen.getByRole('button', {name: 'Next'})).toBeInTheDocument();
-      expect(screen.queryByRole('button', {name: 'Finish tour'})).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', {name: 'Done'})).not.toBeInTheDocument();
 
       unmountFirstStep();
       mockUseTourReducer.mockReturnValue({
@@ -196,7 +160,7 @@ describe('Tour Components', () => {
         <TourContextProvider<TestTour>
           isCompleted={false}
           orderedStepIds={ORDERED_TEST_TOUR}
-          tourContext={TestTourContext}
+          TourContext={TestTourContext}
         >
           <TourElement<TestTour>
             id={TestTour.EMAIL}
@@ -204,7 +168,7 @@ describe('Tour Components', () => {
             description="Test Description"
             tourContext={TestTourContext}
           >
-            <div>Child Element</div>
+            {props => <div {...props}>Child Element</div>}
           </TourElement>
         </TourContextProvider>
       );
@@ -212,7 +176,7 @@ describe('Tour Components', () => {
       expect(await screen.findByText('2/3')).toBeInTheDocument();
       expect(screen.getByRole('button', {name: 'Previous'})).toBeInTheDocument();
       expect(screen.getByRole('button', {name: 'Next'})).toBeInTheDocument();
-      expect(screen.queryByRole('button', {name: 'Finish tour'})).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', {name: 'Done'})).not.toBeInTheDocument();
 
       unmountSecondStep();
       mockUseTourReducer.mockReturnValue({
@@ -226,7 +190,7 @@ describe('Tour Components', () => {
         <TourContextProvider<TestTour>
           isCompleted={false}
           orderedStepIds={ORDERED_TEST_TOUR}
-          tourContext={TestTourContext}
+          TourContext={TestTourContext}
         >
           <TourElement<TestTour>
             id={TestTour.PASSWORD}
@@ -234,7 +198,7 @@ describe('Tour Components', () => {
             description="Test Description"
             tourContext={TestTourContext}
           >
-            <div>Child Element</div>
+            {props => <div {...props}>Child Element</div>}
           </TourElement>
         </TourContextProvider>
       );
@@ -242,7 +206,7 @@ describe('Tour Components', () => {
       expect(await screen.findByText('3/3')).toBeInTheDocument();
       expect(screen.getByRole('button', {name: 'Previous'})).toBeInTheDocument();
       expect(screen.queryByRole('button', {name: 'Next'})).not.toBeInTheDocument();
-      expect(screen.getByRole('button', {name: 'Finish tour'})).toBeInTheDocument();
+      expect(screen.getByRole('button', {name: 'Done'})).toBeInTheDocument();
     });
 
     it('handles registration of the tour steps', () => {
@@ -255,7 +219,7 @@ describe('Tour Components', () => {
         <TourContextProvider<TestTour>
           isCompleted={false}
           orderedStepIds={ORDERED_TEST_TOUR}
-          tourContext={TestTourContext}
+          TourContext={TestTourContext}
         >
           <TourElement<TestTour>
             tourContext={TestTourContext}
@@ -263,7 +227,7 @@ describe('Tour Components', () => {
             title="Name"
             description="The name"
           >
-            Name
+            {props => <div {...props}>Name</div>}
           </TourElement>
           <TourElement<TestTour>
             tourContext={TestTourContext}
@@ -271,7 +235,7 @@ describe('Tour Components', () => {
             title="Email"
             description="The email"
           >
-            Email
+            {props => <div {...props}>Email</div>}
           </TourElement>
           <TourElement<TestTour>
             tourContext={TestTourContext}
@@ -279,7 +243,7 @@ describe('Tour Components', () => {
             title="Password"
             description="The password"
           >
-            Password
+            {props => <div {...props}>Password</div>}
           </TourElement>
         </TourContextProvider>
       );
@@ -306,7 +270,7 @@ describe('Tour Components', () => {
           tourKey={tourKey}
           isCompleted={false}
           orderedStepIds={ORDERED_TEST_TOUR}
-          tourContext={TestTourContext}
+          TourContext={TestTourContext}
         >
           <TourElement<TestTour>
             tourContext={TestTourContext}
@@ -314,7 +278,7 @@ describe('Tour Components', () => {
             title="Name"
             description="The name"
           >
-            Name
+            {props => <div {...props}>Name</div>}
           </TourElement>
         </TourContextProvider>
       );
@@ -341,9 +305,9 @@ describe('Tour Components', () => {
           handleDismiss={jest.fn()}
           stepCount={50}
           stepTotal={100}
-          id={'test-id'}
+          id="test-id"
         >
-          <div>Child Element</div>
+          {props => <div {...props}>Child Element</div>}
         </TourGuide>
       );
 
@@ -366,9 +330,9 @@ describe('Tour Components', () => {
           handleDismiss={mockHandleDismiss}
           stepCount={50}
           stepTotal={100}
-          id={'test-id'}
+          id="test-id"
         >
-          <div>Child Element</div>
+          {props => <div {...props}>Child Element</div>}
         </TourGuide>
       );
 
@@ -377,12 +341,165 @@ describe('Tour Components', () => {
       expect(screen.getByRole('button', {name: 'Test Action'})).toBeInTheDocument();
       expect(screen.getByText('50/100')).toBeInTheDocument();
       expect(screen.getByText('Child Element')).toBeInTheDocument();
-      expect(mockScrollIntoView).toHaveBeenCalledWith({
-        block: 'center',
-        behavior: 'smooth',
-      });
       await userEvent.click(screen.getByRole('button', {name: 'Close'}));
       expect(mockHandleDismiss).toHaveBeenCalled();
+    });
+
+    it('scrolls the highlighted element into view and pins the guide to the viewport', async () => {
+      const scrolledElements: Element[] = [];
+      Element.prototype.scrollIntoView = jest.fn(function (this: Element) {
+        scrolledElements.push(this);
+      });
+
+      render(
+        <TourGuide isOpen title="Test Title" description="Test Description">
+          {props => <div {...props}>Child Element</div>}
+        </TourGuide>
+      );
+
+      const guide = await screen.findByText('Test Title');
+      // The highlighted element, not the guide, is scrolled so that nested scroll
+      // containers holding it are scrolled too
+      expect(scrolledElements).toEqual([screen.getByText('Child Element')]);
+      expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({
+        block: 'nearest',
+        behavior: 'smooth',
+      });
+      // Fixed positioning keeps the guide from extending the document's height
+      expect(guide.closest<HTMLElement>('[style*="position"]')).toHaveStyle({
+        position: 'fixed',
+      });
+    });
+
+    it('reports clicks outside the guide and lets them reach the page', async () => {
+      Element.prototype.scrollIntoView = jest.fn();
+      const handlePageClick = jest.fn();
+      const handleClickOutside = jest.fn();
+
+      render(
+        <div>
+          <button onClick={handlePageClick}>Page Button</button>
+          <TourGuide
+            isOpen
+            title="Test Title"
+            description="Test Description"
+            actions={<TourAction>Test Action</TourAction>}
+            onClickOutside={handleClickOutside}
+          >
+            {props => <div {...props}>Child Element</div>}
+          </TourGuide>
+        </div>
+      );
+
+      await userEvent.click(await screen.findByRole('button', {name: 'Test Action'}));
+      expect(handleClickOutside).not.toHaveBeenCalled();
+
+      await userEvent.click(screen.getByRole('button', {name: 'Page Button'}));
+      expect(handlePageClick).toHaveBeenCalledTimes(1);
+      expect(handleClickOutside).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores the click that opened the guide', async () => {
+      Element.prototype.scrollIntoView = jest.fn();
+      const handleClickOutside = jest.fn();
+
+      function OpenOnClick() {
+        const [isOpen, setIsOpen] = useState(false);
+        return (
+          <div>
+            {/* A browser renders the guide while the click is still on its way to
+                the document. flushSync does the same in tests. */}
+            <button onClick={() => flushSync(() => setIsOpen(true))}>Open</button>
+            <TourGuide
+              isOpen={isOpen}
+              title="Test Title"
+              description="Test Description"
+              onClickOutside={handleClickOutside}
+            >
+              {props => <div {...props}>Child Element</div>}
+            </TourGuide>
+          </div>
+        );
+      }
+      render(<OpenOnClick />);
+
+      await userEvent.click(screen.getByRole('button', {name: 'Open'}));
+      expect(await screen.findByText('Test Title')).toBeInTheDocument();
+      expect(handleClickOutside).not.toHaveBeenCalled();
+
+      await userEvent.click(screen.getByRole('button', {name: 'Open'}));
+      expect(handleClickOutside).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores keyboard clicks outside the guide', async () => {
+      Element.prototype.scrollIntoView = jest.fn();
+      const handleClickOutside = jest.fn();
+
+      render(
+        <div>
+          <button>Page Button</button>
+          <TourGuide
+            isOpen
+            title="Test Title"
+            description="Test Description"
+            onClickOutside={handleClickOutside}
+          >
+            {props => <div {...props}>Child Element</div>}
+          </TourGuide>
+        </div>
+      );
+
+      expect(await screen.findByText('Test Title')).toBeInTheDocument();
+      screen.getByRole('button', {name: 'Page Button'}).focus();
+      await userEvent.keyboard('{Enter}');
+      expect(handleClickOutside).not.toHaveBeenCalled();
+    });
+
+    it('reports an outside click when the page re-renders during the press', async () => {
+      Element.prototype.scrollIntoView = jest.fn();
+      const handleClickOutside = jest.fn();
+
+      function RerenderOnPress() {
+        const [, setPressCount] = useState(0);
+        return (
+          <div>
+            <button onPointerDown={() => setPressCount(count => count + 1)}>
+              Page Button
+            </button>
+            <TourGuide
+              isOpen
+              title="Test Title"
+              description="Test Description"
+              onClickOutside={() => handleClickOutside()}
+            >
+              {props => <div {...props}>Child Element</div>}
+            </TourGuide>
+          </div>
+        );
+      }
+      render(<RerenderOnPress />);
+
+      expect(await screen.findByText('Test Title')).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', {name: 'Page Button'}));
+      expect(handleClickOutside).toHaveBeenCalledTimes(1);
+    });
+
+    it('blocks clicks outside a guide without onClickOutside', async () => {
+      Element.prototype.scrollIntoView = jest.fn();
+      const handlePageClick = jest.fn();
+
+      render(
+        <div>
+          <button onClick={handlePageClick}>Page Button</button>
+          <TourGuide isOpen title="Test Title" description="Test Description">
+            {props => <div {...props}>Child Element</div>}
+          </TourGuide>
+        </div>
+      );
+
+      expect(await screen.findByText('Test Title')).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', {name: 'Page Button'}));
+      expect(handlePageClick).not.toHaveBeenCalled();
     });
   });
 });

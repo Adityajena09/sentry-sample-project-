@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import sentry_sdk
 from django.http import Http404
 from rest_framework.request import Request
 from rest_framework.views import APIView
@@ -12,7 +13,6 @@ from sentry.auth.superuser import is_active_superuser
 from sentry.integrations.api.bases.integration import PARANOID_GET
 from sentry.integrations.api.parsers.doc_integration import METADATA_PROPERTIES
 from sentry.integrations.models.doc_integration import DocIntegration
-from sentry.utils.sdk import Scope
 
 
 class DocIntegrationsPermission(SentryPermission):
@@ -78,8 +78,12 @@ class DocIntegrationBaseEndpoint(DocIntegrationsBaseEndpoint):
     """
 
     def convert_args(
-        self, request: Request, doc_integration_id_or_slug: int | str, *args, **kwargs
-    ):
+        self,
+        request: Request,
+        doc_integration_id_or_slug: int | str,
+        *args: object,
+        **kwargs: object,
+    ) -> tuple[tuple[object, ...], dict[str, object]]:
         try:
             doc_integration = DocIntegration.objects.get(
                 slug__id_or_slug=doc_integration_id_or_slug
@@ -89,7 +93,8 @@ class DocIntegrationBaseEndpoint(DocIntegrationsBaseEndpoint):
 
         self.check_object_permissions(request, doc_integration)
 
-        Scope.get_isolation_scope().set_tag("doc_integration", doc_integration.slug)
+        sentry_sdk.get_isolation_scope().set_tag("doc_integration", doc_integration.slug)
+        sentry_sdk.get_isolation_scope().set_attribute("doc_integration", doc_integration.slug)
 
         kwargs["doc_integration"] = doc_integration
         return (args, kwargs)

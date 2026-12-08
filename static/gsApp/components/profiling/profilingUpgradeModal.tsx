@@ -1,34 +1,39 @@
 import type {ComponentProps} from 'react';
-import {useCallback, useEffect} from 'react';
+import {useEffect} from 'react';
 import {css} from '@emotion/react';
 import styled from '@emotion/styled';
 import * as Sentry from '@sentry/react';
+import {useMutation} from '@tanstack/react-query';
 
-import {addSuccessMessage} from 'sentry/actionCreators/indicator';
-import type {ModalRenderProps} from 'sentry/actionCreators/modal';
-import {closeModal} from 'sentry/actionCreators/modal';
-import {Button, LinkButton} from 'sentry/components/core/button';
-import ErrorBoundary from 'sentry/components/errorBoundary';
-import HighlightModalContainer from 'sentry/components/highlightModalContainer';
-import ExternalLink from 'sentry/components/links/externalLink';
-import List from 'sentry/components/list';
-import ListItem from 'sentry/components/list/listItem';
-import Placeholder from 'sentry/components/placeholder';
-import {SidebarPanelKey} from 'sentry/components/sidebar/types';
+import {Button, LinkButton} from '@sentry/scraps/button';
+import {Grid} from '@sentry/scraps/layout';
+import {ExternalLink} from '@sentry/scraps/link';
+import type {ModalRenderProps} from '@sentry/scraps/modal';
+import {closeModal} from '@sentry/scraps/modal';
+import {toast} from '@sentry/scraps/toast';
+
+import {ErrorBoundary} from 'sentry/components/errorBoundary';
+import {HighlightModalContainer} from 'sentry/components/highlightModalContainer';
+import {List} from 'sentry/components/list';
+import {ListItem} from 'sentry/components/list/listItem';
+import {Placeholder} from 'sentry/components/placeholder';
 import {t} from 'sentry/locale';
-import SidebarPanelStore from 'sentry/stores/sidebarPanelStore';
-import {space} from 'sentry/styles/space';
+import {
+  OnboardingDrawerKey,
+  OnboardingDrawerStore,
+} from 'sentry/stores/onboardingDrawerStore';
 import type {Organization} from 'sentry/types/organization';
-import useApi from 'sentry/utils/useApi';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {fetchMutation} from 'sentry/utils/queryClient';
+import {normalizeUrl} from 'sentry/utils/url/normalizeUrl';
+import {useNavigate} from 'sentry/utils/useNavigate';
 
-import SubscriptionStore from 'getsentry/stores/subscriptionStore';
+import {PlanTable} from 'getsentry/components/upgradeNowModal/planTable';
+import {usePreviewData} from 'getsentry/components/upgradeNowModal/usePreviewData';
+import {useUpgradeNowParams} from 'getsentry/components/upgradeNowModal/useUpgradeNowParams';
+import {SubscriptionStore} from 'getsentry/stores/subscriptionStore';
 import type {Subscription} from 'getsentry/types';
-import trackGetsentryAnalytics from 'getsentry/utils/trackGetsentryAnalytics';
-
-import PlanTable from '../upgradeNowModal/planTable';
-import usePreviewData from '../upgradeNowModal/usePreviewData';
-import useUpgradeNowParams from '../upgradeNowModal/useUpgradeNowParams';
-import {redirectToManage} from '../upgradeNowModal/utils';
+import {trackGetsentryAnalytics} from 'getsentry/utils/trackGetsentryAnalytics';
 
 type Props = ModalRenderProps &
   Omit<ComponentProps<typeof ActionButtons>, 'hasPriceChange'> & {
@@ -36,24 +41,28 @@ type Props = ModalRenderProps &
     subscription: Subscription;
   };
 
-function UpsellModal(props: Props) {
+export function UpsellModal(props: Props) {
   const {organization, subscription} = props;
   const hasBillingAccess = organization.access?.includes('org:billing');
 
+  const navigate = useNavigate();
   const {loading, reservations, previewData, error} = usePreviewData(props);
 
   useEffect(() => {
     if (error && hasBillingAccess) {
-      // Redirect the user to the subscriptions page, where they will find important information.
-      // If they wish to update their plan, we ask them to contact our sales/support team.
-      redirectToManage(organization);
+      navigate(
+        normalizeUrl({
+          pathname: `/checkout/${organization.slug}/`,
+          query: {referrer: 'profiling_upgrade_modal-preview_error'},
+        }),
+        {replace: true}
+      );
     }
-  }, [error, hasBillingAccess, organization]);
+  }, [error, hasBillingAccess, navigate, organization]);
 
   useEffect(() => {
     trackGetsentryAnalytics('upgrade_now.modal.viewed', {
       organization,
-      planTier: subscription.planTier,
       canSelfServe: subscription.canSelfServe,
       channel: subscription.channel,
       has_billing_scope: organization.access?.includes('org:billing'),
@@ -62,11 +71,12 @@ function UpsellModal(props: Props) {
       // We want to track analytics right away, cannot wait for the network.
       has_price_change: loading ? undefined : previewData?.billedAmount !== 0,
     });
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies
   }, [organization, subscription]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <HighlightModalContainer>
-      <ModalLayout>
+      <Grid columns={{zero: '1fr', xl: '1fr auto'}} gap={{xl: '2xl'}} marginBottom="xl">
         <UpsellContent>
           <SubheaderPrimary>{t('Updates to Sentry')}</SubheaderPrimary>
           <Header>{t('Performance Monitoring and Profiling that scales')}</Header>
@@ -113,7 +123,7 @@ function UpsellModal(props: Props) {
             )}
           </ErrorBoundary>
         </div>
-      </ModalLayout>
+      </Grid>
     </HighlightModalContainer>
   );
 }
@@ -122,40 +132,29 @@ const Subheader = styled('h2')`
   text-transform: uppercase;
   font-weight: bold;
 
-  font-size: ${p => p.theme.fontSizeSmall};
-  margin-bottom: ${space(1)};
+  font-size: ${p => p.theme.font.size.sm};
+  margin-bottom: ${p => p.theme.space.md};
 `;
 
 const SubheaderPrimary = styled(Subheader)`
-  color: ${p => p.theme.purple300};
+  color: ${p => p.theme.tokens.content.accent};
 `;
 
 const Header = styled('h1')`
-  font-size: ${p => p.theme.headerFontSize};
+  font-size: ${p => p.theme.font.size.xl};
   font-weight: bold;
-  margin: ${space(1)} 0;
-`;
-
-const ModalLayout = styled('div')`
-  display: grid;
-  font-size: ${p => p.theme.fontSizeMedium};
-  margin-bottom: ${space(2)};
-
-  @media (min-width: ${p => p.theme.breakpoints.small}) {
-    grid-template-columns: 1fr auto;
-    gap: ${space(3)};
-  }
+  margin: ${p => p.theme.space.md} 0;
 `;
 
 const UpsellContent = styled('div')`
   grid-column: 1;
   grid-row: 1;
-  font-size: ${p => p.theme.fontSizeLarge};
+  font-size: ${p => p.theme.font.size.lg};
 `;
 
 const Note = styled('p')`
-  color: ${p => p.theme.subText};
-  font-size: ${p => p.theme.fontSizeExtraSmall};
+  color: ${p => p.theme.tokens.content.secondary};
+  font-size: ${p => p.theme.font.size.xs};
 `;
 
 export const modalCss = css`
@@ -169,49 +168,48 @@ export const modalCss = css`
   }
 `;
 
-export default UpsellModal;
-
 type ActionButtonsProps = {
   hasPriceChange: boolean;
   organization: Organization;
   subscription: Subscription;
-  isActionDisabled?: boolean;
   onComplete?: () => void;
 };
 
 function ActionButtons({
   hasPriceChange,
-  isActionDisabled,
   onComplete,
   organization,
   subscription,
 }: ActionButtonsProps) {
-  const api = useApi();
+  const navigate = useNavigate();
   const {plan, reservations} = useUpgradeNowParams({organization, subscription});
 
-  const onUpdatePlan = useCallback(async () => {
-    try {
-      await api.requestPromise(`/customers/${organization.slug}/subscription/`, {
+  const {mutateAsync: updateSubscription} = useMutation({
+    mutationFn: () =>
+      fetchMutation({
+        url: getApiUrl('/customers/$organizationIdOrSlug/subscription/', {
+          path: {organizationIdOrSlug: organization.slug},
+        }),
         method: 'PUT',
-        data: {
-          ...reservations,
-          plan: plan?.id,
-          referrer: 'profiling-am2-update-modal',
-        },
-      });
+        data: {...reservations, plan: plan?.id, referrer: 'profiling-am2-update-modal'},
+      }),
+  });
+
+  const onUpdatePlan = async () => {
+    try {
+      await updateSubscription();
 
       SubscriptionStore.loadData(organization.slug, () => {
         if (onComplete) {
           onComplete();
         }
         closeModal();
-        addSuccessMessage(t('Subscription Updated!'));
+        toast.success(t('Subscription Updated!'));
 
-        SidebarPanelStore.activatePanel(SidebarPanelKey.PROFILING_ONBOARDING);
+        OnboardingDrawerStore.open(OnboardingDrawerKey.PROFILING_ONBOARDING);
 
         trackGetsentryAnalytics('upgrade_now.modal.update_now', {
           organization,
-          planTier: subscription.planTier,
           canSelfServe: subscription.canSelfServe,
           channel: subscription.channel,
           has_billing_scope: organization.access?.includes('org:billing'),
@@ -221,34 +219,35 @@ function ActionButtons({
       });
     } catch (err) {
       Sentry.captureException(err);
-      redirectToManage(organization);
+      navigate(
+        normalizeUrl({
+          pathname: `/checkout/${organization.slug}/`,
+          query: {referrer: 'profiling_upgrade_modal-update_plan-error'},
+        }),
+        {replace: true}
+      );
     }
-  }, [api, organization, subscription, plan, reservations, onComplete, hasPriceChange]);
+  };
 
-  const onClickManageSubscription = useCallback(() => {
+  const onClickManageSubscription = () => {
     trackGetsentryAnalytics('upgrade_now.modal.manage_sub', {
       organization,
       surface: 'profiling',
-      planTier: subscription.planTier,
       canSelfServe: subscription.canSelfServe,
       channel: subscription.channel,
       has_billing_scope: organization.access?.includes('org:billing'),
     });
-  }, [organization, subscription]);
+  };
 
   const hasBillingAccess = organization.access?.includes('org:billing');
 
   return hasBillingAccess ? (
     <ButtonRow>
-      <Button
-        priority="primary"
-        onClick={onUpdatePlan}
-        disabled={isActionDisabled === true}
-      >
+      <Button variant="primary" onClick={onUpdatePlan}>
         {t('Update Now')}
       </Button>
       <LinkButton
-        to={`/settings/${organization.slug}/billing/checkout/?referrer=profiling_onboard_modal-owner-modal`}
+        to={`/checkout/${organization.slug}/?referrer=profiling_onboard_modal-owner-modal`}
         onClick={onClickManageSubscription}
       >
         {t('Manage Subscription')}
@@ -258,9 +257,11 @@ function ActionButtons({
     <ButtonRow>
       <Button
         disabled
-        title={t(
-          'Only members with the role “Owner” or “Billing” can manage subscriptions'
-        )}
+        tooltipProps={{
+          title: t(
+            'Only members with the role "Owner" or "Billing" can manage subscriptions'
+          ),
+        }}
       >
         {t('Manage Subscription')}
       </Button>
@@ -270,7 +271,7 @@ function ActionButtons({
 
 const ButtonRow = styled('p')`
   display: flex;
-  gap: ${space(1.5)};
-  margin-top: ${space(3)};
-  margin-bottom: ${space(2)};
+  gap: ${p => p.theme.space.lg};
+  margin-top: ${p => p.theme.space['2xl']};
+  margin-bottom: ${p => p.theme.space.xl};
 `;

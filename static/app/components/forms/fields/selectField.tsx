@@ -1,29 +1,43 @@
-import {Component} from 'react';
+import {Component, Fragment} from 'react';
+import type {DistributedPick} from 'type-fest';
 
-import {openConfirmModal} from 'sentry/components/confirm';
-import type {ControlProps} from 'sentry/components/core/select';
-import {Select} from 'sentry/components/core/select';
-import {SelectOption} from 'sentry/components/core/select/option';
-import type {
-  OptionsType,
-  OptionTypeBase,
-  ValueType,
-} from 'sentry/components/forms/controls/reactSelectWrapper';
-import {components as SelectComponents} from 'sentry/components/forms/controls/reactSelectWrapper';
-import FormField from 'sentry/components/forms/formField';
-import FormFieldControlState from 'sentry/components/forms/formField/controlState';
-import {Tooltip} from 'sentry/components/tooltip';
+import {openConfirmModal} from '@sentry/scraps/confirm';
+import type {BaseSelectProps, ControlProps, SelectValue} from '@sentry/scraps/select';
+import {Select} from '@sentry/scraps/select';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
+import {FormField} from 'sentry/components/forms/formField';
+import {FormFieldControlState} from 'sentry/components/forms/formField/controlState';
 import {t} from 'sentry/locale';
-import type {Choices, SelectValue} from 'sentry/types/core';
-
-const NONE_SELECTED_LABEL = t('None selected');
+import type {Choices} from 'sentry/types/core';
+import {convertFromSelect2Choices} from 'sentry/utils/convertFromSelect2Choices';
 
 // XXX(epurkhiser): This is wrong, it should not be inheriting these props
 import type {InputFieldProps} from './inputField';
 
-export interface SelectFieldProps<OptionType extends OptionTypeBase>
-  extends InputFieldProps,
-    Omit<ControlProps<OptionType>, 'onChange'> {
+interface BaseSelectFieldProps<TValue, TOption extends SelectValue<TValue>>
+  extends
+    Omit<InputFieldProps, 'value'>,
+    Omit<
+      ControlProps<TValue, TOption>,
+      | 'ref'
+      | 'aria-invalid'
+      | 'onChange'
+      | 'value'
+      | 'options'
+      | 'disabled'
+      | 'creatable'
+      | 'name'
+      | 'onBlur'
+      | 'onFocus'
+      | 'onKeyDown'
+      | 'openMenuOnFocus'
+      | 'placeholder'
+      | 'searchable'
+      | 'tabIndex'
+      | 'menuFooter'
+      | 'menuPortalTarget'
+    > {
   /**
    * Should the select be clearable?
    */
@@ -32,6 +46,7 @@ export interface SelectFieldProps<OptionType extends OptionTypeBase>
    * Should the select allow empty values?
    */
   allowEmpty?: boolean;
+  choices?: Choices | ((props: SelectFieldProps<TValue, TOption>) => Choices);
   /**
    * Allow specific options to be 'confirmed' with a confirmation message.
    *
@@ -43,16 +58,26 @@ export interface SelectFieldProps<OptionType extends OptionTypeBase>
    * not correctly reflect this so be careful!
    */
   confirm?: Record<string, React.ReactNode>;
-  /**
-   * A label that is shown inside the select control.
-   */
-  inFieldLabel?: string;
+  creatable?: boolean;
+  options?: ControlProps<TValue, TOption>['options'];
+  value?: ControlProps<TValue, TOption>['value'];
 }
 
-function getChoices<T extends OptionTypeBase>(props: SelectFieldProps<T>): Choices {
+export type SelectFieldProps<
+  TValue,
+  TOption extends SelectValue<TValue> = SelectValue<TValue>,
+> = BaseSelectFieldProps<TValue, TOption> &
+  DistributedPick<
+    BaseSelectProps<TValue, TOption>,
+    'menuFooter' | 'menuPortalTarget' | 'openMenuOnFocus' | 'searchable'
+  >;
+
+function getChoices<TValue, TOption extends SelectValue<TValue>>(
+  props: SelectFieldProps<TValue, TOption>
+): Choices {
   const choices = props.choices;
   if (typeof choices === 'function') {
-    return choices(props);
+    return choices(props as any);
   }
   if (choices === undefined) {
     return [];
@@ -62,17 +87,18 @@ function getChoices<T extends OptionTypeBase>(props: SelectFieldProps<T>): Choic
 }
 
 /**
- * Required to type guard for OptionsType<T> which is a readonly Array
+ * Required to type guard for readonly T[] which is a readonly Array
  */
-function isArray<T extends OptionTypeBase>(
-  maybe: T | OptionsType<T>
-): maybe is OptionsType<T> {
+function isArray<TOption>(
+  maybe: TOption | readonly TOption[]
+): maybe is readonly TOption[] {
   return Array.isArray(maybe);
 }
 
-export default class SelectField<OptionType extends SelectValue<any>> extends Component<
-  SelectFieldProps<OptionType>
-> {
+export class SelectField<
+  TValue,
+  TOption extends SelectValue<TValue> = SelectValue<TValue>,
+> extends Component<SelectFieldProps<TValue, TOption>> {
   static defaultProps = {
     allowClear: false,
     allowEmpty: false,
@@ -87,9 +113,9 @@ export default class SelectField<OptionType extends SelectValue<any>> extends Co
   handleChange = (
     onBlur: InputFieldProps['onBlur'],
     onChange: InputFieldProps['onChange'],
-    optionObj: ValueType<OptionType, boolean>
+    optionObj: TOption | readonly TOption[] | null | undefined
   ) => {
-    let value: any = undefined;
+    let value: any;
 
     // If optionObj is empty, then it probably means that the field was "cleared"
     if (!optionObj) {
@@ -102,86 +128,69 @@ export default class SelectField<OptionType extends SelectValue<any>> extends Co
     }
 
     onChange?.(value, {});
-    onBlur?.(value, {});
+
+    // Prevent onBlur from firing when toggling options in a multi-select.
+    // Instead,onBlur is handled once at the component level.
+    if (!this.props.multiple) {
+      onBlur?.(value, {});
+    }
   };
 
   render() {
-    const {allowClear, confirm, multiple, hideControlState, components, ...otherProps} =
-      this.props;
+    const {allowClear, confirm, multiple, hideControlState, ...otherProps} = this.props;
 
     return (
       <FormField {...otherProps} hideControlState flexibleControlStateSize>
-        {({
-          id,
-          onChange,
-          onBlur,
-          required: _required,
-          children: _children,
-          disabled,
-          disabledReason,
-          model,
-          name,
-          placeholder,
-          ...props
-        }: any) => {
-          const showTempNoneOption =
-            !multiple && (props.value === undefined || props.value === null);
-
+        {(fieldProps: any) => {
+          const {
+            id,
+            onChange,
+            onBlur,
+            required: _required,
+            children: _children,
+            disabled,
+            disabledReason,
+            model,
+            name,
+            placeholder,
+            choices,
+            options,
+            ...props
+          } = fieldProps;
+          const value = multiple
+            ? Array.isArray(props.value)
+              ? props.value
+              : props.value === undefined || props.value === null || props.value === ''
+                ? []
+                : [props.value]
+            : (props.value ?? null);
           return (
             <Tooltip title={disabledReason} disabled={!disabled}>
               <Select
                 {...props}
-                value={showTempNoneOption ? undefined : props.value}
                 options={
-                  showTempNoneOption && Array.isArray(props.options)
-                    ? [{label: NONE_SELECTED_LABEL, value: props.value}, ...props.options]
-                    : props.options
+                  options ??
+                  convertFromSelect2Choices(
+                    typeof choices === 'function' ? choices(fieldProps) : choices
+                  ) ??
+                  []
                 }
-                choices={
-                  showTempNoneOption && Array.isArray(props.choices)
-                    ? [[props.value, NONE_SELECTED_LABEL], ...props.choices]
-                    : props.choices
-                }
+                value={value}
                 placeholder={placeholder}
                 disabled={disabled}
-                inputId={id}
+                id={id}
                 clearable={allowClear}
                 multiple={multiple}
-                controlShouldRenderValue={!showTempNoneOption}
-                isOptionDisabled={(option: any) => {
-                  // We need to notify react-select about the disabled options here as well; otherwise, they will remain clickable.
-                  return option.label === NONE_SELECTED_LABEL;
-                }}
-                components={{
-                  IndicatorsContainer: ({
-                    children,
-                    ...indicatorsProps
-                  }: React.ComponentProps<
-                    typeof SelectComponents.IndicatorsContainer
-                  >) => (
-                    <SelectComponents.IndicatorsContainer {...indicatorsProps}>
-                      {!hideControlState && (
-                        <FormFieldControlState model={model} name={name} />
-                      )}
-                      {children}
-                    </SelectComponents.IndicatorsContainer>
-                  ),
-                  Option: (
-                    optionProps: React.ComponentProps<typeof SelectComponents.Option>
-                  ) => {
-                    if (optionProps.label === NONE_SELECTED_LABEL) {
-                      // The isDisabled prop is passed here to ensure the options are styled accordingly.
-                      return <SelectOption {...optionProps} isDisabled isSelected />;
-                    }
-                    return <SelectOption {...optionProps} />;
-                  },
-                  ...components,
-                }}
+                trailingItems={
+                  <Fragment>
+                    {!hideControlState && (
+                      <FormFieldControlState model={model} name={name} />
+                    )}
+                    {props.trailingItems}
+                  </Fragment>
+                }
                 styles={{
-                  control: (provided: any) => ({
-                    ...provided,
-                    height: 'auto',
-                  }),
+                  control: (provided: any) => ({...provided, height: 'auto'}),
                   ...props.styles,
                 }}
                 onChange={(val: any) => {
@@ -207,12 +216,19 @@ export default class SelectField<OptionType extends SelectValue<any>> extends Co
                       onConfirm: () => this.handleChange(onBlur, onChange, val),
                       message: confirm[val?.value] ?? t('Continue with these changes?'),
                     });
-                  } catch (e) {
+                  } catch (e: any) {
                     // Swallow expected error to prevent bubbling up.
                     if (e.message === 'Invalid selection. Field cannot be empty.') {
                       return;
                     }
                     throw e;
+                  }
+                }}
+                onBlur={() => {
+                  // For multiple selects, trigger onBlur when the component actually loses focus
+                  // (as opposed to on every selection which would close the menu)
+                  if (multiple) {
+                    onBlur?.(props.value, {});
                   }
                 }}
               />

@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import responses
@@ -8,12 +8,20 @@ from sentry.constants import ObjectStatus
 from sentry.integrations.github.integration import GitHubIntegrationProvider
 from sentry.integrations.github.tasks.link_all_repos import link_all_repos
 from sentry.integrations.source_code_management.metrics import LinkAllReposHaltReason
+from sentry.integrations.source_code_management.repo_sync_status import (
+    FEATURE,
+    RepoSyncOk,
+    RepoSyncTrigger,
+    get_status,
+)
 from sentry.integrations.types import EventLifecycleOutcome
 from sentry.models.repository import Repository
+from sentry.organizations.services.organization.serial import serialize_rpc_organization
 from sentry.shared_integrations.exceptions import ApiError
 from sentry.silo.base import SiloMode
 from sentry.testutils.asserts import assert_failure_metric, assert_halt_metric, assert_slo_metric
 from sentry.testutils.cases import IntegrationTestCase
+from sentry.testutils.helpers.features import with_feature
 from sentry.testutils.silo import assume_test_silo_mode, control_silo_test
 
 
@@ -24,7 +32,7 @@ class LinkAllReposTestCase(IntegrationTestCase):
     base_url = "https://api.github.com"
     key = "github"
 
-    def _add_responses(self):
+    def _add_responses(self) -> None:
         responses.add(
             responses.GET,
             self.base_url + "/installation/repositories?per_page=100",
@@ -45,8 +53,9 @@ class LinkAllReposTestCase(IntegrationTestCase):
         )
 
     @patch("sentry.integrations.utils.metrics.EventLifecycle.record_event")
-    @patch("sentry.integrations.github.tasks.link_all_repos.metrics")
-    def test_link_all_repos_inactive_integration(self, mock_metrics, mock_record, _):
+    def test_link_all_repos_inactive_integration(
+        self, mock_record: MagicMock, _: MagicMock
+    ) -> None:
         self.integration.update(status=ObjectStatus.DISABLED)
 
         link_all_repos(
@@ -55,16 +64,36 @@ class LinkAllReposTestCase(IntegrationTestCase):
             organization_id=self.organization.id,
         )
 
-        mock_metrics.incr.assert_called_with(
-            "github.link_all_repos.error", tags={"type": "missing_integration"}
-        )
-
         assert_slo_metric(mock_record, EventLifecycleOutcome.FAILURE)
         assert_failure_metric(mock_record, LinkAllReposHaltReason.MISSING_INTEGRATION.value)
 
+    @with_feature(FEATURE)
+    @responses.activate
+    def test_install_reports_repo_sync_status(self, _: MagicMock) -> None:
+        self._add_responses()
+
+        with patch.object(link_all_repos, "apply_async") as mock_link_all_repos:
+            GitHubIntegrationProvider().post_install(
+                integration=self.integration,
+                organization=serialize_rpc_organization(
+                    self.organization, include_projects=False, include_teams=False
+                ),
+                extra={},
+            )
+
+        assert get_status(self.organization.id, self.integration.id) == RepoSyncOk(
+            state="syncing", trigger=RepoSyncTrigger.INSTALL
+        )
+
+        link_all_repos(**mock_link_all_repos.call_args.kwargs["kwargs"])
+
+        assert get_status(self.organization.id, self.integration.id) == RepoSyncOk(
+            state="done", trigger=RepoSyncTrigger.INSTALL
+        )
+
     @responses.activate
     @patch("sentry.integrations.utils.metrics.EventLifecycle.record_event")
-    def test_link_all_repos(self, mock_record, _):
+    def test_link_all_repos(self, mock_record: MagicMock, _: MagicMock) -> None:
         self._add_responses()
 
         link_all_repos(
@@ -73,8 +102,8 @@ class LinkAllReposTestCase(IntegrationTestCase):
             organization_id=self.organization.id,
         )
 
-        with assume_test_silo_mode(SiloMode.REGION):
-            repos = Repository.objects.all()
+        with assume_test_silo_mode(SiloMode.CELL):
+            repos = Repository.objects.all().order_by("name")
         assert len(repos) == 2
 
         for repo in repos:
@@ -84,12 +113,16 @@ class LinkAllReposTestCase(IntegrationTestCase):
         assert repos[0].name == "getsentry/sentry"
         assert repos[1].name == "getsentry/snuba"
 
-        assert_slo_metric(mock_record, EventLifecycleOutcome.SUCCESS)
+        assert len(mock_record.mock_calls) == 2
+        start, end = mock_record.mock_calls
+        assert start.args[0] == EventLifecycleOutcome.STARTED
+        assert end.args[0] == EventLifecycleOutcome.SUCCESS
 
     @responses.activate
     @patch("sentry.integrations.utils.metrics.EventLifecycle.record_event")
-    def test_link_all_repos_api_response_keyerror(self, mock_record, _):
-
+    def test_link_all_repos_api_response_keyerror(
+        self, mock_record: MagicMock, _: MagicMock
+    ) -> None:
         responses.add(
             responses.GET,
             self.base_url + "/installation/repositories?per_page=100",
@@ -114,7 +147,7 @@ class LinkAllReposTestCase(IntegrationTestCase):
             organization_id=self.organization.id,
         )
 
-        with assume_test_silo_mode(SiloMode.REGION):
+        with assume_test_silo_mode(SiloMode.CELL):
             repos = Repository.objects.all()
         assert len(repos) == 1
 
@@ -123,12 +156,19 @@ class LinkAllReposTestCase(IntegrationTestCase):
 
         assert repos[0].name == "getsentry/snuba"
 
-        assert_slo_metric(mock_record, EventLifecycleOutcome.SUCCESS)
+        assert len(mock_record.mock_calls) == 2
+        start, end = mock_record.mock_calls
+        assert start.args[0] == EventLifecycleOutcome.STARTED
+        assert end.args[0] == EventLifecycleOutcome.HALTED
+        assert_halt_metric(
+            mock_record, LinkAllReposHaltReason.REPOSITORY_NOT_CREATED.value
+        )  # should be halt because it didn't complete successfully
 
     @responses.activate
     @patch("sentry.integrations.utils.metrics.EventLifecycle.record_event")
-    def test_link_all_repos_api_response_keyerror_single_repo(self, mock_record, _):
-
+    def test_link_all_repos_api_response_keyerror_single_repo(
+        self, mock_record: MagicMock, _: MagicMock
+    ) -> None:
         responses.add(
             responses.GET,
             self.base_url + "/installation/repositories?per_page=100",
@@ -149,48 +189,43 @@ class LinkAllReposTestCase(IntegrationTestCase):
             organization_id=self.organization.id,
         )
 
-        with assume_test_silo_mode(SiloMode.REGION):
+        with assume_test_silo_mode(SiloMode.CELL):
             repos = Repository.objects.all()
         assert len(repos) == 0
 
-        assert_slo_metric(mock_record, EventLifecycleOutcome.HALTED)
+        assert len(mock_record.mock_calls) == 2
+        start, end = mock_record.mock_calls
+        assert start.args[0] == EventLifecycleOutcome.STARTED
+        assert end.args[0] == EventLifecycleOutcome.HALTED
         assert_halt_metric(mock_record, LinkAllReposHaltReason.REPOSITORY_NOT_CREATED.value)
 
     @patch("sentry.integrations.utils.metrics.EventLifecycle.record_event")
-    @patch("sentry.integrations.github.tasks.link_all_repos.metrics")
-    def test_link_all_repos_missing_integration(self, mock_metrics, mock_record, _):
+    def test_link_all_repos_missing_integration(self, mock_record: MagicMock, _: MagicMock) -> None:
         link_all_repos(
             integration_key=self.key,
             integration_id=0,
             organization_id=self.organization.id,
-        )
-        mock_metrics.incr.assert_called_with(
-            "github.link_all_repos.error", tags={"type": "missing_integration"}
         )
 
         assert_slo_metric(mock_record, EventLifecycleOutcome.FAILURE)
         assert_failure_metric(mock_record, LinkAllReposHaltReason.MISSING_INTEGRATION.value)
 
     @patch("sentry.integrations.utils.metrics.EventLifecycle.record_event")
-    @patch("sentry.integrations.github.tasks.link_all_repos.metrics")
-    def test_link_all_repos_missing_organization(self, mock_metrics, mock_record, _):
+    def test_link_all_repos_missing_organization(
+        self, mock_record: MagicMock, _: MagicMock
+    ) -> None:
         link_all_repos(
             integration_key=self.key,
             integration_id=self.integration.id,
             organization_id=0,
-        )
-        mock_metrics.incr.assert_called_with(
-            "github.link_all_repos.error", tags={"type": "missing_organization"}
         )
 
         assert_slo_metric(mock_record, EventLifecycleOutcome.FAILURE)
         assert_failure_metric(mock_record, LinkAllReposHaltReason.MISSING_ORGANIZATION.value)
 
     @patch("sentry.integrations.utils.metrics.EventLifecycle.record_event")
-    @patch("sentry.integrations.github.tasks.link_all_repos.metrics")
     @responses.activate
-    def test_link_all_repos_api_error(self, mock_metrics, mock_record, _):
-
+    def test_link_all_repos_api_error(self, mock_record: MagicMock, _: MagicMock) -> None:
         responses.add(
             responses.GET,
             self.base_url + "/installation/repositories?per_page=100",
@@ -203,15 +238,17 @@ class LinkAllReposTestCase(IntegrationTestCase):
                 integration_id=self.integration.id,
                 organization_id=self.organization.id,
             )
-        mock_metrics.incr.assert_called_with("github.link_all_repos.api_error")
 
-        assert_slo_metric(mock_record, EventLifecycleOutcome.FAILURE)
+        assert len(mock_record.mock_calls) == 2
+        start, end = mock_record.mock_calls
+        assert start.args[0] == EventLifecycleOutcome.STARTED
+        assert end.args[0] == EventLifecycleOutcome.FAILURE
 
     @patch("sentry.integrations.utils.metrics.EventLifecycle.record_event")
-    @patch("sentry.integrations.github.integration.metrics")
     @responses.activate
-    def test_link_all_repos_api_error_rate_limited(self, mock_metrics, mock_record, _):
-
+    def test_link_all_repos_api_error_rate_limited(
+        self, mock_record: MagicMock, _: MagicMock
+    ) -> None:
         responses.add(
             responses.GET,
             self.base_url + "/installation/repositories?per_page=100",
@@ -227,16 +264,19 @@ class LinkAllReposTestCase(IntegrationTestCase):
             integration_id=self.integration.id,
             organization_id=self.organization.id,
         )
-        mock_metrics.incr.assert_called_with("github.link_all_repos.rate_limited_error")
 
-        assert_slo_metric(mock_record, EventLifecycleOutcome.HALTED)
+        assert len(mock_record.mock_calls) == 2
+        start, end = mock_record.mock_calls
+        assert start.args[0] == EventLifecycleOutcome.STARTED
+        assert end.args[0] == EventLifecycleOutcome.HALTED
         assert_halt_metric(mock_record, LinkAllReposHaltReason.RATE_LIMITED.value)
 
     @patch("sentry.integrations.utils.metrics.EventLifecycle.record_event")
     @patch("sentry.models.Repository.objects.create")
-    @patch("sentry.integrations.github.tasks.link_all_repos.metrics")
     @responses.activate
-    def test_link_all_repos_repo_creation_error(self, mock_metrics, mock_repo, mock_record, _):
+    def test_link_all_repos_repo_creation_error(
+        self, mock_repo: MagicMock, mock_record: MagicMock, _: MagicMock
+    ) -> None:
         mock_repo.side_effect = IntegrityError
 
         self._add_responses()
@@ -247,28 +287,8 @@ class LinkAllReposTestCase(IntegrationTestCase):
             organization_id=self.organization.id,
         )
 
-        mock_metrics.incr.assert_called_with("sentry.integration_repo_provider.repo_exists")
-
-        assert_slo_metric(mock_record, EventLifecycleOutcome.HALTED)
+        assert len(mock_record.mock_calls) == 2
+        start, end = mock_record.mock_calls
+        assert start.args[0] == EventLifecycleOutcome.STARTED
+        assert end.args[0] == EventLifecycleOutcome.HALTED
         assert_halt_metric(mock_record, LinkAllReposHaltReason.REPOSITORY_NOT_CREATED.value)
-
-    @patch("sentry.integrations.utils.metrics.EventLifecycle.record_event")
-    @patch("sentry.integrations.services.repository.repository_service.create_repository")
-    @patch("sentry.plugins.providers.IntegrationRepositoryProvider.on_delete_repository")
-    @responses.activate
-    def test_link_all_repos_repo_creation_exception(
-        self, mock_delete_repo, mock_create_repository, mock_record, _
-    ):
-        mock_create_repository.return_value = None
-        mock_delete_repo.side_effect = Exception
-
-        self._add_responses()
-
-        with pytest.raises(Exception):
-            link_all_repos(
-                integration_key=self.key,
-                integration_id=self.integration.id,
-                organization_id=self.organization.id,
-            )
-
-        assert_slo_metric(mock_record, EventLifecycleOutcome.FAILURE)

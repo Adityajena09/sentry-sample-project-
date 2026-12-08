@@ -1,23 +1,28 @@
-import {Button, type ButtonProps} from 'sentry/components/core/button';
+import {
+  Button,
+  LinkButton,
+  type ButtonProps,
+  type LinkButtonProps,
+} from '@sentry/scraps/button';
+import {toast} from '@sentry/scraps/toast';
+
 import {t} from 'sentry/locale';
-import IndicatorStore from 'sentry/stores/indicatorStore';
 import type {Organization} from 'sentry/types/organization';
 
-import TrialStarter from 'getsentry/components/trialStarter';
+import {TrialStarter} from 'getsentry/components/trialStarter';
 
-type Props = React.PropsWithChildren<
-  {
-    organization: Organization;
-    source: string;
-    analyticsData?: Record<string, any>;
-    handleClick?: () => void;
-    onTrialFailed?: () => void;
-    onTrialStarted?: () => void;
-    requestData?: Record<string, unknown>;
-  } & ButtonProps
->;
+type StartTrialButtonProps = React.PropsWithChildren<{
+  organization: Organization;
+  source: string;
+  analyticsData?: Record<string, any>;
+  handleClick?: () => void;
+  onTrialFailed?: () => void;
+  onTrialStarted?: () => void;
+  requestData?: Record<string, unknown>;
+}> &
+  (Omit<ButtonProps, 'children'> | Omit<LinkButtonProps, 'children'>);
 
-function StartTrialButton({
+export function StartTrialButton({
   children,
   organization,
   source,
@@ -27,33 +32,57 @@ function StartTrialButton({
   requestData,
   analyticsData: _,
   ...buttonProps
-}: Props) {
+}: StartTrialButtonProps) {
   return (
     <TrialStarter
       source={source}
       organization={organization}
       onTrialFailed={() => {
-        IndicatorStore.addError(t('Error starting trial. Please try again.'));
+        toast.error(t('Error starting trial. Please try again.'), {duration: 2000});
         onTrialFailed?.();
       }}
       onTrialStarted={onTrialStarted}
       requestData={requestData}
     >
-      {({startTrial, trialStarting, trialStarted}) => (
-        <Button
-          disabled={trialStarting || trialStarted}
-          data-test-id="start-trial-button"
-          onClick={() => {
-            handleClick?.();
-            startTrial();
-          }}
-          {...buttonProps}
-        >
-          {children || t('Start trial')}
-        </Button>
-      )}
+      {({startTrial, trialStarting, trialStarted}) => {
+        if (
+          ('to' in buttonProps && buttonProps.to !== undefined) ||
+          ('href' in buttonProps && buttonProps.href !== undefined)
+        ) {
+          const {onClick, ...restButtonProps} = buttonProps as LinkButtonProps;
+          return (
+            <LinkButton
+              disabled={trialStarting || trialStarted}
+              data-test-id="start-trial-button"
+              onClick={e => {
+                handleClick?.();
+                startTrial();
+                onClick?.(e);
+              }}
+              {...restButtonProps}
+            >
+              {children || t('Start trial')}
+            </LinkButton>
+          );
+        }
+
+        const {onClick, ...restButtonProps} = buttonProps as ButtonProps;
+
+        return (
+          <Button
+            disabled={trialStarting || trialStarted}
+            data-test-id="start-trial-button"
+            onClick={e => {
+              handleClick?.();
+              startTrial();
+              onClick?.(e);
+            }}
+            {...restButtonProps}
+          >
+            {children || t('Start trial')}
+          </Button>
+        );
+      }}
     </TrialStarter>
   );
 }
-
-export default StartTrialButton;

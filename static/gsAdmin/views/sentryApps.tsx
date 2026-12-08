@@ -1,44 +1,44 @@
-import styled from '@emotion/styled';
+import {SentryAppAvatar} from '@sentry/scraps/avatar';
+import {Tag} from '@sentry/scraps/badge';
+import {Flex} from '@sentry/scraps/layout';
+import {Link} from '@sentry/scraps/link';
+import {Table} from '@sentry/scraps/table';
 
-import {SentryAppAvatar} from 'sentry/components/core/avatar/sentryAppAvatar';
-import {Tag} from 'sentry/components/core/badge/tag';
-import Link from 'sentry/components/links/link';
-import {space} from 'sentry/styles/space';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
+import {ResultGrid} from 'sentry/components/resultGrid';
 
-import PageHeader from 'admin/components/pageHeader';
-import ResultGrid from 'admin/components/resultGrid';
-
-type Props = RouteComponentProps<unknown, unknown>;
+import {PageHeader} from 'admin/components/pageHeader';
 
 const getRow = (row: any) => [
-  <td key="name">
-    <IntegrationName>
+  <Table.RowCell key="name">
+    <Flex align="center" gap="md">
       <SentryAppAvatar size={16} sentryApp={row} />
       <strong>
         <Link to={`/_admin/sentry-apps/${row.slug}/`}>{row.name}</Link>
       </strong>
-    </IntegrationName>
-  </td>,
+    </Flex>
+  </Table.RowCell>,
 
-  <td key="owner" style={{textAlign: 'center'}}>
+  <Table.RowCell key="owner" justify="center">
     <strong>
       <Link to={`/_admin/customers/${row.owner.slug}/`}>{row.owner.slug}</Link>
     </strong>
-  </td>,
-  <td key="status" style={{textAlign: 'right'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="status" justify="end">
     <Tag
-      type={
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-        {unpublished: 'error', internal: 'warning'}[row.status] ?? 'success'
+      variant={
+        row.status === 'unpublished'
+          ? 'danger'
+          : row.status === 'internal'
+            ? 'warning'
+            : 'success'
       }
     >
       {row.status}
     </Tag>
-  </td>,
+  </Table.RowCell>,
 ];
 
-function SentryApps(props: Props) {
+export function SentryApps() {
   return (
     <div>
       <PageHeader title="Integration Platform Apps" />
@@ -47,27 +47,13 @@ function SentryApps(props: Props) {
         inPanel
         path="/_admin/sentry-apps/"
         endpoint="/sentry-apps/"
-        method="GET"
         columns={[
-          <th key="name">Name</th>,
-          <th key="owner" style={{width: 200, textAlign: 'center'}}>
-            Owner
-          </th>,
-          <th key="status" style={{width: 150, textAlign: 'right'}}>
-            Status
-          </th>,
+          {key: 'name', label: 'Name'},
+          {key: 'owner', label: 'Owner', width: 200, align: 'center'},
+          {key: 'status', label: 'Status', width: 150, align: 'right'},
         ]}
         columnsForRow={getRow}
-        {...props}
       />
     </div>
   );
 }
-
-const IntegrationName = styled('div')`
-  display: flex;
-  align-items: center;
-  gap: ${space(1)};
-`;
-
-export default SentryApps;

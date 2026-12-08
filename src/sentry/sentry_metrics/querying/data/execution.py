@@ -288,7 +288,7 @@ class QueryResult:
     result: Mapping[str, Any]
     has_more: bool
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if not self.series_query and not self.totals_query:
             raise MetricsQueryExecutionError(
                 "A query result must contain at least one series or totals query"
@@ -352,17 +352,20 @@ class QueryResult:
 
     @property
     def modified_start(self) -> datetime:
-        return self.result["modified_start"]
+        value = self.result["modified_start"]
+        return value
 
     @property
     def modified_end(self) -> datetime:
-        return self.result["modified_end"]
+        value = self.result["modified_end"]
+        return value
 
     @property
     def series(self) -> Sequence[Mapping[str, Any]]:
         if "series" not in self.result:
             return []
-        return self.result["series"]["data"]
+        data = self.result["series"]["data"]
+        return data
 
     @series.setter
     def series(self, value: Sequence[Mapping[str, Any]]) -> None:
@@ -372,7 +375,8 @@ class QueryResult:
     def totals(self) -> Sequence[Mapping[str, Any]]:
         if "totals" not in self.result:
             return []
-        return self.result["totals"]["data"]
+        data = self.result["totals"]["data"]
+        return data
 
     @totals.setter
     def totals(self, value: Sequence[Mapping[str, Any]]) -> None:
@@ -383,7 +387,8 @@ class QueryResult:
         # By default, we extract the metadata from the totals query, if that is not there we extract from the series
         # query.
         meta_source = "totals" if "totals" in self.result else "series"
-        return self.result[meta_source]["meta"]
+        data = self.result[meta_source]["meta"]
+        return data
 
     @property
     def group_bys(self) -> list[str]:
@@ -400,7 +405,8 @@ class QueryResult:
     @property
     def interval(self) -> int | None:
         if self.series_query:
-            return self.series_query.metrics_query.rollup.interval
+            interval = self.series_query.metrics_query.rollup.interval
+            return interval
 
         return None
 
@@ -417,7 +423,8 @@ class QueryResult:
         # TODO: we might want to return the limit that is actually returned to users. In that, we would need to check
         #  if the queries run have a dynamic interval, since in that case we might need to return limit - 1.
         if self.totals_query:
-            return self.totals_query.metrics_query.limit.limit
+            limit = self.totals_query.metrics_query.limit.limit
+            return limit
 
         return None
 
@@ -581,7 +588,6 @@ class QueryExecutor:
                 return bulk_run_query(requests)
         except SnubaError as e:
             sentry_sdk.capture_exception(e)
-            metrics.incr(key="ddm.metrics_api.execution.error")
             raise MetricsQueryExecutionError("An error occurred while executing the query") from e
 
     def _bulk_execute(self) -> bool:
@@ -666,7 +672,7 @@ class QueryExecutor:
 
         return True
 
-    def _execution_loop(self):
+    def _execution_loop(self) -> None:
         """
         Executes the next batch of queries until no query is left.
         """
@@ -700,7 +706,7 @@ class QueryExecutor:
 
         return cast(list[QueryResult], self._query_results)
 
-    def schedule(self, intermediate_query: IntermediateQuery, query_type: QueryType):
+    def schedule(self, intermediate_query: IntermediateQuery, query_type: QueryType) -> None:
         """
         Lazily schedules an IntermediateQuery for execution and runs initialization code for each ScheduledQuery.
         """

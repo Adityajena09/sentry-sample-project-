@@ -1,14 +1,22 @@
 import {useMemo} from 'react';
-import styled from '@emotion/styled';
+import {parseAsString, useQueryStates} from 'nuqs';
+
+import {Flex} from '@sentry/scraps/layout';
+import {SegmentedControl} from '@sentry/scraps/segmentedControl';
 
 import type {
   BasePlatformOptions,
   PlatformOption,
   SelectedPlatformOptions,
-} from 'sentry/components/onboarding/gettingStartedDoc/types';
-import {SegmentedControl} from 'sentry/components/segmentedControl';
-import {space} from 'sentry/styles/space';
-import useRouter from 'sentry/utils/useRouter';
+} from './gettingStartedDoc/types';
+
+export function usePlatformOptionsQueryStates(platformOptions?: BasePlatformOptions) {
+  return useQueryStates(
+    Object.fromEntries(
+      Object.keys(platformOptions ?? {}).map(key => [key, parseAsString])
+    )
+  );
+}
 
 /**
  * Hook that returns the currently selected platform option values from the URL
@@ -17,8 +25,7 @@ import useRouter from 'sentry/utils/useRouter';
 export function useUrlPlatformOptions<PlatformOptions extends BasePlatformOptions>(
   platformOptions?: PlatformOptions
 ): SelectedPlatformOptions<PlatformOptions> {
-  const router = useRouter();
-  const {query} = router.location;
+  const [query] = usePlatformOptionsQueryStates(platformOptions);
 
   return useMemo(() => {
     if (!platformOptions) {
@@ -28,15 +35,21 @@ export function useUrlPlatformOptions<PlatformOptions extends BasePlatformOption
     return Object.keys(platformOptions).reduce((acc, key) => {
       const defaultValue = platformOptions[key]!.defaultValue;
       const values = platformOptions[key]!.items.map(({value}) => value);
-      acc[key as keyof PlatformOptions] = values.includes(query[key])
-        ? query[key]
-        : (defaultValue ?? values[0]);
+      const queryValue = query[key];
+      acc[key as keyof PlatformOptions] =
+        typeof queryValue === 'string' && values.includes(queryValue)
+          ? queryValue
+          : (defaultValue ?? values[0]!);
       return acc;
     }, {} as SelectedPlatformOptions<PlatformOptions>);
   }, [platformOptions, query]);
 }
 
 type OptionControlProps = {
+  /**
+   * Click handler.
+   */
+  onChange: (option: string) => void;
   /**
    * The platform options for which the control is rendered
    */
@@ -45,10 +58,6 @@ type OptionControlProps = {
    * Value of the currently selected item
    */
   value: string;
-  /**
-   * Click handler.
-   */
-  onChange?: (option: string) => void;
 };
 
 function OptionControl({option, value, onChange}: OptionControlProps) {
@@ -61,15 +70,11 @@ function OptionControl({option, value, onChange}: OptionControlProps) {
   );
 }
 
-export type PlatformOptionsControlProps = {
+type PlatformOptionsControlProps = {
   /**
    * Object with an option array for each platformOption
    */
   platformOptions: Record<string, PlatformOption>;
-  /**
-   * Object with default value for each option
-   */
-  defaultOptions?: Record<string, string[]>;
   /**
    * Fired when the value changes
    */
@@ -80,36 +85,24 @@ export function PlatformOptionsControl({
   platformOptions,
   onChange,
 }: PlatformOptionsControlProps) {
-  const router = useRouter();
+  const [, setPlatformOptionsQuery] = usePlatformOptionsQueryStates(platformOptions);
   const urlOptionValues = useUrlPlatformOptions(platformOptions);
 
   const handleChange = (key: string, value: string) => {
     onChange?.({[key]: value});
-    router.replace({
-      ...router.location,
-      query: {
-        ...router.location.query,
-        [key]: value,
-      },
-    });
+    setPlatformOptionsQuery({[key]: value});
   };
 
   return (
-    <Options>
+    <Flex wrap="wrap" gap="md">
       {Object.entries(platformOptions).map(([key, platformOption]) => (
         <OptionControl
           key={key}
           option={platformOption}
-          value={urlOptionValues[key] ?? (platformOption.items[0]?.value as string)}
+          value={urlOptionValues[key] ?? platformOption.items[0]?.value!}
           onChange={value => handleChange(key, value)}
         />
       ))}
-    </Options>
+    </Flex>
   );
 }
-
-const Options = styled('div')`
-  display: flex;
-  flex-wrap: wrap;
-  gap: ${space(1)};
-`;

@@ -1,82 +1,89 @@
-import type {Tag} from 'sentry/types/group';
-import {useDiscoverQuery} from 'sentry/utils/discover/discoverQuery';
-import EventView from 'sentry/utils/discover/eventView';
-import {DiscoverDatasets} from 'sentry/utils/discover/types';
 import {MutableSearch} from 'sentry/utils/tokenizeSearch';
-import {useLocation} from 'sentry/utils/useLocation';
-import useOrganization from 'sentry/utils/useOrganization';
-import usePageFilters from 'sentry/utils/usePageFilters';
+import {webVitalP75Field} from 'sentry/views/dashboards/utils/webVitalTraceMetricFields';
+import {Referrer} from 'sentry/views/insights/browser/webVitals/referrers';
 import {DEFAULT_QUERY_FILTER} from 'sentry/views/insights/browser/webVitals/settings';
+import {ORDER, WEB_VITAL_TO_FIELD} from 'sentry/views/insights/browser/webVitals/types';
+import {
+  getBrowserFilter,
+  getMetricsSearch,
+  type DeviceType,
+} from 'sentry/views/insights/browser/webVitals/utils/deviceType';
 import type {BrowserType} from 'sentry/views/insights/browser/webVitals/utils/queryParameterDecoders/browserType';
-import {SpanMetricsField, type SubregionCode} from 'sentry/views/insights/types';
+import {
+  useSpans,
+  useTraceMetrics,
+} from 'sentry/views/insights/common/queries/useDiscover';
+import {SpanFields, type SubregionCode} from 'sentry/views/insights/types';
 
 type Props = {
   browserTypes?: BrowserType[];
-  dataset?: DiscoverDatasets;
+  deviceType?: DeviceType;
+  metricsQuery?: string;
   subregions?: SubregionCode[];
-  tag?: Tag;
   transaction?: string;
 };
 
 export const useProjectRawWebVitalsQuery = ({
   transaction,
-  tag,
-  dataset,
   browserTypes,
+  deviceType,
   subregions,
+  metricsQuery,
 }: Props = {}) => {
-  const organization = useOrganization();
-  const pageFilters = usePageFilters();
-  const location = useLocation();
+  const isMetrics = metricsQuery !== undefined;
   const search = new MutableSearch([]);
   if (transaction) {
     search.addFilterValue('transaction', transaction);
   }
-  if (tag) {
-    search.addFilterValue(tag.key, tag.name);
+  if (subregions?.length) {
+    search.addFilterValueList(SpanFields.USER_GEO_SUBREGION, subregions);
   }
-  if (subregions) {
-    search.addDisjunctionFilterValues(SpanMetricsField.USER_GEO_SUBREGION, subregions);
-  }
-  if (browserTypes) {
-    search.addDisjunctionFilterValues(SpanMetricsField.BROWSER_NAME, browserTypes);
+  const browserFilter = getBrowserFilter(browserTypes, deviceType);
+  if (browserFilter) {
+    search.addFilterValueList(browserFilter.key, browserFilter.values);
   }
 
-  const projectEventView = EventView.fromNewQueryWithPageFilters(
+  const spans = useSpans(
     {
+      enabled: !isMetrics,
+      search: [DEFAULT_QUERY_FILTER, search.formatString()].join(' ').trim(),
+      limit: 50,
       fields: [
-        'p75(measurements.lcp)',
-        'p75(measurements.fcp)',
-        'p75(measurements.cls)',
-        'p75(measurements.ttfb)',
-        'p75(measurements.inp)',
-        'p75(transaction.duration)',
-        'count_web_vitals(measurements.lcp, any)',
-        'count_web_vitals(measurements.fcp, any)',
-        'count_web_vitals(measurements.cls, any)',
-        'count_web_vitals(measurements.ttfb, any)',
-        'count_web_vitals(measurements.inp, any)',
+        `p75(${SpanFields.BROWSER_WEB_VITAL_LCP_VALUE})`,
+        `p75(${SpanFields.BROWSER_WEB_VITAL_FCP_VALUE})`,
+        `p75(${SpanFields.BROWSER_WEB_VITAL_CLS_VALUE})`,
+        `p75(${SpanFields.BROWSER_WEB_VITAL_TTFB_VALUE})`,
+        `p75(${SpanFields.BROWSER_WEB_VITAL_INP_VALUE})`,
         'count()',
       ],
-      name: 'Web Vitals',
-      query: [DEFAULT_QUERY_FILTER, search.formatString()].join(' ').trim(),
-      version: 2,
-      dataset: dataset ?? DiscoverDatasets.METRICS,
     },
-    pageFilters.selection
+    Referrer.WEB_VITAL_PROJECT
   );
 
-  const result = useDiscoverQuery({
-    eventView: projectEventView,
-    limit: 50,
-    location,
-    orgSlug: organization.slug,
-    cursor: '',
-    options: {
-      refetchOnWindowFocus: false,
+  const metrics = useTraceMetrics(
+    {
+      enabled: isMetrics,
+      search: getMetricsSearch(metricsQuery, browserTypes, deviceType),
+      limit: 1,
+      fields: ORDER.map(webVitalP75Field),
     },
-    skipAbort: true,
-    referrer: 'api.performance.browser.web-vitals.project',
-  });
-  return result;
+    Referrer.WEB_VITAL_PROJECT
+  );
+
+  if (!isMetrics) {
+    return spans;
+  }
+
+  // Key the rows like the spans rows so callers read one shape. A vital with no
+  // data is null in the response and must stay empty, not become 0.
+  const data = metrics.data.map(
+    row =>
+      Object.fromEntries(
+        ORDER.map(vital => [
+          `p75(${WEB_VITAL_TO_FIELD[vital]})`,
+          row[webVitalP75Field(vital)] ?? undefined,
+        ])
+      ) as (typeof spans.data)[number]
+  );
+  return {...metrics, data};
 };

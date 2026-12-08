@@ -1,76 +1,62 @@
-import styled from '@emotion/styled';
+import {IconProject} from '@sentry/icons/project';
 import moment from 'moment-timezone';
 import {PlatformIcon} from 'platformicons';
 
-import {LinkButton} from 'sentry/components/core/button';
-import Link from 'sentry/components/links/link';
-import {IconProject} from 'sentry/icons';
-import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import {LinkButton} from '@sentry/scraps/button';
+import {Flex} from '@sentry/scraps/layout';
+import {Link} from '@sentry/scraps/link';
+import {Table} from '@sentry/scraps/table';
 
-import ResultGrid from 'admin/components/resultGrid';
+import {ResultGrid} from 'sentry/components/resultGrid';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
 
-type Props = {
-  orgId: string;
-};
+type Props = {orgId: string};
 
-function CustomerProjects({orgId}: Props) {
+export function CustomerProjects({orgId}: Props) {
   return (
     <ResultGrid
       inPanel
       panelTitle="Projects"
       path={`/_admin/customers/${orgId}/`}
-      endpoint={`/organizations/${orgId}/projects/?statsPeriod=30d`}
-      method="GET"
-      defaultParams={{per_page: 10}}
+      endpoint={getApiUrl('/organizations/$organizationIdOrSlug/projects/', {
+        path: {organizationIdOrSlug: orgId},
+      })}
+      defaultParams={{per_page: 10, statsPeriod: '30d'}}
+      useQueryString={false}
       hasSearch
       columns={[
-        <th key="name">Project</th>,
-        <th key="status" style={{width: 150, textAlign: 'center'}}>
-          Status
-        </th>,
-        <th key="events" style={{width: 120, textAlign: 'center'}}>
-          Events (30d)
-        </th>,
-        <th key="created" style={{width: 150, textAlign: 'right'}}>
-          Created
-        </th>,
+        {key: 'name', label: 'Project'},
+        {key: 'status', label: 'Status', width: 150, align: 'center'},
+        {key: 'events', label: 'Events (30d)', width: 120, align: 'center'},
+        {key: 'created', label: 'Created', width: 150, align: 'right'},
       ]}
       columnsForRow={(row: any) => [
-        <td key="name">
-          <ProjectName>
+        <Table.RowCell key="name">
+          <Flex align="center" gap="md">
             <PlatformIcon size={16} platform={row.platform ?? 'other'} />
             <LinkButton
               external
-              priority="link"
+              variant="link"
               href={`/${orgId}/${row.slug}/`}
               icon={<IconProject size="xs" />}
-              title="View in Sentry"
-              aria-label={t('View in Sentry')}
+              tooltipProps={{title: 'View in Sentry'}}
+              aria-label="View in Sentry"
             />
             <Link to={`/_admin/customers/${orgId}/projects/${row.slug}/`}>
               {row.slug}
             </Link>
-          </ProjectName>
-        </td>,
-        <td key="status" style={{textAlign: 'center'}}>
+          </Flex>
+        </Table.RowCell>,
+        <Table.RowCell key="status" justify="center">
           {row.status}
-        </td>,
-        <td key="events" style={{textAlign: 'center'}}>
+        </Table.RowCell>,
+        <Table.RowCell key="events" justify="center">
           {row.stats.reduce((a: number, b: any) => a + b[1], 0).toLocaleString()}
-        </td>,
-        <td key="created" style={{textAlign: 'right'}}>
+        </Table.RowCell>,
+        <Table.RowCell key="created" justify="end">
           {moment(row.dateCreated).fromNow()}
-        </td>,
+        </Table.RowCell>,
       ]}
     />
   );
 }
-
-const ProjectName = styled('div')`
-  display: flex;
-  gap: ${space(1)};
-  align-items: center;
-`;
-
-export default CustomerProjects;

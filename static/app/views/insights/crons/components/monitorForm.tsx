@@ -1,41 +1,48 @@
-import {Fragment, useRef} from 'react';
-import {css} from '@emotion/react';
+import {Fragment, useState} from 'react';
+import {css, useTheme} from '@emotion/react';
 import styled from '@emotion/styled';
-import {Observer} from 'mobx-react';
+import {Observer} from 'mobx-react-lite';
 
-import {Alert} from 'sentry/components/core/alert';
-import {AlertLink} from 'sentry/components/core/alert/alertLink';
+import {Alert, AlertLink} from '@sentry/scraps/alert';
+import {ExternalLink} from '@sentry/scraps/link';
+import type {SelectValue} from '@sentry/scraps/select';
+import {Text} from '@sentry/scraps/text';
+
 import {FieldWrapper} from 'sentry/components/forms/fieldGroup/fieldWrapper';
-import NumberField from 'sentry/components/forms/fields/numberField';
-import SelectField from 'sentry/components/forms/fields/selectField';
-import SentryMemberTeamSelectorField from 'sentry/components/forms/fields/sentryMemberTeamSelectorField';
-import SentryProjectSelectorField from 'sentry/components/forms/fields/sentryProjectSelectorField';
-import TextField from 'sentry/components/forms/fields/textField';
+import {NumberField} from 'sentry/components/forms/fields/numberField';
+import {SelectField} from 'sentry/components/forms/fields/selectField';
+import {SentryMemberTeamSelectorField} from 'sentry/components/forms/fields/sentryMemberTeamSelectorField';
+import {SentryProjectSelectorField} from 'sentry/components/forms/fields/sentryProjectSelectorField';
+import {TextField} from 'sentry/components/forms/fields/textField';
 import type {FormProps} from 'sentry/components/forms/form';
-import Form from 'sentry/components/forms/form';
-import FormModel from 'sentry/components/forms/model';
-import ExternalLink from 'sentry/components/links/externalLink';
-import List from 'sentry/components/list';
-import ListItem from 'sentry/components/list/listItem';
-import Panel from 'sentry/components/panels/panel';
-import PanelBody from 'sentry/components/panels/panelBody';
-import Text from 'sentry/components/text';
+import {Form} from 'sentry/components/forms/form';
+import {FormModel} from 'sentry/components/forms/model';
+import {useFormEagerValidation} from 'sentry/components/forms/useFormEagerValidation';
+import {List} from 'sentry/components/list';
+import {ListItem} from 'sentry/components/list/listItem';
+import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
+import {Panel} from 'sentry/components/panels/panel';
+import {PanelBody} from 'sentry/components/panels/panelBody';
 import {timezoneOptions} from 'sentry/data/timezones';
 import {t, tct, tn} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import type {SelectValue} from 'sentry/types/core';
 import {isActiveSuperuser} from 'sentry/utils/isActiveSuperuser';
-import slugify from 'sentry/utils/slugify';
-import commonTheme from 'sentry/utils/theme';
-import useOrganization from 'sentry/utils/useOrganization';
-import usePageFilters from 'sentry/utils/usePageFilters';
-import useProjects from 'sentry/utils/useProjects';
+import {
+  DEFAULT_CHECKIN_MARGIN,
+  DEFAULT_MAX_RUNTIME,
+  MAX_RUNTIME_LIMIT,
+} from 'sentry/utils/monitor/cron';
+import {slugify} from 'sentry/utils/slugify';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useProjects} from 'sentry/utils/useProjects';
 import {makeAlertsPathname} from 'sentry/views/alerts/pathnames';
+import type {
+  IntervalConfig,
+  Monitor,
+  MonitorConfig,
+} from 'sentry/views/insights/crons/types';
+import {ScheduleType} from 'sentry/views/insights/crons/types';
 import {getScheduleIntervals} from 'sentry/views/insights/crons/utils';
 import {crontabAsText} from 'sentry/views/insights/crons/utils/crontabAsText';
-
-import type {IntervalConfig, Monitor, MonitorConfig} from '../types';
-import {ScheduleType} from '../types';
 
 import {platformsWithGuides} from './monitorQuickStartGuide';
 
@@ -44,20 +51,8 @@ const SCHEDULE_OPTIONS: Array<SelectValue<string>> = [
   {value: ScheduleType.INTERVAL, label: t('Interval')},
 ];
 
-export const DEFAULT_MONITOR_TYPE = 'cron_job';
-export const DEFAULT_CRONTAB = '0 0 * * *';
+const DEFAULT_CRONTAB = '0 0 * * *';
 
-// Maps the value from the SentryMemberTeamSelectorField -> the expected alert
-// rule key and vice-versa.
-//
-// XXX(epurkhiser): For whatever reason the rules API wants the team and member
-// to be capitalized.
-const RULE_TARGET_MAP = {team: 'Team', user: 'Member'} as const;
-const RULES_SELECTOR_MAP = {Team: 'team', Member: 'user'} as const;
-
-// In minutes
-export const DEFAULT_MAX_RUNTIME = 30;
-export const DEFAULT_CHECKIN_MARGIN = 1;
 const CHECKIN_MARGIN_MINIMUM = 1;
 const TIMEOUT_MINIMUM = 1;
 
@@ -66,18 +61,16 @@ type Props = {
   apiMethod: FormProps['apiMethod'];
   onSubmitSuccess: FormProps['onSubmitSuccess'];
   monitor?: Monitor;
-  submitLabel?: string;
 };
 
-interface TransformedData extends Partial<Omit<Monitor, 'config' | 'alertRule'>> {
-  alertRule?: Partial<Monitor['alertRule']>;
+interface TransformedData extends Partial<Omit<Monitor, 'config'>> {
   config?: Partial<Monitor['config']>;
 }
 
 /**
  * Transform sub-fields for what the API expects
  */
-export function transformMonitorFormData(_data: Record<string, any>, model: FormModel) {
+function transformMonitorFormData(_data: Record<string, any>, model: FormModel) {
   const schedType = model.getValue('config.scheduleType');
   // Remove interval fields if the monitor schedule is crontab
   const filteredFields = model.fields
@@ -92,28 +85,6 @@ export function transformMonitorFormData(_data: Record<string, any>, model: Form
 
   const result = filteredFields.reduce<TransformedData>((data, [k, v]) => {
     data.config ??= {};
-    data.alertRule ??= {};
-
-    if (k === 'alertRule.targets') {
-      const alertTargets = (v as string[] | undefined)?.map(item => {
-        // See SentryMemberTeamSelectorField to understand why these are strings
-        const [type, id] = item.split(':');
-
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-        const targetType = RULE_TARGET_MAP[type!];
-
-        return {targetType, targetIdentifier: Number(id)};
-      });
-
-      data.alertRule.targets = alertTargets;
-      return data;
-    }
-
-    if (k === 'alertRule.environment') {
-      const environment = v === '' ? undefined : (v as string);
-      data.alertRule.environment = environment;
-      return data;
-    }
 
     if (k === 'config.schedule.frequency' || k === 'config.schedule.interval') {
       if (!Array.isArray(data.config.schedule)) {
@@ -142,18 +113,13 @@ export function transformMonitorFormData(_data: Record<string, any>, model: Form
     return data;
   }, {});
 
-  // If targets are not specified, don't send alert rule config to backend
-  if (!result.alertRule?.targets) {
-    result.alertRule = undefined;
-  }
-
   return result;
 }
 
 /**
  * Transform config field errors from the error response
  */
-export function mapMonitorFormErrors(responseJson?: any) {
+function mapMonitorFormErrors(responseJson?: any) {
   if (responseJson.config === undefined) {
     return responseJson;
   }
@@ -167,20 +133,12 @@ export function mapMonitorFormErrors(responseJson?: any) {
   return {...responseRest, ...configErrors};
 }
 
-function MonitorForm({
-  monitor,
-  submitLabel,
-  apiEndpoint,
-  apiMethod,
-  onSubmitSuccess,
-}: Props) {
+export function MonitorForm({monitor, apiEndpoint, apiMethod, onSubmitSuccess}: Props) {
+  const theme = useTheme();
   const organization = useOrganization();
-  const form = useRef(
-    new FormModel({
-      transformData: transformMonitorFormData,
-      mapFormErrors: mapMonitorFormErrors,
-    })
-  );
+  const [form] = useState(() => new FormModel({transformData: transformMonitorFormData}));
+  const {onFieldChange} = useFormEagerValidation(form);
+
   const {projects} = useProjects();
   const {selection} = usePageFilters();
 
@@ -213,20 +171,7 @@ function MonitorForm({
   const isSuperuser = isActiveSuperuser();
   const filteredProjects = projects.filter(project => isSuperuser || project.isMember);
 
-  const alertRuleTarget = monitor?.alertRule?.targets.map(
-    target => `${RULES_SELECTOR_MAP[target.targetType]}:${target.targetIdentifier}`
-  );
-
   const owner = monitor?.owner ? `${monitor.owner.type}:${monitor.owner.id}` : null;
-
-  const envOptions = selectedProject?.environments.map(e => ({value: e, label: e})) ?? [];
-  const alertRuleEnvs = [
-    {
-      label: 'All Environments',
-      value: '',
-    },
-    ...envOptions,
-  ];
 
   return (
     <Form
@@ -234,7 +179,8 @@ function MonitorForm({
       requireChanges
       apiEndpoint={apiEndpoint}
       apiMethod={apiMethod}
-      model={form.current}
+      model={form}
+      onFieldChange={onFieldChange}
       initialData={
         monitor
           ? {
@@ -242,18 +188,24 @@ function MonitorForm({
               slug: monitor.slug,
               owner,
               project: monitor.project.slug,
-              'alertRule.targets': alertRuleTarget,
-              'alertRule.environment': monitor.alertRule?.environment,
               ...formDataFromConfig(monitor.config),
             }
-          : {
-              project: selectedProject ? selectedProject.slug : null,
-            }
+          : {project: selectedProject ? selectedProject.slug : null}
       }
       onSubmitSuccess={onSubmitSuccess}
-      submitLabel={submitLabel}
+      mapFormErrors={mapMonitorFormErrors}
     >
       <StyledList symbol="colored-numeric">
+        {monitor?.isUpserting && (
+          <Alert.Container>
+            <Alert variant="warning">
+              {t(
+                'This monitor is managed in code and updates automatically with each check-in. Changes made here may be overwritten!'
+              )}
+            </Alert>
+          </Alert.Container>
+        )}
+
         <StyledListItem>{t('Add a name and project')}</StyledListItem>
         <ListItemSubText>{t('The name will show up in notifications.')}</ListItemSubText>
         <InputGroup noPadding>
@@ -307,32 +259,24 @@ function MonitorForm({
           })}
         </ListItemSubText>
         <InputGroup noPadding>
-          {monitor !== undefined && (
-            <Alert type="info">
-              {t(
-                'Any changes you make to the execution schedule will only be applied after the next expected check-in.'
-              )}
-            </Alert>
-          )}
           <SelectField
             name="config.scheduleType"
             label={t('Schedule Type')}
             hideLabel
             options={SCHEDULE_OPTIONS}
             defaultValue={ScheduleType.CRONTAB}
-            orientInline
             required
             stacked
             inline={false}
           />
           <Observer>
             {() => {
-              const scheduleType = form.current.getValue('config.scheduleType');
+              const scheduleType = form.getValue('config.scheduleType');
 
               const parsedSchedule =
                 scheduleType === 'crontab'
                   ? crontabAsText(
-                      form.current.getValue('config.schedule')?.toString() ?? ''
+                      form.getValue<string>('config.schedule')?.toString() ?? ''
                     )
                   : null;
 
@@ -345,9 +289,14 @@ function MonitorForm({
                       hideLabel
                       placeholder="* * * * *"
                       defaultValue={DEFAULT_CRONTAB}
+                      transformInput={(value: string) =>
+                        // Remove non-ASCII characters from crontab schedule
+                        // eslint-disable-next-line no-control-regex
+                        value.replace(/[^\x00-\x7F]/g, '')
+                      }
                       css={css`
                         input {
-                          font-family: ${commonTheme.text.familyMono};
+                          font-family: ${theme.font.family.mono};
                         }
                       `}
                       required
@@ -388,7 +337,7 @@ function MonitorForm({
                       label={t('Interval Type')}
                       hideLabel
                       options={getScheduleIntervals(
-                        Number(form.current.getValue('config.schedule.frequency') ?? 1)
+                        Number(form.getValue('config.schedule.frequency') ?? 1)
                       )}
                       defaultValue="day"
                       required
@@ -423,13 +372,14 @@ function MonitorForm({
               <NumberField
                 name="config.maxRuntime"
                 min={TIMEOUT_MINIMUM}
+                max={MAX_RUNTIME_LIMIT}
                 placeholder={tn(
                   'Defaults to %s minute',
                   'Defaults to %s minutes',
                   DEFAULT_MAX_RUNTIME
                 )}
                 help={t(
-                  'Number of minutes before an in-progress check-in is marked timed out.'
+                  'Number of minutes before an in-progress check-in is marked timed out. The maximum is 10080 minutes (7 days).'
                 )}
                 label={t('Max Runtime')}
               />
@@ -479,119 +429,77 @@ function MonitorForm({
                 name="owner"
                 label={t('Owner')}
                 help={t('Automatically assign issues to a team or user.')}
-                menuPlacement="auto"
               />
             </PanelBody>
           </Panel>
         </InputGroup>
-        <StyledListItem>{t('Notifications')}</StyledListItem>
-        <ListItemSubText>
-          {t('Configure who to notify upon issue creation and when.')}
-        </ListItemSubText>
-        <InputGroup>
-          {monitor?.config.alert_rule_id && (
-            <AlertLink
-              type="muted"
-              to={makeAlertsPathname({
-                path: `/rules/${monitor.project.slug}/${monitor.config.alert_rule_id}/`,
-                organization,
-              })}
-            >
-              {t('Customize this monitors notification configuration in Alerts')}
-            </AlertLink>
-          )}
-          <Panel>
-            <PanelBody>
-              <Observer>
-                {() => {
-                  const projectSlug = form.current.getValue('project')?.toString();
-                  return (
-                    <SentryMemberTeamSelectorField
-                      label={t('Notify')}
-                      help={t('Send notifications to a member or team.')}
-                      name="alertRule.targets"
-                      memberOfProjectSlugs={projectSlug ? [projectSlug] : undefined}
-                      multiple
-                      menuPlacement="auto"
-                    />
-                  );
-                }}
-              </Observer>
-              <Observer>
-                {() => {
-                  const selectedAssignee = form.current.getValue('alertRule.targets');
-                  // Check for falsey value or empty array value
-                  const disabled = !selectedAssignee || !selectedAssignee.toString();
-
-                  return (
-                    <SelectField
-                      label={t('Environment')}
-                      help={t('Only receive notifications from a specific environment.')}
-                      name="alertRule.environment"
-                      options={alertRuleEnvs}
-                      disabled={disabled}
-                      menuPlacement="auto"
-                      defaultValue=""
-                      disabledReason={t(
-                        'Please select which teams or members to notify first.'
-                      )}
-                    />
-                  );
-                }}
-              </Observer>
-            </PanelBody>
-          </Panel>
-        </InputGroup>
+        {!!monitor?.config.alert_rule_id && (
+          <Fragment>
+            <StyledListItem>{t('Notifications')}</StyledListItem>
+            <ListItemSubText>
+              {t('Manage notification configuration in Alerts.')}
+            </ListItemSubText>
+            <InputGroup>
+              <AlertLink
+                variant="muted"
+                to={makeAlertsPathname({
+                  path: `/rules/${monitor.project.slug}/${monitor.config.alert_rule_id}/`,
+                  organization,
+                })}
+              >
+                {t('Customize notification configuration in Alerts')}
+              </AlertLink>
+            </InputGroup>
+          </Fragment>
+        )}
       </StyledList>
     </Form>
   );
 }
-
-export default MonitorForm;
 
 const StyledList = styled(List)`
   width: 800px;
 `;
 
 const StyledListItem = styled(ListItem)`
-  font-size: ${p => p.theme.fontSizeExtraLarge};
-  font-weight: ${p => p.theme.fontWeightBold};
+  font-size: ${p => p.theme.font.size.xl};
+  font-weight: ${p => p.theme.font.weight.sans.medium};
   line-height: 1.3;
 `;
 
 const LabelText = styled(Text)`
-  font-weight: ${p => p.theme.fontWeightBold};
-  color: ${p => p.theme.subText};
+  font-weight: ${p => p.theme.font.weight.sans.medium};
+  color: ${p => p.theme.tokens.content.secondary};
 `;
 
 const ListItemSubText = styled(Text)`
-  padding-left: ${space(4)};
-  color: ${p => p.theme.subText};
+  padding-left: ${p => p.theme.space['3xl']};
+  color: ${p => p.theme.tokens.content.secondary};
 `;
 
 const InputGroup = styled('div')<{noPadding?: boolean}>`
-  padding-left: ${space(4)};
-  margin-top: ${space(1)};
-  margin-bottom: ${space(4)};
+  padding-left: ${p => p.theme.space['3xl']};
+  margin-top: ${p => p.theme.space.md};
+  margin-bottom: ${p => p.theme.space['3xl']};
   display: flex;
   flex-direction: column;
-  gap: ${space(1)};
+  gap: ${p => p.theme.space.md};
 
   ${FieldWrapper} {
-    ${p => p.noPadding && `padding: 0;`};
+    ${p => p.noPadding && 'padding: 0;'};
   }
 `;
 
 const MultiColumnInput = styled('div')<{columns?: string}>`
   display: grid;
   align-items: center;
-  gap: ${space(1)};
+  gap: ${p => p.theme.space.md};
   grid-template-columns: ${p => p.columns};
 `;
 
 const CronstrueText = styled(LabelText)`
-  font-weight: ${p => p.theme.fontWeightNormal};
-  font-size: ${p => p.theme.fontSizeExtraSmall};
-  font-family: ${p => p.theme.text.familyMono};
+  font-weight: ${p => p.theme.font.weight.sans.regular};
+  font-size: ${p => p.theme.font.size.xs};
+  font-family: ${p => p.theme.font.family.mono};
   grid-column: auto / span 2;
 `;

@@ -7,10 +7,11 @@ from rest_framework.response import Response
 
 from sentry.api.api_owners import ApiOwner
 from sentry.api.api_publish_status import ApiPublishStatus
-from sentry.api.base import Endpoint, region_silo_endpoint
+from sentry.api.base import Endpoint, cell_silo_endpoint
 from sentry.api.exceptions import ResourceDoesNotExist
 from sentry.api.permissions import SuperuserOrStaffFeatureFlaggedPermission
 from sentry.api.serializers import serialize
+from sentry.auth.principal import acting_user_id
 from sentry.relocation.api.endpoints import (
     ERR_COULD_NOT_PAUSE_RELOCATION_AT_STEP,
     ERR_UNKNOWN_RELOCATION_STEP,
@@ -26,7 +27,7 @@ ERR_NOT_UNPAUSABLE_STATUS = Template(
 logger = logging.getLogger("sentry.relocation")
 
 
-@region_silo_endpoint
+@cell_silo_endpoint
 class RelocationUnpauseEndpoint(Endpoint):
     owner = ApiOwner.HYBRID_CLOUD
     publish_status = {
@@ -108,7 +109,11 @@ class RelocationUnpauseEndpoint(Endpoint):
                 status=400,
             )
 
-        task.delay(str(relocation.uuid))
+        transaction.on_commit(
+            lambda: task.delay(str(relocation.uuid)),
+            using=router.db_for_write(Relocation),
+        )
+
         return None
 
     def put(self, request: Request, relocation_uuid: str) -> Response:
@@ -128,7 +133,7 @@ class RelocationUnpauseEndpoint(Endpoint):
         :auth: required
         """
 
-        logger.info("relocations.unpause.put.start", extra={"caller": request.user.id})
+        logger.info("relocations.unpause.put.start", extra={"caller": acting_user_id(request.user)})
 
         # Use a `select_for_update` transaction to prevent duplicate tasks from being started by
         # racing unpause calls.

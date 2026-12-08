@@ -1,25 +1,25 @@
 import {Fragment} from 'react';
 import styled from '@emotion/styled';
 
-import {CodeSnippet} from 'sentry/components/codeSnippet';
-import {Tag} from 'sentry/components/core/badge/tag';
-import {Button} from 'sentry/components/core/button';
-import JSXNode from 'sentry/components/stories/jsxNode';
-import SizingWindow from 'sentry/components/stories/sizingWindow';
-import storyBook from 'sentry/stories/storyBook';
+import {Tag} from '@sentry/scraps/badge';
+import {Button} from '@sentry/scraps/button';
+import {CodeBlock} from '@sentry/scraps/codeBlock';
 
-import {sampleDurationTimeSeries} from '../timeSeriesWidget/fixtures/sampleDurationTimeSeries';
-import {Line} from '../timeSeriesWidget/plottables/line';
-import {TimeSeriesWidgetVisualization} from '../timeSeriesWidget/timeSeriesWidgetVisualization';
+import * as Storybook from 'sentry/stories';
+import {sampleDurationTimeSeries} from 'sentry/views/dashboards/widgets/timeSeriesWidget/fixtures/sampleDurationTimeSeries';
+import {Line} from 'sentry/views/dashboards/widgets/timeSeriesWidget/plottables/line';
+import {TimeSeriesWidgetVisualization} from 'sentry/views/dashboards/widgets/timeSeriesWidget/timeSeriesWidgetVisualization';
 
 import {Widget} from './widget';
 
-// eslint-disable-next-line import/no-webpack-loader-syntax
-import types from '!!type-loader!sentry/views/dashboards/widgets/widget/widget';
+export const documentation =
+  import('!!type-loader!sentry/views/dashboards/widgets/widget/widget');
 
-export default storyBook('Widget', (story, APIReference) => {
-  APIReference(types.exported);
+function BrokenVisualization(): React.ReactNode {
+  throw new Error('Cannot read properties of undefined (reading "series")');
+}
 
+export default Storybook.story('Widget', story => {
   story('Getting Started', () => {
     return (
       <Fragment>
@@ -29,10 +29,14 @@ export default storyBook('Widget', (story, APIReference) => {
           line chart), and an optional footer.
         </p>
 
-        <SmallSizingWindow>
+        <SmallStorybookSizingWindow>
           <Widget
             Title={<Widget.WidgetTitle title="epm() : /insights/frontend/assets" />}
-            TitleBadges={[<Tag key="frontend">frontend</Tag>]}
+            TitleBadges={[
+              <Tag key="frontend" variant="muted">
+                frontend
+              </Tag>,
+            ]}
             Actions={
               <Widget.WidgetToolbar>
                 <Button size="xs">Say More</Button>
@@ -50,7 +54,7 @@ export default storyBook('Widget', (story, APIReference) => {
             }
             Footer={<span>This data is incomplete!</span>}
           />
-        </SmallSizingWindow>
+        </SmallStorybookSizingWindow>
       </Fragment>
     );
   });
@@ -59,38 +63,40 @@ export default storyBook('Widget', (story, APIReference) => {
     return (
       <Fragment>
         <p>
-          <JSXNode name="Widget" /> is a component as well as a component namespace. It's
-          designed to make it easy to create widgets of your own.{' '}
+          <Storybook.JSXNode name="Widget" /> is a component as well as a component
+          namespace. It's designed to make it easy to create widgets of your own.{' '}
         </p>
         <p>
-          <JSXNode name="Widget" /> is a layout-only component. It contains no logic, all
-          it does it place the passed sub-components in correct locations in a bordered
-          widget frame. The contents of the <code>Title</code> prop are shown in the top
-          left, and are always visible. The title is truncated to fit. The contents of the{' '}
-          <code>Actions</code> prop are shown in the top right, and only shown on hover.
-          You can set the <code>revealActions</code> prop to <code>"always"</code> to
-          always show the actions. Actions are not truncated. The <code>TitleBadges</code>{' '}
-          prop is shown to the immediate right of the title, and are always visible. The
-          contents of <code>Visualization</code> are always visible, shown below the title
-          and actions. The layout expands both horizontally and vertically to fit the
-          parent.
+          <Storybook.JSXNode name="Widget" /> is a layout-only component. It contains no
+          logic, all it does it place the passed sub-components in correct locations in a
+          bordered widget frame. The contents of the <code>Title</code> prop are shown in
+          the top left, and are always visible. The title is truncated to fit. The
+          contents of the <code>Actions</code> prop are shown in the top right, and only
+          shown on hover. You can set the <code>revealActions</code> prop to{' '}
+          <code>"always"</code> to always show the actions. Actions are not truncated. The{' '}
+          <code>TitleBadges</code> prop is shown to the immediate right of the title, and
+          are always visible. The contents of <code>Visualization</code> are always
+          visible, shown below the title and actions. The layout expands both horizontally
+          and vertically to fit the parent.
         </p>
 
         <p>
-          <JSXNode name="Widget" /> also provides a few sub-components:
+          <Storybook.JSXNode name="Widget" /> also provides a few sub-components:
           <ul>
             <li>
-              <JSXNode name="Widget.WidgetTitle" /> is a truncated title string
+              <Storybook.JSXNode name="Widget.WidgetTitle" /> is a truncated title string
             </li>
             <li>
-              <JSXNode name="Widget.WidgetDescription" /> is a description tooltip
+              <Storybook.JSXNode name="Widget.WidgetDescription" /> is a description
+              tooltip
             </li>
             <li>
-              <JSXNode name="Widget.WidgetToolbar" /> is a wrapper for multiple buttons
+              <Storybook.JSXNode name="Widget.WidgetToolbar" /> is a wrapper for multiple
+              buttons
             </li>
             <li>
-              <JSXNode name="Widget.WidgetError" /> is an error panel that takes over the{' '}
-              <code>Visualization</code> if needed
+              <Storybook.JSXNode name="Widget.WidgetError" /> is an error panel that takes
+              over the <code>Visualization</code> if needed
             </li>
           </ul>
         </p>
@@ -101,7 +107,7 @@ export default storyBook('Widget', (story, APIReference) => {
           shown above.
         </p>
 
-        <CodeSnippet language="jsx">
+        <CodeBlock language="jsx">
           {`import {LineChartWidgetVisualization} from '../lineChartWidget/lineChartWidgetVisualization';
 import {sampleDurationTimeSeries} from '../lineChartWidget/fixtures/sampleDurationTimeSeries';
 
@@ -130,7 +136,7 @@ import {Widget} from './widget';
 />
 
         `}
-        </CodeSnippet>
+        </CodeBlock>
       </Fragment>
     );
   });
@@ -141,15 +147,8 @@ import {Widget} from './widget';
         <p>There are a few UI behaviors you should be aware of:</p>
         <ul>
           <li>
-            You can remove the padding within areas of the widget by passing the props{' '}
-            <code>noFooterPadding</code>, <code>noHeaderPadding</code>, and{' '}
-            <code>noVisualizationPadding</code>
-          </li>
-          <li>
-            The <code>revealActions</code> prop also controls the hover behavior. If you
-            set it to <code>"hover"</code>, the widget will have a grey hover state, to
-            create some contrast against the controls. If you set it to{' '}
-            <code>"always"</code>, the hover effect will be turned off
+            You can remove the padding within the visualization area of the widget by
+            passing the <code>noVisualizationPadding</code> prop
           </li>
           <li>
             Avoid the <code>height</code> prop if you can. It's much easier and more
@@ -190,12 +189,12 @@ import {Widget} from './widget';
         </ul>
 
         <p>
-          <JSXNode name="Widget" /> does not handle this, it is up to you to implement
-          those states. Below is an example of this kind of handling, with some guidance
-          on how to do it well.
+          <Storybook.JSXNode name="Widget" /> does not handle this, it is up to you to
+          implement those states. Below is an example of this kind of handling, with some
+          guidance on how to do it well.
         </p>
 
-        <CodeSnippet language="jsx">
+        <CodeBlock language="jsx">
           {`import {Widget} from './widget';
 
 function InsightsLineChart() {
@@ -250,7 +249,11 @@ function InsightsLineChart() {
             </Button>
           </Widget.WidgetToolbar>
         }
-        Visualization={<Widget.WidgetError error={error} />}
+        Visualization={
+          <Container position="absolute" inset={0}>
+            <Widget.WidgetError error={error} />
+          </Container>
+        }
       />
     );
   }
@@ -264,9 +267,11 @@ function InsightsLineChart() {
       <Widget
         Title={Title}
         Visualization={
-          <Widget.WidgetError
-            error={'No data! This is unusual, consider contacting support'}
-          />
+          <Container position="absolute" inset={0}>
+            <Widget.WidgetError
+              error={'No data! This is unusual, consider contacting support'}
+            />
+          </Container>
         }
       />
     );
@@ -293,13 +298,32 @@ function InsightsLineChart() {
 }
 
                 `}
-        </CodeSnippet>
+        </CodeBlock>
+      </Fragment>
+    );
+  });
+
+  story('Error states', () => {
+    return (
+      <Fragment>
+        <p>
+          If the visualization (or footer) throws while rendering, the Widget's
+          ErrorBoundary hides the raw error from the user and shows a friendly message
+          plus a "Give Feedback" button. The underlying error is still reported to Sentry.
+        </p>
+
+        <SmallStorybookSizingWindow>
+          <Widget
+            Title={<Widget.WidgetTitle title="epm() : /insights/frontend/assets" />}
+            Visualization={<BrokenVisualization />}
+          />
+        </SmallStorybookSizingWindow>
       </Fragment>
     );
   });
 });
 
-const SmallSizingWindow = styled(SizingWindow)`
+const SmallStorybookSizingWindow = styled(Storybook.SizingWindow)`
   width: 400px;
   height: 300px;
 `;

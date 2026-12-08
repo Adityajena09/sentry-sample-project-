@@ -1,16 +1,18 @@
+import {ThemeFixture} from 'sentry-fixture/theme';
+
 import {CallTreeNode} from 'sentry/utils/profiling/callTreeNode';
+import {makeLightFlamegraphTheme} from 'sentry/utils/profiling/flamegraph/flamegraphTheme';
+import type {FlamegraphFrame} from 'sentry/utils/profiling/flamegraphFrame';
+import {Frame} from 'sentry/utils/profiling/frame';
+
 import {
   makeColorMapByLibrary,
   makeColorMapByRecursion,
   makeColorMapBySymbolName,
   makeStackToColor,
-} from 'sentry/utils/profiling/colors/utils';
-import {makeLightFlamegraphTheme} from 'sentry/utils/profiling/flamegraph/flamegraphTheme';
-import type {FlamegraphFrame} from 'sentry/utils/profiling/flamegraphFrame';
-import {Frame} from 'sentry/utils/profiling/frame';
-import {lightTheme} from 'sentry/utils/theme';
+} from './utils';
 
-const theme = makeLightFlamegraphTheme(lightTheme);
+const theme = makeLightFlamegraphTheme(ThemeFixture());
 
 const f = (key: number, name: string, file?: string, image?: string): FlamegraphFrame => {
   return {
@@ -71,7 +73,9 @@ describe('makeStackToColor', () => {
       theme.COLORS.COLOR_BUCKET,
       theme
     );
-    expect(colorBuffer.slice(0, 4)).toEqual([0.9625, 0.7125, 0.7125, 1]);
+    expect(colorBuffer.slice(0, 4)).toEqual([
+      1, 0.6775000000000001, 0.6775000000000001, 1,
+    ]);
     expect(
       getDominantColor(colorBuffer.slice(0, 4) as [number, number, number, number])
     ).toBe('red');

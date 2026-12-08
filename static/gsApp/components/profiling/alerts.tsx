@@ -1,19 +1,25 @@
-import {Fragment, useCallback, useEffect} from 'react';
+import {useState} from 'react';
 import styled from '@emotion/styled';
 
-import {Alert} from 'sentry/components/core/alert';
-import type {ButtonProps} from 'sentry/components/core/button';
-import {Button} from 'sentry/components/core/button';
-import {IconClose, IconInfo, IconWarning} from 'sentry/icons';
-import {t} from 'sentry/locale';
-import type {Organization} from 'sentry/types/organization';
-import useDismissAlert from 'sentry/utils/useDismissAlert';
+import {Alert} from '@sentry/scraps/alert';
+import {Heading, Text} from '@sentry/scraps/text';
 
-import {openAM2ProfilingUpsellModal} from 'getsentry/actionCreators/modal';
-import withSubscription from 'getsentry/components/withSubscription';
-import type {Subscription} from 'getsentry/types';
-import {PlanTier} from 'getsentry/types';
-import trackGetsentryAnalytics from 'getsentry/utils/trackGetsentryAnalytics';
+import {t, tct} from 'sentry/locale';
+import {DataCategory} from 'sentry/types/core';
+import type {Organization} from 'sentry/types/organization';
+import type {Project} from 'sentry/types/project';
+import {getDaysSinceDate} from 'sentry/utils/getDaysSinceDate';
+import {getProfileDurationCategoryForPlatform} from 'sentry/utils/profiling/platforms';
+import {useOrganization} from 'sentry/utils/useOrganization';
+
+import {AddEventsCTA, type EventType} from 'getsentry/components/addEventsCTA';
+import {StartTrialButton} from 'getsentry/components/startTrialButton';
+import {UpgradeOrTrialButton} from 'getsentry/components/upgradeOrTrialButton';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
+import type {BilledDataCategoryInfo, ProductTrial, Subscription} from 'getsentry/types';
+import {displayBudgetName, getProductTrial, UsageAction} from 'getsentry/utils/billing';
+import {getCategoryInfoFromPlural} from 'getsentry/utils/dataCategory';
+import {BudgetUsage, checkBudgetUsageFor} from 'getsentry/utils/profiling';
 
 export function makeLinkToOwnersAndBillingMembers(
   organization: Organization,
@@ -29,335 +35,216 @@ export function makeLinkToManageSubscription(
   return `/settings/${organization.slug}/billing/overview/?referrer=${referrer}`;
 }
 
-function makeAnalyticsProps(
-  organization: AlertProps['organization'],
-  subscription: AlertProps['subscription']
-) {
-  return {
-    organization,
-    surface: 'profiling' as const,
-    planTier: subscription.planTier,
-    canSelfServe: subscription.canSelfServe,
-    channel: subscription.channel,
-    has_billing_scope: organization.access?.includes('org:billing'),
-  };
+interface ContinuousProfilingBillingRequirementBanner {
+  project: Project;
 }
 
-function trackOpenModal({organization, subscription}: AlertProps) {
-  trackGetsentryAnalytics(
-    'upgrade_now.alert.open_modal',
-    makeAnalyticsProps(organization, subscription)
-  );
-}
+export function ContinuousProfilingBillingRequirementBanner({
+  project,
+}: ContinuousProfilingBillingRequirementBanner) {
+  const organization = useOrganization();
+  const subscription = useSubscription();
 
-function trackPageView({organization, subscription}: AlertProps) {
-  trackGetsentryAnalytics(
-    'upgrade_now.alert.viewed',
-    makeAnalyticsProps(organization, subscription)
-  );
-}
-
-function trackDismiss({organization, subscription}: AlertProps) {
-  trackGetsentryAnalytics(
-    'upgrade_now.alert.dismiss',
-    makeAnalyticsProps(organization, subscription)
-  );
-}
-
-function trackManageSubscriptionClicked({organization, subscription}: AlertProps) {
-  trackGetsentryAnalytics(
-    'upgrade_now.alert.manage_sub',
-    makeAnalyticsProps(organization, subscription)
-  );
-}
-
-interface AlertProps {
-  organization: Organization;
-  subscription: Subscription;
-}
-
-interface GraceAlertProps {
-  action: {
-    label: string;
-    onClick?: () => void;
-    to?: string | Record<PropertyKey, unknown>;
-  };
-  children: React.ReactNode;
-  dismiss: undefined | (() => void);
-  disableAction?: boolean;
-  type?: 'error';
-}
-
-function GraceAlert({children, action, dismiss, type, disableAction}: GraceAlertProps) {
-  const trailingItems = (
-    <Fragment>
-      <StyledButton
-        size="xs"
-        onClick={action.onClick}
-        to={action.to}
-        disabled={disableAction}
-      >
-        {action.label}
-      </StyledButton>
-      {dismiss ? (
-        <StyledButton priority="link" size="sm" onClick={dismiss}>
-          <IconClose color="gray500" size="sm" />
-        </StyledButton>
-      ) : null}
-    </Fragment>
-  );
-
-  return (
-    <Alert
-      icon={type ? <IconWarning /> : dismiss ? <IconInfo /> : <IconWarning />}
-      showIcon
-      system
-      trailingItems={trailingItems}
-      type={type ? type : dismiss ? 'info' : 'error'}
-    >
-      {children}
-    </Alert>
-  );
-}
-
-const StyledButton = styled(Button)`
-  color: inherit;
-`;
-
-interface GenericGraceAlertProps extends AlertProps {
-  action: (props: any) => {
-    label: string;
-    onClick?: () => void;
-    to?: string | Record<PropertyKey, unknown>;
-  };
-  children: React.ReactNode;
-  dismissKey: string;
-  dismissable: boolean;
-  disableAction?: boolean;
-}
-
-function GenericGraceAlert(props: GenericGraceAlertProps) {
-  const {dismiss, isDismissed} = useDismissAlert({
-    key: props.dismissKey,
-    expirationDays: 14,
-  });
-
-  const onDismiss = useCallback(() => {
-    dismiss();
-    trackDismiss(props);
-  }, [dismiss, props]);
-
-  useEffect(() => {
-    if (!isDismissed) {
-      trackPageView(props);
-    }
-  }, [props, isDismissed]);
-
-  if (isDismissed && props.dismissable) {
+  if (!subscription) {
     return null;
   }
 
-  return (
-    <GraceAlert
-      action={props.action({dismiss: onDismiss})}
-      dismiss={props.dismissable ? onDismiss : undefined}
-      disableAction={props.disableAction}
-    >
-      {props.children}
-    </GraceAlert>
-  );
-}
+  // only check quota for plans with continuous profiling
+  if (!subscription.planDetails?.categories?.includes(DataCategory.PROFILE_DURATION)) {
+    return null;
+  }
 
-// Beta users on AM1 - explain that free ingestion will stop
-// Users to be told that free profiling ingestion will end post-launch;
-// and they will need to upgrade to AM2 to continue using profiling.
-function ProfilingAM1BetaUserGraceAlert({organization, subscription}: AlertProps) {
-  const userCanUpgrade = organization.access?.includes('org:billing');
+  const dataCategory = getProfileDurationCategoryForPlatform(project.platform);
 
-  return (
-    <GenericGraceAlert
-      // If ingestion has not been stopped, the alert can be dismissed
-      dismissable={false}
-      dismissKey={`${organization.id}:dismiss-profiling-beta-am1-stopped-ingestion`}
-      action={({dismiss}) => {
-        if (subscription.canSelfServe) {
-          if (userCanUpgrade) {
-            return {
-              label: t('Update Plan'),
-              onClick: () => {
-                openAM2ProfilingUpsellModal({
-                  organization,
-                  subscription,
-                  onComplete: dismiss,
-                });
-                trackOpenModal({organization, subscription});
-              },
-            };
-          }
-          return {
-            label: t('See who can update'),
-            to: makeLinkToOwnersAndBillingMembers(
-              organization,
-              'profiling_onboard_am1-alert'
-            ),
-            onClick: () => trackManageSubscriptionClicked({organization, subscription}),
-          };
-        }
-        return {
-          label: t('Manage subscription'),
-          to: makeLinkToManageSubscription(organization, 'profiling_onboard_am1-alert'),
-          onClick: () => trackManageSubscriptionClicked({organization, subscription}),
-        };
-      }}
-      organization={organization}
-      subscription={subscription}
-    >
-      {t(
-        'The profiling beta has now ended, and this organization is unable to ingest new profiles. Existing data will expire per our retention policy. To continue using profiling, update to the latest version of your plan.'
-      )}
-    </GenericGraceAlert>
-  );
-}
+  // We don't know the correct category for the platform,
+  // likely doesn't support profiling.
+  if (!dataCategory) {
+    return null;
+  }
 
-// Wrappers switch the different alerts to show for users on the AM1 plan.
-function ProfilingAM1Alerts({organization, subscription}: AlertProps) {
-  if (organization.features.includes('profiling-beta')) {
+  const categoryInfo = getCategoryInfoFromPlural(dataCategory);
+  if (!categoryInfo) {
+    return null;
+  }
+
+  // There's budget allocated so profiling can be used.
+  const budgetUsage = checkBudgetUsageFor(subscription, dataCategory);
+
+  if (budgetUsage === BudgetUsage.EXCEEDED) {
+    // budget configured but has been consumed
+    return null;
+  }
+
+  // only true when there is no configured budget
+  if (budgetUsage !== BudgetUsage.UNAVAILABLE) {
+    return null;
+  }
+
+  if (subscription.canTrial) {
     return (
-      <ProfilingAM1BetaUserGraceAlert
-        organization={organization}
+      <BusinessTrialBanner
+        dataCategory={dataCategory}
+        categoryInfo={categoryInfo}
         subscription={subscription}
+        organization={organization}
       />
     );
   }
 
-  return null;
-}
+  const trial = getProductTrial(subscription.productTrials ?? null, dataCategory);
 
-interface ProfilingBetaAlertBannerProps {
-  organization: Organization;
-  subscription: Subscription;
-}
-
-function ProfilingBetaAlertBannerComponent(props: ProfilingBetaAlertBannerProps) {
-  const ComponentToShow =
-    props.subscription.planTier === PlanTier.AM1 ? ProfilingAM1Alerts : null;
-
-  return ComponentToShow ? (
-    <ComponentToShow
-      organization={props.organization}
-      subscription={props.subscription}
-    />
-  ) : null;
-}
-
-export const ProfilingBetaAlertBanner = withSubscription(
-  ProfilingBetaAlertBannerComponent,
-  {noLoader: true}
-);
-
-type UpgradePlanButtonProps = ButtonProps & {
-  children: React.ReactNode;
-  fallback: React.ReactNode;
-  organization: Organization;
-  subscription: Subscription;
-};
-
-const hidePromptTiers: string[] = [PlanTier.AM2, PlanTier.AM3];
-
-function UpgradePlanButton(props: UpgradePlanButtonProps) {
-  const {subscription, organization, ...buttonProps} = props;
-
-  if (hidePromptTiers.includes(subscription.planTier)) {
-    return <Fragment>{props.fallback}</Fragment>;
-  }
-
-  const userCanUpgradePlan = organization.access?.includes('org:billing');
-
-  if (subscription.canSelfServe) {
-    if (userCanUpgradePlan) {
+  if (trial) {
+    const daysLeft = -1 * getDaysSinceDate(trial.endDate ?? '');
+    if (daysLeft >= 0) {
+      if (trial.isStarted) {
+        return null;
+      }
       return (
-        <Button
-          {...buttonProps}
-          onClick={evt => {
-            openAM2ProfilingUpsellModal({
-              organization,
-              subscription,
-            });
-            trackOpenModal({organization, subscription});
-            props.onClick?.(evt);
-          }}
-        >
-          {t('Update Plan')}
-        </Button>
+        <ProductTrialBanner
+          trial={trial}
+          dataCategory={dataCategory}
+          categoryInfo={categoryInfo}
+          subscription={subscription}
+          organization={organization}
+        />
       );
     }
-    return (
-      <Button
-        {...buttonProps}
-        to={makeLinkToOwnersAndBillingMembers(
-          organization,
-          `profiling_onboard_${
-            subscription.planTier === PlanTier.AM1 ? 'am1' : 'mmx'
-          }-alert`
-        )}
-        onClick={() => trackManageSubscriptionClicked({organization, subscription})}
-      >
-        {t('See who can update')}
-      </Button>
-    );
   }
+
   return (
-    <Button
-      {...buttonProps}
-      to={`/settings/${organization.slug}/billing/overview/?referrer=profiling_onboard_${
-        subscription.planTier === PlanTier.AM1 ? 'am1' : 'mmx'
-      }-alert`}
-      onClick={() => trackManageSubscriptionClicked({organization, subscription})}
-    >
-      {t('Manage subscription')}
-    </Button>
+    <OnDemandOrPaygBanner
+      dataCategory={dataCategory}
+      categoryInfo={categoryInfo}
+      subscription={subscription}
+      organization={organization}
+    />
   );
 }
 
-export const ProfilingUpgradePlanButton = withSubscription(UpgradePlanButton, {
-  noLoader: true,
-});
-
-interface ProfilingAM1OrMMXUpgradeProps {
-  fallback: React.ReactNode;
+interface ProductBannerProps {
+  categoryInfo: BilledDataCategoryInfo;
+  dataCategory: DataCategory.PROFILE_DURATION | DataCategory.PROFILE_DURATION_UI;
   organization: Organization;
   subscription: Subscription;
 }
 
-function ProfilingAM1OrMMXUpgradeComponent({
+function BusinessTrialBanner({
   organization,
+  categoryInfo,
   subscription,
-  fallback,
-}: ProfilingAM1OrMMXUpgradeProps) {
-  if (hidePromptTiers.includes(subscription.planTier)) {
-    return <Fragment>{fallback}</Fragment>;
-  }
-
-  const userCanUpgradePlan = organization.access?.includes('org:billing');
+}: ProductBannerProps) {
   return (
-    <Fragment>
-      <h3>{t('Function level insights')}</h3>
-      <p>
-        {userCanUpgradePlan
-          ? t(
-              'Discover slow-to-execute or resource intensive functions within your application. To access profiling, please update to the latest version of your plan.'
-            )
-          : t(
-              'Discover slow-to-execute or resource intensive functions within your application. To access profiling, please request your account owner to update to the latest version of your plan.'
-            )}
-      </p>
-    </Fragment>
+    <Alert variant="info">
+      <Heading as="h3">{t('Try Sentry Business for Free')}</Heading>
+      <AlertBody>
+        <Text>
+          {tct(
+            'Want to give [product] a test drive without paying? Start a Business plan trial, free for 14 days.',
+            {product: categoryInfo.productName}
+          )}
+        </Text>
+      </AlertBody>
+      <div>
+        <UpgradeOrTrialButton
+          source="profiling_onboarding"
+          action="trial"
+          subscription={subscription}
+          organization={organization}
+        />
+      </div>
+    </Alert>
   );
 }
 
-export const ProfilingAM1OrMMXUpgrade = withSubscription(
-  ProfilingAM1OrMMXUpgradeComponent,
-  {
-    noLoader: true,
-  }
-);
+interface ProductTrialBannerProps extends ProductBannerProps {
+  trial: ProductTrial;
+}
+
+function ProductTrialBanner({
+  organization,
+  categoryInfo,
+  trial,
+}: ProductTrialBannerProps) {
+  const [isStartingTrial, setIsStartingTrial] = useState(false);
+
+  return (
+    <Alert variant="info">
+      <Heading as="h3">
+        {tct('Try [product] for free', {product: categoryInfo.productName})}
+      </Heading>
+      <AlertBody>
+        <Text>
+          {tct(
+            'Activate your trial to take advantage of 14 days of unlimited [product]',
+            {product: categoryInfo.productName}
+          )}
+        </Text>
+      </AlertBody>
+      <div>
+        <StartTrialButton
+          size="sm"
+          organization={organization}
+          source="profiling_onboarding"
+          requestData={{
+            productTrial: {category: trial.category, reasonCode: trial.reasonCode},
+          }}
+          aria-label={t('Start trial')}
+          variant="primary"
+          handleClick={() => setIsStartingTrial(true)}
+          onTrialStarted={() => setIsStartingTrial(true)}
+          onTrialFailed={() => setIsStartingTrial(false)}
+          busy={isStartingTrial}
+          disabled={isStartingTrial}
+        />
+      </div>
+    </Alert>
+  );
+}
+
+function OnDemandOrPaygBanner({
+  dataCategory,
+  organization,
+  categoryInfo,
+  subscription,
+}: ProductBannerProps) {
+  const eventTypes: EventType[] = [
+    getCategoryInfoFromPlural(dataCategory)?.name as EventType,
+  ];
+  const hasBillingPerms = organization.access?.includes('org:billing');
+
+  return (
+    <Alert variant="info">
+      <Heading as="h3">
+        {displayBudgetName(subscription.planDetails, {title: true})}
+      </Heading>
+      <AlertBody>
+        <Text>
+          {tct(
+            '[product] is charged on a [budgetTerm] basis. Please ensure you have set up a budget.',
+            {
+              product: categoryInfo.productName,
+              budgetTerm: subscription.planDetails.budgetTerm,
+            }
+          )}
+        </Text>
+      </AlertBody>
+      <div>
+        <AddEventsCTA
+          organization={organization}
+          subscription={subscription}
+          buttonProps={{variant: 'primary', size: 'sm', style: {textDecoration: 'none'}}}
+          eventTypes={eventTypes}
+          action={
+            hasBillingPerms ? UsageAction.ADD_EVENTS : UsageAction.REQUEST_ADD_EVENTS
+          }
+          referrer="profiling-onboarding"
+          source="profiling_onboarding"
+        />
+      </div>
+    </Alert>
+  );
+}
+
+const AlertBody = styled('div')`
+  margin-bottom: ${p => p.theme.space.md};
+`;

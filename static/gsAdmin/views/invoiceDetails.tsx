@@ -1,59 +1,41 @@
-import moment from 'moment-timezone';
+import {useQueryClient, useQuery} from '@tanstack/react-query';
 
-import {addErrorMessage, addSuccessMessage} from 'sentry/actionCreators/indicator';
-import {Tag} from 'sentry/components/core/badge/tag';
-import {DateTime} from 'sentry/components/dateTime';
-import Link from 'sentry/components/links/link';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import ConfigStore from 'sentry/stores/configStore';
-import {
-  type ApiQueryKey,
-  setApiQueryData,
-  useApiQuery,
-  useQueryClient,
-} from 'sentry/utils/queryClient';
-import useApi from 'sentry/utils/useApi';
+import {Tag, type TagProps} from '@sentry/scraps/badge';
+import {DateTime} from '@sentry/scraps/dateTime';
+import {DescriptionList} from '@sentry/scraps/descriptionList';
+import {Link} from '@sentry/scraps/link';
+import {toast} from '@sentry/scraps/toast';
+
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {ResultTable, ResultTableRowHeader} from 'sentry/components/resultTable';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {getCells} from 'sentry/utils/cells';
+import {downloadFromHref} from 'sentry/utils/downloadFromHref';
+import {useApi} from 'sentry/utils/useApi';
 import {useParams} from 'sentry/utils/useParams';
 
-import openChangeEffectiveAtModal from 'admin/components/changeEffectiveAtAction';
-import DetailLabel from 'admin/components/detailLabel';
-import DetailList from 'admin/components/detailList';
-import DetailsContainer from 'admin/components/detailsContainer';
-import DetailsPage from 'admin/components/detailsPage';
-import ResultTable from 'admin/components/resultTable';
+import {DetailLabel} from 'admin/components/detailLabel';
+import {DetailsContainer} from 'admin/components/detailsContainer';
+import {DetailsPage} from 'admin/components/detailsPage';
 import {isBillingAdmin, prettyDate} from 'admin/utils';
 import type {Invoice, InvoiceItem} from 'getsentry/types';
 import {InvoiceStatus} from 'getsentry/types';
 
 const ERR_MESSAGE = 'There was an internal error updating this invoice';
 
-function InvoiceDetails() {
-  const {invoiceId, orgId, region} = useParams<{
-    invoiceId: string;
-    orgId: string;
-    region: string;
-  }>();
-  const regionInfo = ConfigStore.get('regions').find(
-    (r: any) => r.name.toLowerCase() === region.toLowerCase()
-  );
+export function InvoiceDetails() {
+  const {invoiceId, region} = useParams<{invoiceId: string; region: string}>();
+  const cellInfo = getCells().find(c => c.name.toLowerCase() === region.toLowerCase());
   const api = useApi({persistInFlight: true});
   const queryClient = useQueryClient();
-  const QUERY_KEY: ApiQueryKey = [
-    `/_admin/invoices/${invoiceId}/`,
-    {
-      host: regionInfo ? regionInfo.url : '',
-    },
-  ];
 
-  const {
-    data: invoice,
-    isPending,
-    isError,
-    refetch,
-  } = useApiQuery<Invoice>(QUERY_KEY, {
-    staleTime: 0,
-  });
+  const queryOptions = apiOptions.as<Invoice>()(
+    '/_admin/cells/$region/admin-invoices/$invoiceId/',
+    {path: {region, invoiceId}, host: cellInfo ? cellInfo.locality_url : '', staleTime: 0}
+  );
+
+  const {data: invoice, isPending, isError, refetch} = useQuery(queryOptions);
 
   if (isPending) {
     return <LoadingIndicator />;
@@ -67,52 +49,46 @@ function InvoiceDetails() {
   const isDeleted = customer.isDeleted;
 
   const updateCache = (updatedInvoice: Invoice) => {
-    setApiQueryData<Invoice>(queryClient, QUERY_KEY, updatedInvoice);
+    queryClient.setQueryData(queryOptions.queryKey, previous => ({
+      ...previous,
+      headers: previous?.headers ?? {},
+      json: updatedInvoice,
+    }));
   };
 
   const handleClose = async () => {
     try {
       const updatedInvoice = await api.requestPromise(
-        `/customers/${orgId}/invoices/${invoiceId}/close/`,
-        {
-          method: 'PUT',
-        }
+        `/_admin/cells/${region}/invoices/${invoiceId}/close/`,
+        {method: 'PUT', host: cellInfo ? cellInfo.locality_url : ''}
       );
       updateCache(updatedInvoice);
-      addSuccessMessage('Invoice has been closed');
+      toast.success('Invoice has been closed');
     } catch {
-      addErrorMessage(ERR_MESSAGE);
+      toast.error(ERR_MESSAGE);
     }
+  };
+
+  const handleDownloadPdf = () => {
+    // The receipt renders on the cell that owns the invoice, and the response
+    // carries its own Content-Disposition filename, so the name passed here only
+    // applies to a same-origin (dev) download.
+    downloadFromHref(
+      `sentry-invoice-${invoiceId}.pdf`,
+      `${cellInfo ? cellInfo.locality_url : ''}/api/0/_admin/cells/${region}/payments/${invoiceId}/pdf/`
+    );
   };
 
   const handleRetry = async () => {
     try {
       const updatedInvoice = await api.requestPromise(
-        `/customers/${orgId}/invoices/${invoiceId}/retry-payment/`,
-        {
-          method: 'PUT',
-        }
+        `/customers/${customer.slug}/invoices/${invoiceId}/retry-payment/`,
+        {method: 'PUT'}
       );
       updateCache(updatedInvoice);
-      addSuccessMessage('Payment will be retried');
+      toast.success('Payment will be retried');
     } catch {
-      addErrorMessage(ERR_MESSAGE);
-    }
-  };
-
-  const handleEffectiveAt = async (effectiveAt: string) => {
-    try {
-      const updatedInvoice = await api.requestPromise(
-        `/customers/${orgId}/invoices/${invoiceId}/effective-at/`,
-        {
-          method: 'PUT',
-          data: {effectiveAt},
-        }
-      );
-      updateCache(updatedInvoice);
-      addSuccessMessage('Invoice effective at date updated');
-    } catch {
-      addErrorMessage(ERR_MESSAGE);
+      toast.error(ERR_MESSAGE);
     }
   };
 
@@ -121,21 +97,23 @@ function InvoiceDetails() {
       return item.description;
     }
 
-    const {plan, period} = item.data;
+    const {plan, period} = item.data ?? {};
 
     if (item.type === 'subscription') {
+      if (!plan) {
+        return 'Unlabeled item';
+      }
+      if (!period) {
+        return `${plan.name} subscription`;
+      }
       const from = prettyDate(period.start * 1000);
       const until = prettyDate(period.end * 1000);
 
-      return period
-        ? `${plan.name} subscription from ${from} until ${until}`
-        : `${plan.name} subscription`;
+      return `${plan.name} subscription from ${from} until ${until}`;
     }
 
     return 'Unlabeled item';
   };
-
-  type TagType = React.ComponentProps<typeof Tag>['type'];
 
   const invoiceStatus = invoice.isPaid
     ? InvoiceStatus.PAID
@@ -143,26 +121,26 @@ function InvoiceDetails() {
       ? InvoiceStatus.CLOSED
       : InvoiceStatus.AWAITING_PAYMENT;
 
-  const invoiceStatusTagType: Record<InvoiceStatus, TagType> = {
+  const invoiceStatusTagType: Record<InvoiceStatus, TagProps['variant']> = {
     [InvoiceStatus.PAID]: 'success',
-    [InvoiceStatus.CLOSED]: 'error',
+    [InvoiceStatus.CLOSED]: 'danger',
     [InvoiceStatus.AWAITING_PAYMENT]: 'warning',
   };
 
   const overviewPanel = (
     <DetailsContainer>
-      <DetailList>
+      <DescriptionList gap="md">
         <DetailLabel title="Customer">
           {customer.isDeleted ? (
             <span>
-              {customer.slug} <small>(deleted)</small>
+              {customer.slug ?? customer.id} <small>(deleted)</small>
             </span>
           ) : (
             <Link to={`/_admin/customers/${customer.slug}/`}>{customer.name}</Link>
           )}
         </DetailLabel>
         <DetailLabel title="Status">
-          <Tag type={invoiceStatusTagType[invoiceStatus]}>{invoiceStatus}</Tag>
+          <Tag variant={invoiceStatusTagType[invoiceStatus]}>{invoiceStatus}</Tag>
         </DetailLabel>
         <DetailLabel title="Date Created">{prettyDate(invoice.dateCreated)}</DetailLabel>
         <DetailLabel title="Amount">
@@ -178,24 +156,13 @@ function InvoiceDetails() {
             </div>
           )}
         </DetailLabel>
-      </DetailList>
-      <DetailList>
+      </DescriptionList>
+      <DescriptionList gap="md">
         <DetailLabel title="ID">{invoice.id}</DetailLabel>
-        <DetailLabel title="Type">{invoice.type || 'n/a'}</DetailLabel>
-        <DetailLabel title="Channel">{invoice.channel || 'n/a'}</DetailLabel>
-        <DetailLabel title="Stripe ID">
-          {invoice.stripeInvoiceID ? (
-            <a href={`https://dashboard.stripe.com/invoices/${invoice.stripeInvoiceID}`}>
-              {invoice.stripeInvoiceID}
-            </a>
-          ) : (
-            'n/a'
-          )}
-        </DetailLabel>
         <DetailLabel title="Effective At">
           {invoice.effectiveAt ? prettyDate(invoice.effectiveAt) : 'n/a'}
         </DetailLabel>
-      </DetailList>
+      </DescriptionList>
     </DetailsContainer>
   );
 
@@ -210,16 +177,10 @@ function InvoiceDetails() {
       <tbody>
         {invoice.items.map((item, num) => (
           <tr key={num}>
-            <td>
-              {getItemDescription(item)}
-              <br />
-              {item.periodStart && item.periodEnd && (
-                <small>{`${moment(item.periodStart).format('ll')} › ${moment(
-                  item.periodEnd
-                ).format('ll')}`}</small>
-              )}
+            <ResultTableRowHeader>{getItemDescription(item)}</ResultTableRowHeader>
+            <td data-label="Amount" style={{textAlign: 'right'}}>
+              ${(item.amount / 100).toLocaleString()}
             </td>
-            <td style={{textAlign: 'right'}}>${(item.amount / 100).toLocaleString()}</td>
           </tr>
         ))}
       </tbody>
@@ -240,10 +201,10 @@ function InvoiceDetails() {
       <tbody>
         {invoice.charges.map(row => (
           <tr key={row.id}>
-            <td>
+            <ResultTableRowHeader>
               <DateTime date={row.dateCreated} />
-            </td>
-            <td style={{textAlign: 'center'}}>
+            </ResultTableRowHeader>
+            <td data-label="Stripe ID" style={{textAlign: 'center'}}>
               {row.stripeID ? (
                 <a href={`https://dashboard.stripe.com/charges/${row.stripeID}`}>
                   {row.stripeID}
@@ -252,17 +213,17 @@ function InvoiceDetails() {
                 'n/a'
               )}
             </td>
-            <td style={{textAlign: 'center'}}>
+            <td data-label="Status" style={{textAlign: 'center'}}>
               {row.isPaid ? (
-                <Tag type="success">Paid</Tag>
+                <Tag variant="success">Paid</Tag>
               ) : (
-                <Tag type="error">{row.failureCode}</Tag>
+                <Tag variant="danger">{row.failureCode}</Tag>
               )}
             </td>
-            <td style={{textAlign: 'center'}}>
+            <td data-label="Card" style={{textAlign: 'center'}}>
               {row.cardLast4 ? `··· ${row.cardLast4}` : 'n/a'}
             </td>
-            <td style={{textAlign: 'right'}}>
+            <td data-label="Amount" style={{textAlign: 'right'}}>
               ${(row.amount / 100).toLocaleString()}
               <br />
               {row.isRefunded && (
@@ -305,34 +266,22 @@ function InvoiceDetails() {
               : 'Requires billing admin permission',
           onAction: handleRetry,
         },
+
         {
-          key: 'changeEffectiveAt',
-          name: 'Change Effective At Date',
-          help: 'Change date used for ARR calculations.',
-          disabled: isDeleted || !isBillingAdmin(),
-          disabledReason: isDeleted
-            ? 'Organization is deleted'
-            : 'Requires billing admin permission',
+          key: 'downloadPdf',
+          name: 'Download PDF',
+          help: 'Download the invoice receipt as a PDF.',
+          // Deliberately available for deleted organizations: the receipt is
+          // rendered from billing records, which outlive the organization.
           skipConfirmModal: true,
-          onAction: () => openChangeEffectiveAtModal({onAction: handleEffectiveAt}),
+          onAction: handleDownloadPdf,
         },
       ]}
       sections={[
-        {
-          content: overviewPanel,
-        },
-        {
-          noPadding: true,
-          content: invoiceTable,
-        },
-        {
-          noPadding: true,
-          name: 'Charges',
-          content: chargesTable,
-        },
+        {content: overviewPanel},
+        {noPadding: true, content: invoiceTable},
+        {noPadding: true, name: 'Charges', content: chargesTable},
       ]}
     />
   );
 }
-
-export default InvoiceDetails;

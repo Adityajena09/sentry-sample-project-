@@ -1,165 +1,72 @@
 import {OrganizationFixture} from 'sentry-fixture/organization';
 
+import {SeerReservedBudgetFixture} from 'getsentry-test/fixtures/reservedBudget';
+import {SubscriptionFixture} from 'getsentry-test/fixtures/subscription';
 import {
-  ReservedBudgetFixture,
-  ReservedBudgetMetricHistoryFixture,
-} from 'getsentry-test/fixtures/reservedBudget';
-import {Am3DsEnterpriseSubscriptionFixture} from 'getsentry-test/fixtures/subscription';
-import {renderGlobalModal, screen, userEvent} from 'sentry-test/reactTestingLibrary';
+  act,
+  renderGlobalModal,
+  screen,
+  userEvent,
+  waitFor,
+} from 'sentry-test/reactTestingLibrary';
 
-import type {Subscription} from 'getsentry/types';
+import {addGiftBudgetAction} from 'admin/components/addGiftBudgetAction';
 
-import addGiftBudgetAction from './addGiftBudgetAction';
-
-describe('GiftBudgetAction', function () {
-  const organization = OrganizationFixture();
-  const subscription = Am3DsEnterpriseSubscriptionFixture({
-    organization,
-  });
-
-  beforeEach(() => {
-    MockApiClient.addMockResponse({
-      url: `/customers/${organization.slug}/`,
-      method: 'PUT',
-    });
-  });
-
-  afterEach(() => {
-    MockApiClient.clearMockResponses();
-  });
-
-  const openGiftBudgetModal = () => {
-    addGiftBudgetAction({
+describe('addGiftBudgetAction', () => {
+  it('selects a budget with the keyboard and submits its gift amount', async () => {
+    const organization = OrganizationFixture();
+    const firstBudget = SeerReservedBudgetFixture({id: '1', reservedBudget: 10_000});
+    const secondBudget = SeerReservedBudgetFixture({id: '2', reservedBudget: 20_000});
+    const subscription = SubscriptionFixture({
       organization,
-      subscription,
-      onSuccess: () => {},
+      reservedBudgets: [firstBudget, secondBudget],
     });
-    renderGlobalModal();
-  };
-
-  it('renders modal with budget information', function () {
-    openGiftBudgetModal();
-
-    expect(screen.getByText('Add Gift Budget')).toBeInTheDocument();
-    expect(screen.getByText('Reserved Budget:')).toBeInTheDocument();
-    expect(screen.getByText('$100,000')).toBeInTheDocument();
-    expect(screen.getByText('Existing Free Budget:')).toBeInTheDocument();
-    expect(screen.getByText('$0')).toBeInTheDocument();
-    expect(screen.getByText(/accepted spans, stored spans/i)).toBeInTheDocument();
-  });
-
-  it('validates gift amount input', async function () {
-    openGiftBudgetModal();
-
-    const giftInput = screen.getByRole('spinbutton', {name: 'Gift Amount ($)'});
-
-    // Test min value
-    await userEvent.clear(giftInput);
-    await userEvent.type(giftInput, '-50');
-    expect(screen.getByText(/Total Gift: \$0/)).toBeInTheDocument();
-
-    // Test max value
-    await userEvent.clear(giftInput);
-    await userEvent.type(giftInput, '15000');
-    expect(screen.getByText(/Total Gift: \$10,000/)).toBeInTheDocument();
-
-    // Test valid value
-    await userEvent.clear(giftInput);
-    await userEvent.type(giftInput, '500');
-    expect(screen.getByText(/Total Gift: \$500/)).toBeInTheDocument();
-  });
-
-  it('requires notes field', function () {
-    openGiftBudgetModal();
-
-    const createButton = screen.getByRole('button', {name: /confirm/i});
-
-    expect(createButton).toBeDisabled();
-  });
-
-  it('submits form with correct data', async function () {
-    const updateMock = MockApiClient.addMockResponse({
+    const onSuccess = jest.fn();
+    const updateBudget = MockApiClient.addMockResponse({
       url: `/customers/${organization.slug}/`,
       method: 'PUT',
       body: {},
     });
 
-    openGiftBudgetModal();
+    renderGlobalModal();
+    act(() => {
+      addGiftBudgetAction({organization, subscription, onSuccess});
+    });
 
-    // Fill out form
-    await userEvent.type(
-      screen.getByRole('spinbutton', {name: 'Gift Amount ($)'}),
-      '500'
-    );
-    await userEvent.type(
-      screen.getByRole('textbox', {name: 'TicketUrl'}),
-      'https://example.com'
-    );
-    await userEvent.type(screen.getByRole('textbox', {name: 'Notes'}), 'Test notes');
+    expect(screen.getByRole('radiogroup', {name: 'Reserved Budget'})).toBeInTheDocument();
+    const firstOption = screen.getByRole('radio', {name: /Reserved Budget: \$100\b/});
+    const secondOption = screen.getByRole('radio', {name: /Reserved Budget: \$200\b/});
+    expect(firstOption).toBeChecked();
+    expect(secondOption).not.toBeChecked();
 
-    // Submit form
+    await userEvent.click(firstOption);
+    await userEvent.keyboard('{ArrowRight}');
+    expect(secondOption).toBeChecked();
+    expect(firstOption).not.toBeChecked();
+
+    const giftAmount = screen.getByRole('spinbutton', {name: 'Gift Amount ($)'});
+    await userEvent.clear(giftAmount);
+    await userEvent.type(giftAmount, '19.99');
+    await userEvent.type(screen.getByRole('textbox', {name: 'Notes'}), 'Test gift');
+    expect(secondOption).toBeChecked();
+
     await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
 
-    expect(updateMock).toHaveBeenCalledWith(
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+    expect(updateBudget).toHaveBeenCalledWith(
       `/customers/${organization.slug}/`,
       expect.objectContaining({
         method: 'PUT',
         data: {
           freeReservedBudget: {
-            id: '11',
-            freeBudget: 50000, // 500 * 100 as we convert to cents
-            categories: ['spans', 'spansIndexed'],
+            id: secondBudget.id,
+            freeBudget: 1999,
+            categories: Object.keys(secondBudget.categories),
           },
-          ticketUrl: 'https://example.com',
-          notes: 'Test notes',
+          ticketUrl: null,
+          notes: 'Test gift',
         },
       })
     );
-  });
-
-  it('handles multiple reserved budgets', function () {
-    const multiBudgetSub: Subscription = {
-      ...subscription,
-      reservedBudgets: [
-        ReservedBudgetFixture({
-          id: '11',
-          reservedBudget: 100_000_00,
-          totalReservedSpend: 60_000_00,
-          freeBudget: 0,
-          percentUsed: 0.6,
-          categories: {
-            spans: ReservedBudgetMetricHistoryFixture({
-              reservedCpe: 1,
-              reservedSpend: 40_000_00,
-            }),
-          },
-        }),
-        ReservedBudgetFixture({
-          id: '22',
-          reservedBudget: 100_000_00,
-          totalReservedSpend: 60_000_00,
-          freeBudget: 0,
-          percentUsed: 0.6,
-          categories: {
-            spansIndexed: ReservedBudgetMetricHistoryFixture({
-              reservedCpe: 2,
-              reservedSpend: 20_000_00,
-            }),
-          },
-        }),
-      ],
-    };
-
-    addGiftBudgetAction({
-      organization,
-      subscription: multiBudgetSub,
-      onSuccess: () => {},
-    });
-    renderGlobalModal();
-
-    expect(
-      screen.getByText('Select a reserved budget to add gift amount.')
-    ).toBeInTheDocument();
-    expect(screen.getAllByText(/Reserved Budget:/i)).toHaveLength(2);
   });
 });

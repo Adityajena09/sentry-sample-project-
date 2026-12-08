@@ -8,10 +8,11 @@ from rest_framework.response import Response
 
 from sentry.api.api_owners import ApiOwner
 from sentry.api.api_publish_status import ApiPublishStatus
-from sentry.api.base import Endpoint, region_silo_endpoint
+from sentry.api.base import Endpoint, cell_silo_endpoint
 from sentry.api.exceptions import ResourceDoesNotExist
 from sentry.api.permissions import SuperuserOrStaffFeatureFlaggedPermission
 from sentry.api.serializers import serialize
+from sentry.auth.principal import acting_user_id
 from sentry.relocation.api.endpoints import ERR_UNKNOWN_RELOCATION_STEP
 from sentry.relocation.models.relocation import Relocation
 
@@ -29,7 +30,7 @@ ERR_COULD_NOT_CANCEL_RELOCATION_AT_STEP = Template(
 logger = logging.getLogger("sentry.relocation")
 
 
-@region_silo_endpoint
+@cell_silo_endpoint
 class RelocationCancelEndpoint(Endpoint):
     owner = ApiOwner.HYBRID_CLOUD
     publish_status = {
@@ -57,7 +58,7 @@ class RelocationCancelEndpoint(Endpoint):
         :auth: required
         """
 
-        logger.info("relocations.cancel.put.start", extra={"caller": request.user.id})
+        logger.info("relocations.cancel.put.start", extra={"caller": acting_user_id(request.user)})
 
         try:
             relocation: Relocation = Relocation.objects.get(uuid=relocation_uuid)

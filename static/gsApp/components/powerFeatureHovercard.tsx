@@ -1,21 +1,22 @@
-import {Component} from 'react';
 import styled from '@emotion/styled';
+import {IconLightning} from '@sentry/icons/lightning';
 
-import {Button} from 'sentry/components/core/button';
+import {Button} from '@sentry/scraps/button';
+import {Stack} from '@sentry/scraps/layout';
+
 import {Hovercard} from 'sentry/components/hovercard';
 import {t} from 'sentry/locale';
 import type {Organization} from 'sentry/types/organization';
-import withOrganization from 'sentry/utils/withOrganization';
+import {useOrganization} from 'sentry/utils/useOrganization';
 
 import {openUpsellModal} from 'getsentry/actionCreators/modal';
-import PlanFeature from 'getsentry/components/features/planFeature';
-import withSubscription from 'getsentry/components/withSubscription';
+import {PlanFeature} from 'getsentry/components/features/planFeature';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
 import type {Subscription} from 'getsentry/types';
-import {PlanTier} from 'getsentry/types';
 import {displayPlanName} from 'getsentry/utils/billing';
-import trackGetsentryAnalytics from 'getsentry/utils/trackGetsentryAnalytics';
+import {trackGetsentryAnalytics} from 'getsentry/utils/trackGetsentryAnalytics';
 
-type Props = {
+interface PowerFeatureHovercardProps {
   /**
    * The set of features that are required for this feature. Used to
    * determine which plan is required for the feature.
@@ -24,9 +25,7 @@ type Props = {
    * is up to the parent component to decide whether this should be rendered.
    */
   features: Organization['features'];
-  organization: Organization;
 
-  subscription: Subscription;
   children?: React.ReactNode;
   containerClassName?: string;
   containerDisplayMode?: React.ComponentProps<
@@ -45,117 +44,100 @@ type Props = {
    */
   partial?: boolean;
 
-  upsellDefaultSelection?: string;
-};
+  /**
+   * Replaces the default learn more button with a more subtle link text that
+   * opens the upsell modal.
+   */
+  useLearnMoreLink?: boolean;
+}
 
-class PowerFeatureHovercard extends Component<Props> {
-  recordAnalytics() {
-    const {id, organization, subscription} = this.props;
+export function PowerFeatureHovercard(props: PowerFeatureHovercardProps) {
+  const subscription = useSubscription();
+
+  if (!subscription) {
+    return null;
+  }
+
+  return <PowerFeatureHovercardContent {...props} subscription={subscription} />;
+}
+
+function PowerFeatureHovercardContent({
+  id,
+  containerClassName,
+  containerDisplayMode,
+  subscription,
+  partial,
+  features,
+  children,
+}: PowerFeatureHovercardProps & {subscription: Subscription}) {
+  const organization = useOrganization();
+  const recordAnalytics = () => {
     trackGetsentryAnalytics('power_icon.clicked', {
       organization,
       subscription,
       source: id,
     });
-  }
-
-  handleClick = (e: React.MouseEvent) => {
-    e.preventDefault();
-    const {organization, id} = this.props;
-
-    this.recordAnalytics();
-    openUpsellModal({
-      organization,
-      source: id ?? '',
-      defaultSelection: this.props.upsellDefaultSelection,
-    });
   };
 
-  render() {
-    const {
-      containerClassName,
-      containerDisplayMode,
-      organization,
-      subscription,
-      partial,
-      features,
-      children,
-    } = this.props;
+  const handleClick = (e: React.MouseEvent) => {
+    e.preventDefault();
 
-    const hoverBody = (
-      <PlanFeature features={features} {...{organization, subscription}}>
-        {({plan, tierChange}) => {
-          let planName = displayPlanName(plan);
+    recordAnalytics();
+    openUpsellModal({organization, source: id ?? ''});
+  };
 
-          if (tierChange === PlanTier.AM1) {
-            planName = `Performance ${planName}`;
-          }
+  const hoverBody = (
+    <PlanFeature features={features} organization={organization}>
+      {({plan}) => {
+        const planName = displayPlanName(plan);
 
-          return (
-            <HovercardBody data-test-id="power-hovercard">
-              <Text>
+        return (
+          <LearnMoreTextBody data-test-id="power-hovercard">
+            <Stack gap="md">
+              <div>
                 {partial
                   ? t('Better With %s Plan', planName)
                   : t('Requires %s Plan', planName)}
-              </Text>
-              <UpsellModalButton
-                priority="primary"
-                size="sm"
-                onClick={this.handleClick}
+              </div>
+              <Button
+                variant="primary"
+                onClick={handleClick}
                 data-test-id="power-learn-more"
+                size="xs"
+                icon={<IconLightning size="xs" />}
               >
                 {t('Learn More')}
-              </UpsellModalButton>
-            </HovercardBody>
-          );
-        }}
-      </PlanFeature>
-    );
+              </Button>
+            </Stack>
+          </LearnMoreTextBody>
+        );
+      }}
+    </PlanFeature>
+  );
 
-    return (
-      <StyledHovercard
-        containerClassName={containerClassName}
-        containerDisplayMode={containerDisplayMode}
-        bodyClassName="power-icon"
-        body={hoverBody}
-        position="right"
-        delay={200}
-      >
-        {children}
-      </StyledHovercard>
-    );
-  }
+  return (
+    <StyledHovercard
+      containerClassName={containerClassName}
+      containerDisplayMode={containerDisplayMode}
+      bodyClassName="power-icon"
+      body={hoverBody}
+      position="right"
+      delay={200}
+    >
+      {children}
+    </StyledHovercard>
+  );
 }
 
-const UpsellModalButton = styled(Button)`
-  height: auto;
-  border-radius: 0 ${p => p.theme.borderRadius} ${p => p.theme.borderRadius} 0;
-  white-space: pre;
-  margin-top: -1px;
-  margin-bottom: -1px;
-  margin-right: -1px;
-  box-shadow: none;
-`;
-
-const HovercardBody = styled('div')`
-  display: flex;
-  justify-content: space-between;
+const LearnMoreTextBody = styled('div')`
+  padding: ${p => p.theme.space.md};
 `;
 
 const StyledHovercard = styled(Hovercard)`
   width: auto;
-  border-radius: ${p => p.theme.borderRadius};
+  border-radius: ${p => p.theme.radius.md};
   .power-icon {
     padding: 0;
     align-items: center;
   }
 `;
-
-const Text = styled('span')`
-  margin: 10px;
-  font-size: 14px;
-  white-space: pre;
-`;
-
-export default withOrganization(
-  withSubscription(PowerFeatureHovercard, {noLoader: true})
-);

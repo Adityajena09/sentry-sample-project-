@@ -1,32 +1,34 @@
 import {AvailableNotificationActionsFixture} from 'sentry-fixture/availableNotificationActions';
+import {DetailedProjectFixture} from 'sentry-fixture/project';
 
-import {ProjectFixture} from 'getsentry-test/fixtures/project';
 import {SubscriptionFixture} from 'getsentry-test/fixtures/subscription';
 import {initializeOrg} from 'sentry-test/initializeOrg';
 import {
-  cleanup,
   render,
   renderGlobalModal,
   screen,
   userEvent,
+  waitFor,
 } from 'sentry-test/reactTestingLibrary';
 
+import {ProjectsStore} from 'sentry/stores/projectsStore';
 import type {Project} from 'sentry/types/project';
 
-import SubscriptionStore from 'getsentry/stores/subscriptionStore';
+import {SubscriptionStore} from 'getsentry/stores/subscriptionStore';
+import type {Subscription} from 'getsentry/types';
 import {SPIKE_PROTECTION_OPTION_DISABLED} from 'getsentry/views/spikeProtection/constants';
-import SpikeProtectionProjects from 'getsentry/views/spikeProtection/spikeProtectionProjects';
+import {SpikeProtectionProjects} from 'getsentry/views/spikeProtection/spikeProtectionProjects';
 
 describe('project renders and toggles', () => {
   const projects = [
-    ProjectFixture({
+    DetailedProjectFixture({
       id: '1',
       slug: 'project1',
       // If the project option is True, the feature is disabled
       options: {[SPIKE_PROTECTION_OPTION_DISABLED]: true},
       access: ['project:read'],
     }),
-    ProjectFixture({
+    DetailedProjectFixture({
       id: '2',
       slug: 'project2',
       // If the project option is False, the feature is Enabled
@@ -35,28 +37,24 @@ describe('project renders and toggles', () => {
     }),
   ];
   let organization: any,
-    router: any,
     mockGet: any,
     mockPost: any,
     mockDelete: any,
     mockDeleteAll: any,
     mockPostAll: any,
-    mockGetProjectNotificationActions: any;
+    mockGetProjectNotificationActions: any,
+    subscription: Subscription;
 
   beforeEach(() => {
     MockApiClient.clearMockResponses();
 
     const newData = initializeOrg({
       projects,
-      organization: {
-        features: ['global-views'],
-        openMembership: true,
-        access: ['org:write'],
-      },
+      organization: {openMembership: true, access: ['org:write']},
     });
     organization = newData.organization;
-    router = newData.router;
-    SubscriptionStore.set(organization.slug, SubscriptionFixture({organization}));
+    subscription = SubscriptionFixture({organization});
+    SubscriptionStore.set(organization.slug, subscription);
 
     mockGet = MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/projects/`,
@@ -120,9 +118,6 @@ describe('project renders and toggles', () => {
       statusCode: 200,
     });
   });
-  afterEach(() => {
-    cleanup();
-  });
 
   async function validateComponents(project: Project, isEnabled: boolean) {
     const toggle = await screen.findByTestId(`${project.slug}-spike-protection-toggle`);
@@ -144,7 +139,7 @@ describe('project renders and toggles', () => {
       statusCode: 200,
     });
 
-    render(<SpikeProtectionProjects />, {router});
+    render(<SpikeProtectionProjects subscription={subscription} />);
     expect(mockGetNoProjects).toHaveBeenCalled();
     expect(await screen.findByText('There are no items to display')).toBeInTheDocument();
   });
@@ -152,7 +147,7 @@ describe('project renders and toggles', () => {
   it('renders projects accessible to user under closed membership', async () => {
     organization.openMembership = false;
 
-    render(<SpikeProtectionProjects />, {organization});
+    render(<SpikeProtectionProjects subscription={subscription} />, {organization});
 
     expect(await screen.findByText('project1')).toBeInTheDocument();
 
@@ -166,7 +161,7 @@ describe('project renders and toggles', () => {
     // even under closed membership
     organization.access = ['org:superuser'];
 
-    render(<SpikeProtectionProjects />, {organization});
+    render(<SpikeProtectionProjects subscription={subscription} />, {organization});
 
     expect(await screen.findByText('project1')).toBeInTheDocument();
 
@@ -180,7 +175,7 @@ describe('project renders and toggles', () => {
     // even under closed membership
     organization.access = ['org:admin'];
 
-    render(<SpikeProtectionProjects />, {organization});
+    render(<SpikeProtectionProjects subscription={subscription} />, {organization});
 
     expect(await screen.findByText('project1')).toBeInTheDocument();
 
@@ -192,7 +187,7 @@ describe('project renders and toggles', () => {
 
   it('renders toggles', async () => {
     const project = projects[0]!;
-    render(<SpikeProtectionProjects />, {router});
+    render(<SpikeProtectionProjects subscription={subscription} />);
 
     expect(mockGet).toHaveBeenCalled();
     const {toggle} = await validateComponents(project, false);
@@ -207,7 +202,7 @@ describe('project renders and toggles', () => {
     const projectDisabled = projects[0]!;
     const projectEnabled = projects[1]!;
     organization.access = [];
-    render(<SpikeProtectionProjects />, {organization});
+    render(<SpikeProtectionProjects subscription={subscription} />, {organization});
 
     const toggleDisabled = await screen.findByTestId(
       `${projectDisabled.slug}-spike-protection-toggle`
@@ -222,12 +217,12 @@ describe('project renders and toggles', () => {
 
   it('renders default value for toggles', async () => {
     const newProjects = [
-      ProjectFixture({
+      DetailedProjectFixture({
         id: '1',
         slug: 'project1',
         options: {[SPIKE_PROTECTION_OPTION_DISABLED]: true},
       }),
-      ProjectFixture({
+      DetailedProjectFixture({
         id: '2',
         slug: 'project2',
         options: {[SPIKE_PROTECTION_OPTION_DISABLED]: false},
@@ -241,20 +236,20 @@ describe('project renders and toggles', () => {
       statusCode: 200,
     });
     MockApiClient.addMockResponse({
-      url: `/organizations/org-slug/notifications/available-actions/`,
+      url: '/organizations/org-slug/notifications/available-actions/',
       method: 'GET',
       body: AvailableNotificationActionsFixture(),
       statusCode: 200,
     });
     MockApiClient.addMockResponse({
-      url: `/organizations/org-slug/notifications/actions/`,
+      url: '/organizations/org-slug/notifications/actions/',
       match: [MockApiClient.matchQuery({triggerType: 'spike-protection'})],
       method: 'GET',
       body: [],
       statusCode: 200,
     });
 
-    render(<SpikeProtectionProjects />, {router});
+    render(<SpikeProtectionProjects subscription={subscription} />);
     await validateComponents(newProjects[0]!, false);
     await validateComponents(newProjects[1]!, true);
   });
@@ -262,7 +257,7 @@ describe('project renders and toggles', () => {
   it('responds to successful toggles', async () => {
     const project = projects[0]!;
 
-    render(<SpikeProtectionProjects />, {router});
+    render(<SpikeProtectionProjects subscription={subscription} />);
     expect(mockGet).toHaveBeenCalled();
 
     const {toggle} = await validateComponents(project, false);
@@ -287,7 +282,7 @@ describe('project renders and toggles', () => {
     });
     const project = projects[0]!;
 
-    render(<SpikeProtectionProjects />, {router});
+    render(<SpikeProtectionProjects subscription={subscription} />);
     expect(mockGet).toHaveBeenCalled();
 
     const {toggle} = await validateComponents(project, false);
@@ -300,7 +295,7 @@ describe('project renders and toggles', () => {
 
   it('searches successfully', async () => {
     const projectSlug = projects[0]!.slug;
-    render(<SpikeProtectionProjects />, {organization});
+    render(<SpikeProtectionProjects subscription={subscription} />, {organization});
 
     const projectSearch = await screen.findByPlaceholderText('Search projects');
     await userEvent.click(projectSearch);
@@ -315,11 +310,11 @@ describe('project renders and toggles', () => {
 
   it('response to successful toggle for all projects', async () => {
     renderGlobalModal();
-    render(<SpikeProtectionProjects />, {router});
+    render(<SpikeProtectionProjects subscription={subscription} />);
     await validateComponents(projects[0]!, false);
     await validateComponents(projects[1]!, true);
 
-    const enableAll = await screen.findByTestId(`sp-enable-all`);
+    const enableAll = await screen.findByTestId('sp-enable-all');
 
     await userEvent.click(enableAll);
     await userEvent.click(await screen.findByTestId('confirm-button'));
@@ -336,11 +331,11 @@ describe('project renders and toggles', () => {
 
   it('response to successful disable toggle for all projects', async () => {
     renderGlobalModal();
-    render(<SpikeProtectionProjects />, {router});
+    render(<SpikeProtectionProjects subscription={subscription} />);
     await validateComponents(projects[0]!, false);
     await validateComponents(projects[1]!, true);
 
-    const disableAll = await screen.findByTestId(`sp-disable-all`);
+    const disableAll = await screen.findByTestId('sp-disable-all');
 
     await userEvent.click(disableAll);
     await userEvent.click(await screen.findByTestId('confirm-button'));
@@ -365,7 +360,7 @@ describe('project renders and toggles', () => {
       statusCode: 200,
     });
 
-    render(<SpikeProtectionProjects />, {organization});
+    render(<SpikeProtectionProjects subscription={subscription} />, {organization});
 
     await userEvent.click(
       await screen.findByTestId(`${project.slug}-spike-protection-toggle`)
@@ -376,9 +371,29 @@ describe('project renders and toggles', () => {
     expect(await screen.findByTestId('sentry_notification-action')).toBeInTheDocument();
   });
 
+  it('updates ProjectsStore on successful toggle', async () => {
+    const project = projects[0]!;
+    jest.spyOn(ProjectsStore, 'onUpdateSuccess');
+
+    render(<SpikeProtectionProjects subscription={subscription} />);
+    const {toggle} = await validateComponents(project, false);
+
+    await userEvent.click(toggle);
+    expect(mockPost).toHaveBeenCalled();
+
+    await waitFor(() => {
+      expect(ProjectsStore.onUpdateSuccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: project.id,
+          options: expect.objectContaining({[SPIKE_PROTECTION_OPTION_DISABLED]: false}),
+        })
+      );
+    });
+  });
+
   it('closes the accordion upon disable', async () => {
     const project = projects[0]!;
-    render(<SpikeProtectionProjects />, {organization});
+    render(<SpikeProtectionProjects subscription={subscription} />, {organization});
 
     await userEvent.click(
       await screen.findByTestId(`${project.slug}-spike-protection-toggle`)

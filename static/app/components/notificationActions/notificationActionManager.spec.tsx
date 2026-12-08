@@ -9,10 +9,14 @@ import {
   waitFor,
 } from 'sentry-test/reactTestingLibrary';
 
-import NotificationActionManager from 'sentry/components/notificationActions/notificationActionManager';
-import type {NotificationAction} from 'sentry/types/notificationActions';
+import type {
+  AvailableNotificationAction,
+  NotificationAction,
+} from 'sentry/types/notificationActions';
 
-describe('Adds, deletes, and updates notification actions', function () {
+import {NotificationActionManager} from './notificationActionManager';
+
+describe('Adds, deletes, and updates notification actions', () => {
   const {project, organization} = initializeOrg();
   const availableActions = AvailableNotificationActionsFixture().actions;
   MockApiClient.addMockResponse({
@@ -71,14 +75,13 @@ describe('Adds, deletes, and updates notification actions', function () {
     },
   ];
 
-  it('renders notification actions', function () {
+  it('renders notification actions', () => {
     MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/notifications/actions/`,
       body: notificationActions,
     });
     render(
       <NotificationActionManager
-        updateAlertCount={jest.fn()}
         actions={notificationActions}
         availableActions={availableActions}
         recipientRoles={['owner', 'manager']}
@@ -89,14 +92,39 @@ describe('Adds, deletes, and updates notification actions', function () {
     expect(projectNotificationActions).toHaveLength(4);
   });
 
-  it('disables buttons and dropdowns when disabled is True', function () {
+  it('renders only known actions when some have an unknown service type', () => {
+    const unknownAction: NotificationAction = {
+      ...notificationActions[1]!,
+      id: 6,
+      serviceType: 'slack_staging',
+    };
+    const unknownAvailableAction: AvailableNotificationAction = {
+      action: {
+        serviceType: 'slack_staging',
+        targetType: 'specific',
+        triggerType: 'spike-protection',
+      },
+      requires: [],
+    };
+    render(
+      <NotificationActionManager
+        actions={[unknownAction, notificationActions[1]!]}
+        availableActions={[...availableActions, unknownAvailableAction]}
+        recipientRoles={['owner', 'manager']}
+        project={project}
+      />
+    );
+    expect(screen.getAllByTestId('notification-action')).toHaveLength(1);
+    expect(screen.getByTestId('slack-action')).toBeInTheDocument();
+  });
+
+  it('disables buttons and dropdowns when disabled is True', () => {
     MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/notifications/actions/`,
       body: notificationActions,
     });
     render(
       <NotificationActionManager
-        updateAlertCount={jest.fn()}
         actions={[notificationActions[0]!]}
         availableActions={availableActions}
         recipientRoles={['owner', 'manager']}
@@ -109,7 +137,7 @@ describe('Adds, deletes, and updates notification actions', function () {
     expect(screen.getByTestId('edit-dropdown')).toBeDisabled();
   });
 
-  it('Adds a Sentry notification action', async function () {
+  it('Adds a Sentry notification action', async () => {
     const mockPOST = MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/notifications/actions/`,
       method: 'POST',
@@ -117,7 +145,6 @@ describe('Adds, deletes, and updates notification actions', function () {
     });
     render(
       <NotificationActionManager
-        updateAlertCount={jest.fn()}
         actions={[]}
         availableActions={availableActions}
         recipientRoles={['owner', 'manager']}
@@ -161,7 +188,7 @@ describe('Adds, deletes, and updates notification actions', function () {
     });
   });
 
-  it('Removes a Sentry notification action', async function () {
+  it('Removes a Sentry notification action', async () => {
     const mockDELETE = MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/notifications/actions/${notificationActions[0]!.id}/`,
       method: 'DELETE',
@@ -169,7 +196,6 @@ describe('Adds, deletes, and updates notification actions', function () {
     });
     render(
       <NotificationActionManager
-        updateAlertCount={jest.fn()}
         actions={[notificationActions[0]!]}
         availableActions={availableActions}
         recipientRoles={['owner', 'manager']}
@@ -186,7 +212,7 @@ describe('Adds, deletes, and updates notification actions', function () {
     expect(screen.queryByTestId('sentry_notification-action')).not.toBeInTheDocument();
   });
 
-  it('Adds a Slack action', async function () {
+  it('Adds a Slack action', async () => {
     const mockPOST = MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/notifications/actions/`,
       method: 'POST',
@@ -194,7 +220,6 @@ describe('Adds, deletes, and updates notification actions', function () {
     });
     render(
       <NotificationActionManager
-        updateAlertCount={jest.fn()}
         actions={[]}
         availableActions={availableActions}
         recipientRoles={['owner', 'manager']}
@@ -235,7 +260,7 @@ describe('Adds, deletes, and updates notification actions', function () {
     });
   });
 
-  it('Removes a Slack action', async function () {
+  it('Removes a Slack action', async () => {
     const mockDELETE = MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/notifications/actions/${notificationActions[1]!.id}/`,
       method: 'DELETE',
@@ -243,7 +268,6 @@ describe('Adds, deletes, and updates notification actions', function () {
     });
     render(
       <NotificationActionManager
-        updateAlertCount={jest.fn()}
         actions={[notificationActions[1]!]}
         availableActions={availableActions}
         recipientRoles={['owner', 'manager']}
@@ -260,7 +284,7 @@ describe('Adds, deletes, and updates notification actions', function () {
     expect(screen.queryByTestId('slack-action')).not.toBeInTheDocument();
   });
 
-  it('Edits a Slack action', async function () {
+  it('Edits a Slack action', async () => {
     const mockPUT = MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/notifications/actions/${notificationActions[1]!.id}/`,
       method: 'PUT',
@@ -281,7 +305,6 @@ describe('Adds, deletes, and updates notification actions', function () {
     });
     render(
       <NotificationActionManager
-        updateAlertCount={jest.fn()}
         actions={[notificationActions[1]!]}
         availableActions={availableActions}
         recipientRoles={['owner', 'manager']}
@@ -321,7 +344,7 @@ describe('Adds, deletes, and updates notification actions', function () {
     );
   });
 
-  it('Adds a Pagerduty action', async function () {
+  it('Adds a Pagerduty action', async () => {
     const mockPOST = MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/notifications/actions/`,
       method: 'POST',
@@ -329,7 +352,6 @@ describe('Adds, deletes, and updates notification actions', function () {
     });
     render(
       <NotificationActionManager
-        updateAlertCount={jest.fn()}
         actions={[]}
         availableActions={availableActions}
         recipientRoles={['owner', 'manager']}
@@ -371,7 +393,7 @@ describe('Adds, deletes, and updates notification actions', function () {
     });
   });
 
-  it('Edits a Pagerduty action', async function () {
+  it('Edits a Pagerduty action', async () => {
     const mockPUT = MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/notifications/actions/${notificationActions[2]!.id}/`,
       method: 'PUT',
@@ -392,7 +414,6 @@ describe('Adds, deletes, and updates notification actions', function () {
     });
     render(
       <NotificationActionManager
-        updateAlertCount={jest.fn()}
         actions={[notificationActions[2]!]}
         availableActions={availableActions}
         recipientRoles={['owner', 'manager']}
@@ -426,7 +447,7 @@ describe('Adds, deletes, and updates notification actions', function () {
     );
   });
 
-  it('Adds an Opsgenie action', async function () {
+  it('Adds an Opsgenie action', async () => {
     const mockPOST = MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/notifications/actions/`,
       method: 'POST',
@@ -434,7 +455,6 @@ describe('Adds, deletes, and updates notification actions', function () {
     });
     render(
       <NotificationActionManager
-        updateAlertCount={jest.fn()}
         actions={[]}
         availableActions={availableActions}
         recipientRoles={['owner', 'manager']}
@@ -476,7 +496,7 @@ describe('Adds, deletes, and updates notification actions', function () {
     });
   });
 
-  it('Edits an Opsgenie Action', async function () {
+  it('Edits an Opsgenie Action', async () => {
     const mockPUT = MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/notifications/actions/${notificationActions[3]!.id}/`,
       method: 'PUT',
@@ -497,7 +517,6 @@ describe('Adds, deletes, and updates notification actions', function () {
     });
     render(
       <NotificationActionManager
-        updateAlertCount={jest.fn()}
         actions={[notificationActions[3]!]}
         availableActions={availableActions}
         recipientRoles={['owner', 'manager']}

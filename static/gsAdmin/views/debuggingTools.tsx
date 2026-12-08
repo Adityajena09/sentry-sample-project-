@@ -1,19 +1,21 @@
 import {Fragment, useState} from 'react';
+import {useTheme} from '@emotion/react';
 import styled from '@emotion/styled';
 
-import {addErrorMessage} from 'sentry/actionCreators/indicator';
+import {Tag} from '@sentry/scraps/badge';
+import {Button} from '@sentry/scraps/button';
+import {Input} from '@sentry/scraps/input';
+import {Grid, type GridProps} from '@sentry/scraps/layout';
+import {Table} from '@sentry/scraps/table';
+import {toast} from '@sentry/scraps/toast';
+
 import type {LineChartSeries} from 'sentry/components/charts/lineChart';
 import {LineChart} from 'sentry/components/charts/lineChart';
-import {Tag} from 'sentry/components/core/badge/tag';
-import {Button} from 'sentry/components/core/button';
-import {Input} from 'sentry/components/core/input';
-import {PanelTable} from 'sentry/components/panels/panelTable';
-import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {Group} from 'sentry/types/group';
-import useApi from 'sentry/utils/useApi';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {useApi} from 'sentry/utils/useApi';
 
-import PageHeader from 'admin/components/pageHeader';
+import {PageHeader} from 'admin/components/pageHeader';
 
 const SECOND_TO_MILLISECOND = 1000;
 const MILLISECOND_TO_DAY = SECOND_TO_MILLISECOND * 60 * 60 * 24;
@@ -32,20 +34,23 @@ function IssueOwnerDebbuging() {
   const handleSubmit = async (event: any) => {
     event.preventDefault();
     if (!projectSlug || !stacktracePath) {
-      addErrorMessage(
-        t('Requires the organization slug, the project slug and the stacktrace path.')
+      toast.error(
+        'Requires the organization slug, the project slug and the stacktrace path.'
       );
       return;
     }
 
-    const data = await api.requestPromise(
-      `/organizations/${organizationSlug}/debugging/issue-owners/`,
-      {
-        method: 'GET',
-        query: {projectSlug, stacktracePath},
-      }
-    );
-    setRuleMatches(data);
+    try {
+      const [data] = await api.requestPromise(
+        getApiUrl('/organizations/$organizationIdOrSlug/debugging/issue-owners/', {
+          path: {organizationIdOrSlug: organizationSlug},
+        }),
+        {method: 'GET', query: {projectSlug, stacktracePath}, includeAllArgs: true}
+      );
+      setRuleMatches(data);
+    } catch {
+      toast.error('Failed to fetch matching Issue Owner rules.');
+    }
   };
 
   return (
@@ -84,22 +89,32 @@ function IssueOwnerDebbuging() {
             minLength={1}
             placeholder="/src/sentry/integrations/github/webhook.py"
           />
-          <Button priority="primary" type="submit">
+          <Button variant="primary" type="submit">
             Submit
           </Button>
         </SearchContainer>
       </form>
-      <PanelTable headers={['Type', 'Rule']} isEmpty={!ruleMatches.length}>
+      <Table
+        header={
+          <Table.HeaderRow>
+            <Table.HeaderCell>Type</Table.HeaderCell>
+            <Table.HeaderCell>Rule</Table.HeaderCell>
+          </Table.HeaderRow>
+        }
+      >
+        {ruleMatches.length === 0 && (
+          <Table.Empty>There are no items to display</Table.Empty>
+        )}
         {ruleMatches.map(({source, rule}, index) => (
-          <Fragment key={rule}>
-            <div>{source}</div>
-            <div>
+          <Table.Row key={rule}>
+            <Table.RowCell>{source}</Table.RowCell>
+            <Table.RowCell gap="md">
               <span>{rule}</span>
-              {!index && <StyledTag type="success">Assigned Rule</StyledTag>}
-            </div>
-          </Fragment>
+              {!index && <StyledTag variant="success">Assigned Rule</StyledTag>}
+            </Table.RowCell>
+          </Table.Row>
         ))}
-      </PanelTable>
+      </Table>
     </Fragment>
   );
 }
@@ -145,6 +160,7 @@ function getHourlyForecasts(
 }
 
 function IssueEscalatingDebugging() {
+  const theme = useTheme();
   const api = useApi();
   const [organizationSlug, setOrganizationSlug] = useState('');
   const [groupId, setGroupId] = useState('');
@@ -153,21 +169,20 @@ function IssueEscalatingDebugging() {
   const handleSubmit = async (event: any) => {
     event.preventDefault();
     if (!groupId) {
-      addErrorMessage('Requires the group id.');
+      toast.error('Requires the group id.');
       return;
     }
 
     const expand = ['forecast'];
     const data: IssueDetailsResponse = await api.requestPromise(
-      `/organizations/${organizationSlug}/issues/${groupId}/`,
-      {
-        method: 'GET',
-        query: {expand},
-      }
+      getApiUrl('/organizations/$organizationIdOrSlug/issues/$issueId/', {
+        path: {organizationIdOrSlug: organizationSlug, issueId: groupId},
+      }),
+      {method: 'GET', query: {expand}}
     );
 
-    const forecast: Forecast = data.forecast;
-    const hourlyCount: Array<[number, number]> = data.stats['24h']!;
+    const forecast = data.forecast;
+    const hourlyCount = data.stats['24h']!;
 
     if (forecast && forecast.data.length > 0) {
       const timestamps = hourlyCount.map(
@@ -219,7 +234,7 @@ function IssueEscalatingDebugging() {
             minLength={1}
             placeholder="1"
           />
-          <Button priority="primary" type="submit">
+          <Button variant="primary" type="submit">
             Submit
           </Button>
         </SearchContainer>
@@ -227,11 +242,9 @@ function IssueEscalatingDebugging() {
       <LineChart
         height={300}
         series={hourlySeries}
-        grid={{left: space(4), right: space(4)}}
+        grid={{left: theme.space['3xl'], right: theme.space['3xl']}}
         showTimeInTooltip
-        xAxis={{
-          show: hourlySeries.length > 0,
-        }}
+        xAxis={{show: hourlySeries.length > 0}}
         legend={{
           show: true,
           orient: 'horizontal',
@@ -245,7 +258,7 @@ function IssueEscalatingDebugging() {
   );
 }
 
-function DebuggingTools() {
+export function DebuggingTools() {
   return (
     <div>
       <PageHeader title="Debug Tools" />
@@ -257,16 +270,19 @@ function DebuggingTools() {
   );
 }
 
-export const SearchContainer = styled('div')`
-  display: grid;
-  grid-template-rows: 1fr;
-  grid-template-columns: repeat(2, 1fr 2fr) 1fr 5fr 1fr;
-  gap: ${space(3)};
-  padding: ${space(1.5)};
-  align-items: center;
-`;
+export function SearchContainer(props: GridProps) {
+  return (
+    <Grid
+      align="center"
+      padding="lg"
+      gap="2xl"
+      columns="repeat(2, 1fr 2fr) 1fr 5fr 1fr"
+      rows="1fr"
+      {...props}
+    />
+  );
+}
 
 const StyledTag = styled(Tag)`
-  padding: 0 ${space(4)};
+  padding: 0 ${p => p.theme.space['3xl']};
 `;
-export default DebuggingTools;

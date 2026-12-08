@@ -1,12 +1,13 @@
 import type {ReactElement} from 'react';
+import {useQuery} from '@tanstack/react-query';
 
 import type {Organization} from 'sentry/types/organization';
-import {useApiQuery} from 'sentry/utils/queryClient';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
 
 import type {Plan, PreviewData, Subscription} from 'getsentry/types';
 
 import type {Reservations} from './types';
-import useUpgradeNowParams from './useUpgradeNowParams';
+import {useUpgradeNowParams} from './useUpgradeNowParams';
 
 type Result =
   | {
@@ -38,7 +39,7 @@ type Props = {
   enabled?: boolean;
 };
 
-export default function usePreviewData({
+export function usePreviewData({
   organization,
   subscription,
   enabled = true,
@@ -54,22 +55,17 @@ export default function usePreviewData({
     isPending,
     isError,
     data: previewData,
-  } = useApiQuery<PreviewData>(
-    [
-      `/customers/${organization.slug}/subscription/preview/`,
+  } = useQuery({
+    ...apiOptions.as<PreviewData>()(
+      '/customers/$organizationIdOrSlug/subscription/preview/',
       {
-        query: {
-          ...reservations,
-          plan: plan?.id,
-          referrer: 'replay-am2-update-modal',
-        },
-      },
-    ],
-    {
-      staleTime: 0,
-      enabled: !!plan && !!reservations && hasBillingAccess && enabled,
-    }
-  );
+        path: {organizationIdOrSlug: organization.slug},
+        query: {...reservations, plan: plan?.id, referrer: 'replay-am2-update-modal'},
+        staleTime: 0,
+      }
+    ),
+    enabled: !!plan && !!reservations && hasBillingAccess && enabled,
+  });
 
   if (isError) {
     return {
@@ -91,11 +87,5 @@ export default function usePreviewData({
     };
   }
 
-  return {
-    loading: false,
-    error: false,
-    plan,
-    previewData,
-    reservations,
-  };
+  return {loading: false, error: false, plan, previewData, reservations};
 }

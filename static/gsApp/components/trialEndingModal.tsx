@@ -1,30 +1,28 @@
 import {Fragment} from 'react';
 import {css} from '@emotion/react';
 import styled from '@emotion/styled';
+import {IconBusiness} from '@sentry/icons/business';
+import {IconWarning} from '@sentry/icons/warning';
 
-import type {ModalRenderProps} from 'sentry/actionCreators/modal';
-import {Button} from 'sentry/components/core/button';
-import ExternalLink from 'sentry/components/links/externalLink';
-import {IconBusiness, IconWarning} from 'sentry/icons';
+import {Button} from '@sentry/scraps/button';
+import {ExternalLink} from '@sentry/scraps/link';
+import type {ModalRenderProps} from '@sentry/scraps/modal';
+
 import {t, tct, tn} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {Organization} from 'sentry/types/organization';
 
-import UpgradeOrTrialButton from 'getsentry/components/upgradeOrTrialButton';
-import withSubscription from 'getsentry/components/withSubscription';
-import type {Subscription} from 'getsentry/types';
-import {displayPlanName, getTrialDaysLeft, isTrialPlan} from 'getsentry/utils/billing';
-import trackGetsentryAnalytics from 'getsentry/utils/trackGetsentryAnalytics';
+import {SubscriptionLoadingFallback} from 'getsentry/components/subscriptionLoadingFallback';
+import {UpgradeOrTrialButton} from 'getsentry/components/upgradeOrTrialButton';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
+import {displayPlanName, getTrialDaysLeft} from 'getsentry/utils/billing';
+import {trackGetsentryAnalytics} from 'getsentry/utils/trackGetsentryAnalytics';
 
-type Props = Pick<ModalRenderProps, 'closeModal'> & {
-  organization: Organization;
-  subscription: Subscription;
-};
+type Props = Pick<ModalRenderProps, 'closeModal'> & {organization: Organization};
 
 function WarningItem(text: string, index: number) {
   return (
     <Fragment key={index}>
-      <IconWarning size="sm" color="yellow300" />
+      <IconWarning size="sm" variant="warning" />
       {text}
     </Fragment>
   );
@@ -33,13 +31,19 @@ function WarningItem(text: string, index: number) {
 function UpgradeItem(text: string, index: number) {
   return (
     <Fragment key={index}>
-      <IconBusiness size="sm" gradient />
+      <IconBusiness size="sm" />
       {text}
     </Fragment>
   );
 }
 
-function TrialEndingModal({organization, subscription, closeModal}: Props) {
+export default function TrialEndingModal({organization, closeModal}: Props) {
+  const subscription = useSubscription({organization});
+
+  if (!subscription) {
+    return <SubscriptionLoadingFallback organization={organization} />;
+  }
+
   const daysLeft = getTrialDaysLeft(subscription);
 
   if (daysLeft < 0) {
@@ -47,7 +51,7 @@ function TrialEndingModal({organization, subscription, closeModal}: Props) {
   }
 
   // not a trial coming from a paid plan (ex: am1_team)
-  const isFreePlanTrial = isTrialPlan(subscription.plan);
+  const isFreePlanTrial = subscription.onTrialPlan;
 
   const returnPlan = t(
     '%s Plan',
@@ -99,7 +103,7 @@ function TrialEndingModal({organization, subscription, closeModal}: Props) {
             <Bullets>{leftColumnItems.map(WarningItem)}</Bullets>
 
             <Button
-              priority="default"
+              variant="secondary"
               onClick={() => {
                 trackGetsentryAnalytics('trial_ended_notice.dismissed_understood', {
                   organization,
@@ -139,10 +143,10 @@ function TrialEndingModal({organization, subscription, closeModal}: Props) {
 }
 
 const TrialEndInfo = styled('div')`
-  padding: ${space(3)} 0;
+  padding: ${p => p.theme.space['2xl']} 0;
 
   p {
-    font-size: ${p => p.theme.fontSizeLarge};
+    font-size: ${p => p.theme.font.size.lg};
     margin: 0;
   }
 
@@ -153,19 +157,19 @@ const TrialEndInfo = styled('div')`
 
 const PathWrapper = styled('div')`
   display: grid;
-  margin: 0 -${space(4)} -${space(4)};
+  margin: 0 -${p => p.theme.space['3xl']} -${p => p.theme.space['3xl']};
   grid-template-columns: 1fr 1fr;
-  border-top: 1px solid ${p => p.theme.gray200};
+  border-top: 1px solid ${p => p.theme.colors.gray200};
 `;
 
 const PathContainer = styled('div')`
-  padding: ${space(4)};
+  padding: ${p => p.theme.space['3xl']};
   display: grid;
   grid-auto-rows: max-content;
-  gap: ${space(1.5)};
+  gap: ${p => p.theme.space.lg};
 
   &:first-of-type {
-    border-right: 1px solid ${p => p.theme.gray200};
+    border-right: 1px solid ${p => p.theme.colors.gray200};
   }
 `;
 
@@ -173,10 +177,10 @@ const Bullets = styled('div')`
   display: grid;
   grid-template-columns: max-content 1fr;
   grid-auto-rows: max-content;
-  gap: ${space(1)} ${space(1.5)};
+  gap: ${p => p.theme.space.md} ${p => p.theme.space.lg};
   align-items: center;
-  font-size: ${p => p.theme.fontSizeMedium};
-  margin-bottom: ${space(1)};
+  font-size: ${p => p.theme.font.size.md};
+  margin-bottom: ${p => p.theme.space.md};
 `;
 
 const PathHeading = styled('h5')`
@@ -185,7 +189,7 @@ const PathHeading = styled('h5')`
 `;
 
 const OtherPlanDetails = styled('div')`
-  font-size: ${p => p.theme.fontSizeSmall};
+  font-size: ${p => p.theme.font.size.sm};
   line-height: 1.5;
 `;
 
@@ -193,5 +197,3 @@ export const modalCss = css`
   width: 100%;
   max-width: 680px;
 `;
-
-export default withSubscription(TrialEndingModal);

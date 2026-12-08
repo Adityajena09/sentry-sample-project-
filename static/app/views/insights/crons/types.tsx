@@ -1,6 +1,7 @@
+import type {TextProps} from '@sentry/scraps/text';
+
 import type {Actor, ObjectStatus} from 'sentry/types/core';
 import type {Project} from 'sentry/types/project';
-import type {ColorOrAlias} from 'sentry/utils/theme';
 
 /**
  * Some old monitor configurations do NOT have a schedule_type
@@ -65,13 +66,15 @@ interface BaseConfig {
 /**
  * The configuration object used when the schedule is a CRONTAB
  */
-export interface CrontabConfig extends BaseConfig {
+interface CrontabConfig extends BaseConfig {
   /**
    * The crontab schedule
    */
   schedule: string;
   schedule_type: ScheduleType.CRONTAB | LegacyDefaultSchedule;
 }
+
+export type MonitorIntervalUnit = 'year' | 'month' | 'week' | 'day' | 'hour' | 'minute';
 
 /**
  * The configuration object used when the schedule is an INTERVAL
@@ -80,21 +83,18 @@ export interface IntervalConfig extends BaseConfig {
   /**
    * The interval style schedule
    */
-  schedule: [
-    value: number,
-    interval: 'year' | 'month' | 'week' | 'day' | 'hour' | 'minute',
-  ];
+  schedule: [value: number, interval: MonitorIntervalUnit];
   schedule_type: ScheduleType.INTERVAL;
 }
 
 export type MonitorConfig = CrontabConfig | IntervalConfig;
 
-export interface MonitorEnvBrokenDetection {
+interface MonitorEnvBrokenDetection {
   environmentMutedTimestamp: string;
   userNotifiedTimestamp: string;
 }
 
-export interface MonitorIncident {
+interface MonitorIncident {
   brokenNotice: MonitorEnvBrokenDetection | null;
   resolvingTimestamp: string;
   startingTimestamp: string;
@@ -117,47 +117,53 @@ export interface Monitor {
   environments: MonitorEnvironment[];
   id: string;
   isMuted: boolean;
+  isUpserting: boolean;
   name: string;
   owner: Actor;
   project: Project;
   slug: string;
   status: ObjectStatus;
-  alertRule?: {
-    targets: Array<{
-      targetIdentifier: number;
-      targetType: 'Member' | 'Team';
-    }>;
-    environment?: string;
-  };
-}
-
-export interface MonitorStat {
-  duration: number;
-  error: number;
-  missed: number;
-  ok: number;
-  timeout: number;
-  ts: number;
 }
 
 export interface CheckIn {
   /**
-   * Date the opening check-in was sent
+   * Date the opening check-in was received.
+   */
+  dateAdded: string;
+  /**
+   * Represents the "clock time" that this check in was recorded at. Since the
+   * stream of check-ins is processed within the context of a clock that only
+   * moves forward as we process kafka messages, this time represents the time
+   * at which we processed this check-in, in relation to all other tasks (such
+   * as detecting misses)
+   */
+  dateClock: string;
+  /**
+   * Date the check-in was first processed. The real wall-clock time of when
+   * the check-n was created.
    */
   dateCreated: string;
   /**
+   * Date that the opening in-progress check-in was received
+   */
+  dateInProgress: string | null;
+  /**
+   * Date that the most recent update to this check-in was received.
+   */
+  dateUpdated: string | null;
+  /**
    * Duration (in milliseconds)
    */
-  duration: number;
+  duration: number | null;
   /**
    * environment the check-in was sent to
    */
   environment: string;
   /**
-   * What was the monitors nextCheckIn value when this check-in occured, this
-   * is when we expected the check-in to happen.
+   * What was the monitors nextCheckIn value when this check-in occurred, this
+   * is when we expected the check-in to happen. May be null for the very first check-in.
    */
-  expectedTime: string;
+  expectedTime: string | null;
   /**
    * Check-in GUID
    */
@@ -194,8 +200,8 @@ export type MonitorBucket = [timestamp: number, envData: MonitorBucketEnvMapping
  * timeline view
  */
 export interface StatusNotice {
-  color: ColorOrAlias;
   icon: React.ReactNode;
+  variant: TextProps<any>['variant'];
   label?: React.ReactNode;
 }
 
@@ -301,3 +307,13 @@ export interface CheckinProcessingError {
   errors: ProcessingError[];
   id: string;
 }
+
+export type CheckInCellKey =
+  | 'status'
+  | 'started'
+  | 'completed'
+  | 'duration'
+  | 'checkInId'
+  | 'issues'
+  | 'environment'
+  | 'expectedAt';

@@ -1,103 +1,251 @@
+import hashlib
 import logging
-from collections.abc import Mapping
+import zlib
+from typing import Any, NoReturn, cast
 
 import sentry_sdk
-from arroyo.backends.kafka.consumer import KafkaPayload
-from arroyo.processing.strategies import RunTask, RunTaskInThreads
-from arroyo.processing.strategies.abstract import ProcessingStrategy, ProcessingStrategyFactory
-from arroyo.processing.strategies.commit import CommitOffsets
-from arroyo.types import Commit, FilteredPayload, Message, Partition
-from django.conf import settings
+from sentry_kafka_schemas.codecs import Codec, ValidationError
+from sentry_kafka_schemas.schema_types.ingest_replay_recordings_v1 import ReplayRecording
+from sentry_sdk import set_tag, traces
 
-from sentry.filestore.gcs import GCS_RETRYABLE_ERRORS
+from sentry import options
+from sentry.conf.types.kafka_definition import Topic, get_topic_codec
 from sentry.replays.usecases.ingest import (
-    DropSilently,
-    ProcessedRecordingMessage,
+    DropEvent,
+    Event,
+    ProcessedEvent,
     commit_recording_message,
-    parse_recording_message,
-    process_recording_message,
+    process_recording_event,
     track_recording_metadata,
 )
+from sentry.replays.usecases.ingest.types import ProcessorContext
+from sentry.services.filestore.gcs import is_replay_gcs_retryable_error
+from sentry.utils import json, metrics
+from sentry.utils.sdk import sdk_logger
+
+RECORDINGS_CODEC: Codec[ReplayRecording] = get_topic_codec(Topic.INGEST_REPLAYS_RECORDINGS)
 
 logger = logging.getLogger(__name__)
 
+# Enough to tell what sits in the header slot (a zlib stream, JSON, or garbage) without logging
+# recording contents. The hash correlates reports of the same payload.
+INVALID_RECORDING_LOG_PREFIX_BYTES = 64
 
-class ProcessReplayRecordingStrategyFactory(ProcessingStrategyFactory[KafkaPayload]):
-    def __init__(
-        self,
-        input_block_size: int | None,
-        max_batch_size: int,
-        max_batch_time: int,
-        num_processes: int,
-        output_block_size: int | None,
-        num_threads: int = 4,  # Defaults to 4 for self-hosted.
-        force_synchronous: bool = False,  # Force synchronous runner (only used in test suite).
-        max_pending_futures: int = 48,
-    ) -> None:
-        # For information on configuring this consumer refer to this page:
-        #   https://getsentry.github.io/arroyo/strategies/run_task_with_multiprocessing.html
-        self.input_block_size = input_block_size
-        self.max_batch_size = max_batch_size
-        self.max_batch_time = max_batch_time
-        self.num_processes = num_processes
-        self.num_threads = num_threads
-        self.output_block_size = output_block_size
-        self.force_synchronous = force_synchronous
-        self.max_pending_futures = max_pending_futures
 
-    def create_with_partitions(
-        self,
-        commit: Commit,
-        partitions: Mapping[Partition, int],
-    ) -> ProcessingStrategy[KafkaPayload]:
-        return RunTask(
-            function=process_message,
-            next_step=RunTaskInThreads(
-                processing_function=commit_message,
-                concurrency=self.num_threads,
-                max_pending_futures=self.max_pending_futures,
-                next_step=CommitOffsets(commit),
-            ),
+class DropSilently(Exception):
+    pass
+
+
+class InvalidRecording(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+# Processing Task
+
+
+@traces.trace
+def process_message(message: bytes) -> ProcessedEvent | None:
+    try:
+        recording_event = parse_recording_event(message)
+        set_tag("org_id", recording_event["context"]["org_id"])
+        sentry_sdk.set_attribute("org_id", recording_event["context"]["org_id"])
+        set_tag("project_id", recording_event["context"]["project_id"])
+        sentry_sdk.set_attribute("project_id", recording_event["context"]["project_id"])
+        return process_recording_event(
+            recording_event,
+            use_new_recording_parser=options.get("replay.consumer.msgspec_recording_parser"),
         )
+    except DropSilently:
+        return None
+    except Exception:
+        logger.exception("Failed to process replay recording message.")
+        return None
 
 
-def process_message(message: Message[KafkaPayload]) -> ProcessedRecordingMessage | FilteredPayload:
-    with sentry_sdk.start_transaction(
-        name="replays.consumer.recording_buffered.process_message",
-        op="replays.consumer.recording_buffered.process_message",
-        custom_sampling_context={
-            "sample_rate": getattr(settings, "SENTRY_REPLAY_RECORDINGS_CONSUMER_APM_SAMPLING", 0)
+@traces.trace
+def parse_recording_event(message: bytes) -> Event:
+    recording = parse_request_message(message)
+    try:
+        segment_id, payload = parse_headers(cast(bytes, recording["payload"]))
+        compressed, decompressed = decompress_segment(
+            payload, max_size=options.get("replay.consumer.max-segment-decompressed-size")
+        )
+    except InvalidRecording as exc:
+        _report_invalid_recording(recording, exc.reason)
+        raise DropSilently() from exc
+
+    replay_event_json = recording.get("replay_event")
+    if replay_event_json:
+        replay_event = json.loads(cast(bytes, replay_event_json))
+    else:
+        # Check if any events are not present in the pipeline. We need
+        # to know because we want to write to Snuba from here soon.
+        metrics.incr("sentry.replays.consumer.recording.missing-replay-event")
+        replay_event = None
+
+    replay_video_raw = recording.get("replay_video")
+    if replay_video_raw is not None:
+        replay_video = cast(bytes, replay_video_raw)
+    else:
+        replay_video = None
+
+    relay_snuba_publish_disabled = recording.get("relay_snuba_publish_disabled", False)
+
+    # No matter what value we receive "True" is the only value that can influence our behavior.
+    # Otherwise we default to "False" which means our consumer does nothing. Its only when Relay
+    # reports that it has disabled itself that we publish to the Snuba consumer. Any other value
+    # is invalid and means we should _not_ publish to Snuba.
+    if relay_snuba_publish_disabled is not True:
+        relay_snuba_publish_disabled = False
+
+    return {
+        "context": {
+            "key_id": recording.get("key_id"),
+            "org_id": recording["org_id"],
+            "project_id": recording["project_id"],
+            "received": recording["received"],
+            "replay_id": recording["replay_id"],
+            "retention_days": recording["retention_days"],
+            "segment_id": segment_id,
+            "should_publish_replay_event": relay_snuba_publish_disabled,
         },
-    ):
-        try:
-            return process_recording_message(parse_recording_message(message.payload.value))
-        except DropSilently:
-            return FilteredPayload()
-        except Exception:
-            logger.exception("Failed to process replay recording message.")
-            return FilteredPayload()
+        "payload_compressed": compressed,
+        "payload": decompressed,
+        "replay_event": replay_event,
+        "replay_video": replay_video,
+    }
 
 
-def commit_message(message: Message[ProcessedRecordingMessage]) -> None:
-    isolation_scope = sentry_sdk.Scope.get_isolation_scope().fork()
-    with sentry_sdk.scope.use_isolation_scope(isolation_scope):
-        with sentry_sdk.start_transaction(
-            name="replays.consumer.recording_buffered.commit_message",
-            op="replays.consumer.recording_buffered.commit_message",
-            custom_sampling_context={
-                "sample_rate": getattr(
-                    settings, "SENTRY_REPLAY_RECORDINGS_CONSUMER_APM_SAMPLING", 0
-                )
-            },
-        ):
-            try:
-                commit_recording_message(message.payload)
-                track_recording_metadata(message.payload)
-                return None
-            except GCS_RETRYABLE_ERRORS:
-                raise
-            except DropSilently:
-                return None
-            except Exception:
-                logger.exception("Failed to commit replay recording message.")
-                return None
+@traces.trace
+def parse_request_message(message: bytes) -> ReplayRecording:
+    try:
+        return RECORDINGS_CODEC.decode(message)
+    except ValidationError:
+        logger.exception("Could not decode recording message.")
+        raise DropSilently()
+
+
+@traces.trace
+def decompress_segment(segment: bytes, max_size: int) -> tuple[bytes, bytes]:
+    """Return the compressed and decompressed forms of a recording segment.
+
+    Decompression is bounded by `max_size` bytes. Stored segments are inflated again on every
+    read, so a segment with an implausible compression ratio is a durable, repeatable cost on
+    the read path -- we drop it here rather than persist it.
+    """
+    try:
+        # Ask for one byte past the limit so an oversized segment is detectable without ever
+        # materializing more than `max_size + 1` bytes.
+        decompressor = zlib.decompressobj()
+        decompressed = decompressor.decompress(segment, max_size + 1)
+
+        # The incremental API returns partial output where `zlib.decompress` raised on a
+        # truncated stream. Normalize so malformed bodies take the branch below.
+        if not decompressor.eof and not decompressor.unconsumed_tail:
+            raise zlib.error("incomplete or truncated stream")
+    except zlib.error:
+        if segment and segment[0] == ord("["):
+            if len(segment) > max_size:
+                _drop_oversized_segment(len(segment), max_size)
+            return (zlib.compress(segment), segment)
+        else:
+            raise InvalidRecording("invalid_body")
+
+    if len(decompressed) > max_size:
+        _drop_oversized_segment(len(segment), max_size)
+
+    return (segment, decompressed)
+
+
+def _drop_oversized_segment(compressed_size: int, max_size: int) -> NoReturn:
+    metrics.incr("replays.consumer.recording.oversized_segment")
+    logger.warning(
+        "Dropped a recording segment which decompressed past the size limit.",
+        extra={"compressed_size": compressed_size, "max_size": max_size},
+    )
+    raise DropSilently()
+
+
+@traces.trace
+def parse_headers(recording: bytes) -> tuple[int, bytes]:
+    # Malformed headers are client data we can't recover, not a bug in this consumer, so
+    # they're counted, logged, and dropped rather than reported as errors.
+    try:
+        recording_headers_json, recording_segment = recording.split(b"\n", 1)
+    except ValueError:
+        raise InvalidRecording("missing_headers")
+
+    try:
+        headers = json.loads(recording_headers_json)
+    except ValueError:  # Includes UnicodeDecodeError, e.g. compressed bytes in the header.
+        raise InvalidRecording("invalid_headers_json")
+
+    try:
+        return int(headers["segment_id"]), recording_segment
+    except (KeyError, TypeError, ValueError):
+        raise InvalidRecording("invalid_segment_id")
+
+
+def _report_invalid_recording(recording: ReplayRecording, reason: str) -> None:
+    sentry_sdk.metrics.count("replays.consumer.recording.invalid", 1, attributes={"reason": reason})
+
+    payload = cast(bytes, recording["payload"])
+    sdk_logger.warning(
+        "replays.consumer.recording.invalid",
+        attributes={
+            "reason": reason,
+            "org_id": recording["org_id"],
+            "project_id": recording["project_id"],
+            "key_id": recording.get("key_id"),
+            "replay_id": recording["replay_id"],
+            "payload_size": len(payload),
+            "payload_prefix": payload[:INVALID_RECORDING_LOG_PREFIX_BYTES].hex(),
+            "payload_sha256": hashlib.sha256(payload).hexdigest(),
+            **_replay_event_attributes(cast(bytes | None, recording.get("replay_event"))),
+        },
+    )
+
+
+def _replay_event_attributes(replay_event_json: bytes | None) -> dict[str, Any]:
+    if not replay_event_json:
+        return {}
+    try:
+        replay_event = json.loads(replay_event_json)
+    except ValueError:
+        return {}
+    if not isinstance(replay_event, dict):
+        return {}
+
+    contexts = replay_event.get("contexts")
+    contexts = contexts if isinstance(contexts, dict) else {}
+    sdk = replay_event.get("sdk")
+    sdk = sdk if isinstance(sdk, dict) else {}
+    return {
+        "sdk_name": sdk.get("name"),
+        "sdk_version": sdk.get("version"),
+        "platform": replay_event.get("platform"),
+        "environment": replay_event.get("environment"),
+        "replay_type": replay_event.get("replay_type"),
+        "browser": contexts.get("browser"),
+        "os": contexts.get("os"),
+    }
+
+
+# I/O Task
+
+
+@traces.trace
+def commit_message(message: ProcessedEvent, context: ProcessorContext) -> None:
+    try:
+        commit_recording_message(message, context)
+        track_recording_metadata(message)
+        return None
+    except DropEvent:
+        return None
+    except Exception as e:
+        if is_replay_gcs_retryable_error(e):
+            raise
+        logger.exception("Failed to commit replay recording message.")
+        return None

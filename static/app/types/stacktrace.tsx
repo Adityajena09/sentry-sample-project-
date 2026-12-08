@@ -1,45 +1,22 @@
 import type {Frame} from './event';
 
-export enum StackView {
-  RAW = 'raw',
-  FULL = 'full',
-  APP = 'app',
-}
-
-export enum StackType {
-  ORIGINAL = 'original',
-  MINIFIED = 'minified',
-}
-
-export type StacktraceType = {
-  framesOmitted: any;
+export interface StacktraceType {
+  /**
+   * Omitted segment of frames (start, end)
+   */
+  framesOmitted: [start: number, end: number] | null;
   hasSystemFrames: boolean;
-  registers: Record<string, any> | null;
+  registers: Record<string, string | null> | null;
   frames?: Frame[];
-};
+}
 
-export type RawStacktrace = StacktraceType | null;
+interface MechanismMeta {
+  errno?: {number: number; name?: string};
+  mach_exception?: {code: number; exception: number; subcode: number; name?: string};
+  signal?: {number: number; code?: number; code_name?: string; name?: string};
+}
 
-type MechanismMeta = {
-  errno?: {
-    number: number;
-    name?: string;
-  };
-  mach_exception?: {
-    code: number;
-    exception: number;
-    subcode: number;
-    name?: string;
-  };
-  signal?: {
-    number: number;
-    code?: number;
-    code_name?: string;
-    name?: string;
-  };
-};
-
-export type StackTraceMechanism = {
+export interface StackTraceMechanism {
   handled: boolean;
   type: string;
   data?: Record<PropertyKey, string | unknown[] | Record<PropertyKey, unknown> | Date>;
@@ -51,4 +28,4 @@ export type StackTraceMechanism = {
   parent_id?: number;
   source?: string;
   synthetic?: boolean;
-};
+}

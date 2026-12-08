@@ -1,38 +1,46 @@
 import {Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import styled from '@emotion/styled';
 import partition from 'lodash/partition';
+import {useStore} from 'zustand';
+import {useShallow} from 'zustand/react/shallow';
 
-import {CompactSelect} from 'sentry/components/core/compactSelect';
-import useDrawer from 'sentry/components/globalDrawer';
-import IdBadge from 'sentry/components/idBadge';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
+import {CompactSelect} from '@sentry/scraps/compactSelect';
+import {useDrawer} from '@sentry/scraps/drawer';
+import {Stack, Container} from '@sentry/scraps/layout';
+import {OverlayTrigger} from '@sentry/scraps/overlayTrigger';
+import type {SelectValue} from '@sentry/scraps/select';
+
+import {IdBadge} from 'sentry/components/idBadge';
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {DeprecatedPlatformInfo} from 'sentry/components/onboarding/gettingStartedDoc/deprecatedPlatformInfo';
+import {OnboardingCopyMarkdownButton} from 'sentry/components/onboarding/gettingStartedDoc/onboardingCopyMarkdownButton';
+import {TabSelectionScope} from 'sentry/components/onboarding/gettingStartedDoc/selectedCodeTabContext';
 import {Step} from 'sentry/components/onboarding/gettingStartedDoc/step';
 import {
   DocsPageLocation,
+  ProductSolution,
   type DocsParams,
 } from 'sentry/components/onboarding/gettingStartedDoc/types';
-import {ProductSolution} from 'sentry/components/onboarding/gettingStartedDoc/types';
+import {useSourcePackageRegistries} from 'sentry/components/onboarding/gettingStartedDoc/useSourcePackageRegistries';
 import {useLoadGettingStarted} from 'sentry/components/onboarding/gettingStartedDoc/utils/useLoadGettingStarted';
-import {TaskSidebar} from 'sentry/components/sidebar/taskSidebar';
-import type {CommonSidebarProps} from 'sentry/components/sidebar/types';
-import {SidebarPanelKey} from 'sentry/components/sidebar/types';
-import {ALL_ACCESS_PROJECTS} from 'sentry/constants/pageFilters';
-import platforms from 'sentry/data/platforms';
+import {ALL_ACCESS_PROJECTS} from 'sentry/components/pageFilters/constants';
+import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
+import {allPlatforms as platforms} from 'sentry/data/platforms';
 import {t} from 'sentry/locale';
-import ConfigStore from 'sentry/stores/configStore';
-import SidebarPanelStore from 'sentry/stores/sidebarPanelStore';
-import {useLegacyStore} from 'sentry/stores/useLegacyStore';
-import {space} from 'sentry/styles/space';
-import type {SelectValue} from 'sentry/types/core';
+import {ConfigStore} from 'sentry/stores/configStore';
+import {
+  OnboardingDrawerKey,
+  OnboardingDrawerStore,
+  useIsOnboardingDrawerOpen,
+} from 'sentry/stores/onboardingDrawerStore';
 import type {Organization} from 'sentry/types/organization';
 import type {PlatformIntegration, Project} from 'sentry/types/project';
 import {trackAnalytics} from 'sentry/utils/analytics';
 import {getDocsPlatformSDKForPlatform} from 'sentry/utils/profiling/platforms';
-import useApi from 'sentry/utils/useApi';
-import useOrganization from 'sentry/utils/useOrganization';
-import usePageFilters from 'sentry/utils/usePageFilters';
-import useProjects from 'sentry/utils/useProjects';
+import {useApi} from 'sentry/utils/useApi';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useProjects} from 'sentry/utils/useProjects';
 
 function splitProjectsByProfilingSupport(projects: Project[]): {
   supported: Project[];
@@ -53,8 +61,7 @@ const PROFILING_ONBOARDING_STEPS = [
 
 export function useProfilingOnboardingDrawer() {
   const organization = useOrganization();
-  const currentPanel = useLegacyStore(SidebarPanelStore);
-  const isActive = currentPanel === SidebarPanelKey.PROFILING_ONBOARDING;
+  const isActive = useIsOnboardingDrawerOpen(OnboardingDrawerKey.PROFILING_ONBOARDING);
   const hasProjectAccess = organization.access.includes('project:read');
   const initialPathname = useRef<string | null>(null);
 
@@ -78,36 +85,11 @@ export function useProfilingOnboardingDrawer() {
 function DrawerContent() {
   useLayoutEffect(() => {
     return () => {
-      SidebarPanelStore.hidePanel();
+      OnboardingDrawerStore.close();
     };
   }, []);
 
   return <SidebarContent />;
-}
-
-/**
- * @deprecated Use useProfilingOnboardingDrawer instead.
- */
-export function LegacyProfilingOnboardingSidebar(props: CommonSidebarProps) {
-  if (props.currentPanel !== SidebarPanelKey.PROFILING_ONBOARDING) {
-    return null;
-  }
-
-  return <ProfilingOnboarding {...props} />;
-}
-
-function ProfilingOnboarding(props: CommonSidebarProps) {
-  return (
-    <TaskSidebar
-      orientation={props.orientation}
-      collapsed={props.collapsed}
-      hidePanel={() => {
-        props.hidePanel();
-      }}
-    >
-      <SidebarContent />
-    </TaskSidebar>
-  );
 }
 
 function SidebarContent() {
@@ -139,6 +121,7 @@ function SidebarContent() {
     // we'll only ever select an unsupportedProject if they do not have a supported project in their organization
     if (supportedProjects.length === 0 && unsupportedProjects.length > 0) {
       if (pageFilters.selection.projects[0] === ALL_ACCESS_PROJECTS) {
+        // oxlint-disable-next-line react/set-state-in-effect
         setCurrentProject(unsupportedProjects[0]);
         return;
       }
@@ -209,14 +192,8 @@ function SidebarContent() {
       }
     );
     return [
-      {
-        label: t('Supported'),
-        options: supportedProjectItems,
-      },
-      {
-        label: t('Unsupported'),
-        options: unsupportedProjectItems,
-      },
+      {label: t('Supported'), options: supportedProjectItems},
+      {label: t('Unsupported'), options: unsupportedProjectItems},
     ];
   }, [supportedProjects, unsupportedProjects]);
 
@@ -226,7 +203,7 @@ function SidebarContent() {
 
   return (
     <Fragment>
-      <Content>
+      <Stack padding="xl" gap="md">
         <Heading>{t('Profile Code')}</Heading>
         <div
           onClick={e => {
@@ -238,21 +215,22 @@ function SidebarContent() {
           }}
         >
           <CompactSelect
-            triggerLabel={
-              currentProject ? (
-                <StyledIdBadge
-                  project={currentProject}
-                  avatarSize={16}
-                  hideOverflow
-                  disableLink
-                />
-              ) : (
-                t('Select a project')
-              )
-            }
             value={currentProject?.id}
             onChange={opt => setCurrentProject(projects.find(p => p.id === opt.value))}
-            triggerProps={{'aria-label': currentProject?.slug}}
+            trigger={triggerProps => (
+              <OverlayTrigger.Button {...triggerProps} aria-label={currentProject?.slug}>
+                {currentProject ? (
+                  <StyledIdBadge
+                    project={currentProject}
+                    avatarSize={16}
+                    hideOverflow
+                    disableLink
+                  />
+                ) : (
+                  t('Select a project')
+                )}
+              </OverlayTrigger.Button>
+            )}
             options={projectSelectOptions}
             position="bottom-end"
           />
@@ -262,11 +240,10 @@ function SidebarContent() {
             activeProductSelection={PROFILING_ONBOARDING_STEPS}
             organization={organization}
             platform={currentPlatform}
-            projectId={currentProject.id}
-            projectSlug={currentProject.slug}
+            project={currentProject}
           />
         ) : null}
-      </Content>
+      </Stack>
     </Fragment>
   );
 }
@@ -275,18 +252,26 @@ interface ProfilingOnboardingContentProps {
   activeProductSelection: ProductSolution[];
   organization: Organization;
   platform: PlatformIntegration;
-  projectId: Project['id'];
-  projectSlug: Project['slug'];
+  project: Project;
 }
 
 function ProfilingOnboardingContent(props: ProfilingOnboardingContentProps) {
   const api = useApi();
+  const organization = useOrganization();
+
   const {isLoading, isError, dsn, docs, refetch, projectKeyId} = useLoadGettingStarted({
     orgSlug: props.organization.slug,
-    projSlug: props.projectSlug,
+    projSlug: props.project.slug,
     platform: props.platform,
   });
-  const {isSelfHosted, urlPrefix} = useLegacyStore(ConfigStore);
+
+  const {isPending: isLoadingRegistry, data: registryData} =
+    useSourcePackageRegistries(organization);
+
+  const {isSelfHosted, urlPrefix} = useStore(
+    ConfigStore,
+    useShallow(state => ({isSelfHosted: state.isSelfHosted, urlPrefix: state.urlPrefix}))
+  );
 
   if (isLoading) {
     return <LoadingIndicator />;
@@ -296,18 +281,9 @@ function ProfilingOnboardingContent(props: ProfilingOnboardingContentProps) {
     return (
       <LoadingError
         message={t(
-          'We encountered an issue while loading the getting started documentation for this platform.'
+          'We encountered an issue while loading Client Keys for this getting started documentation.'
         )}
-      />
-    );
-  }
-
-  if (!docs) {
-    return (
-      <LoadingError
-        message={t(
-          'The getting started documentation for this platform is currently unavailable.'
-        )}
+        onRetry={refetch}
       />
     );
   }
@@ -319,6 +295,20 @@ function ProfilingOnboardingContent(props: ProfilingOnboardingContentProps) {
           'We encountered an issue while loading the DSN for this getting started documentation.'
         )}
         onRetry={refetch}
+      />
+    );
+  }
+
+  if (props.platform.deprecated) {
+    return <DeprecatedPlatformInfo platform={props.platform} dsn={dsn} />;
+  }
+
+  if (!docs) {
+    return (
+      <LoadingError
+        message={t(
+          'The getting started documentation for this platform is currently unavailable.'
+        )}
       />
     );
   }
@@ -340,18 +330,15 @@ function ProfilingOnboardingContent(props: ProfilingOnboardingContentProps) {
     dsn,
     organization: props.organization,
     platformKey: props.platform.id,
-    projectId: props.projectId,
-    projectSlug: props.projectSlug,
+    project: props.project,
+    isLogsSelected: false,
     isFeedbackSelected: false,
+    isMetricsSelected: false,
     isPerformanceSelected: true,
     isProfilingSelected: true,
     isReplaySelected: false,
-    sourcePackageRegistries: {
-      isLoading: false,
-      data: undefined,
-    },
+    sourcePackageRegistries: {isLoading: isLoadingRegistry, data: registryData},
     platformOptions: PROFILING_ONBOARDING_STEPS,
-    newOrg: false,
     feedbackOptions: {},
     /**
      * Page where the docs will be rendered
@@ -370,20 +357,33 @@ function ProfilingOnboardingContent(props: ProfilingOnboardingContentProps) {
   const steps = [...doc.install(docParams), ...doc.configure(docParams)];
 
   return (
-    <Wrapper>
-      {doc.introduction && <Introduction>{doc.introduction(docParams)}</Introduction>}
-      <Steps>
-        {steps.map(step => {
-          return <Step key={step.title ?? step.type} {...step} />;
-        })}
-      </Steps>
-    </Wrapper>
+    <TabSelectionScope>
+      <Container marginTop="xl">
+        {doc.introduction && <Introduction>{doc.introduction(docParams)}</Introduction>}
+        <Steps>
+          {steps.map((step, index) => {
+            return (
+              <Step
+                key={step.title ?? step.type}
+                stepIndex={index}
+                {...step}
+                trailingItems={
+                  index === 0 ? (
+                    <OnboardingCopyMarkdownButton
+                      borderless
+                      steps={steps}
+                      source="profiling_sidebar_onboarding"
+                    />
+                  ) : undefined
+                }
+              />
+            );
+          })}
+        </Steps>
+      </Container>
+    </TabSelectionScope>
   );
 }
-
-const Wrapper = styled('div')`
-  margin-top: ${space(2)};
-`;
 
 const Steps = styled('div')`
   display: flex;
@@ -393,25 +393,18 @@ const Steps = styled('div')`
 
 const Introduction = styled('div')`
   & > p:not(:last-child) {
-    margin-bottom: ${space(2)};
+    margin-bottom: ${p => p.theme.space.xl};
   }
-`;
-
-const Content = styled('div')`
-  padding: ${space(2)};
-  display: flex;
-  flex-direction: column;
-  gap: ${space(1)};
 `;
 
 const Heading = styled('div')`
   display: flex;
-  color: ${p => p.theme.activeText};
-  font-size: ${p => p.theme.fontSizeExtraSmall};
+  color: ${p => p.theme.tokens.interactive.link.accent.rest};
+  font-size: ${p => p.theme.font.size.xs};
   text-transform: uppercase;
-  font-weight: ${p => p.theme.fontWeightBold};
+  font-weight: ${p => p.theme.font.weight.sans.medium};
   line-height: 1;
-  margin-top: ${space(3)};
+  margin-top: ${p => p.theme.space['2xl']};
 `;
 
 const StyledIdBadge = styled(IdBadge)`

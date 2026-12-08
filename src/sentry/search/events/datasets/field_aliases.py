@@ -71,7 +71,11 @@ def get_team_transactions(
     # NOTE: this raw count is not 100% accurate because if it exceeds
     # `MAX_QUERYABLE_TEAM_KEY_TRANSACTIONS`, it will not be reflected
     sentry_sdk.set_tag("team_key_txns.count", count)
+    sentry_sdk.set_attribute("team_key_txns.count", count)
     sentry_sdk.set_tag(
+        "team_key_txns.count.grouped", format_grouped_length(count, [10, 100, 250, 500])
+    )
+    sentry_sdk.set_attribute(
         "team_key_txns.count.grouped", format_grouped_length(count, [10, 100, 250, 500])
     )
     return team_key_transactions
@@ -137,25 +141,6 @@ def resolve_precise_timestamp(timestamp_column: str, ms_column: str, alias: str)
             Function("toUnixTimestamp", [timestamp_column]),
             Function("divide", [ms_column, 1000]),
         ],
-        alias,
-    )
-
-
-def resolve_user_display_alias(builder: BaseQueryBuilder, alias: str) -> SelectType:
-    columns = ["user.email", "user.username", "user.id", "user.ip"]
-    return Function(
-        "coalesce",
-        [Function("nullif", [builder.column(column), ""]) for column in columns],
-        alias,
-    )
-
-
-def resolve_replay_alias(builder: BaseQueryBuilder, alias: str) -> SelectType:
-    # pageload spans have `replayId` while standalone spans have `replay.id`
-    columns = ["replay.id", "replayId"]
-    return Function(
-        "coalesce",
-        [Function("nullif", [builder.column(column), ""]) for column in columns],
         alias,
     )
 

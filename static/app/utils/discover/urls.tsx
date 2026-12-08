@@ -1,17 +1,17 @@
 import * as Sentry from '@sentry/react';
-import type {Location, LocationDescriptorObject} from 'history';
+import type {Location} from 'history';
 
 import type {Organization} from 'sentry/types/organization';
+import {getTimeStampFromTableDateField} from 'sentry/utils/dates';
 import {makeDiscoverPathname} from 'sentry/views/discover/pathnames';
 import type {DomainView} from 'sentry/views/insights/pages/useFilters';
-import type {TraceViewSources} from 'sentry/views/performance/newTraceDetails/traceHeader/breadcrumbs';
-import {getTraceDetailsUrl} from 'sentry/views/performance/traceDetails/utils';
+import {TraceViewSources} from 'sentry/views/performance/traceDetails/traceHeader/traceViewSources';
+import {getTraceDetailsUrl} from 'sentry/views/performance/traceDetails/traceUrl';
+import type {TraceLayoutTabKeys} from 'sentry/views/performance/traceDetails/useTraceLayoutTabs';
 
-import {getTimeStampFromTableDateField} from '../dates';
-import {getTransactionDetailsUrl} from '../performance/urls';
-
+import type {TableDataRow} from './discoverQuery';
 import type {EventData} from './eventView';
-import EventView from './eventView';
+import {EventView} from './eventView';
 
 /**
  * Create a slug that can be used with discover details views
@@ -27,17 +27,14 @@ export function generateEventSlug(eventData: EventData): string {
 /**
  * Create a URL to an event details view.
  */
-export function eventDetailsRoute({
+function eventDetailsRoute({
   eventSlug,
   organization,
 }: {
   eventSlug: string;
   organization: Organization;
 }): string {
-  return makeDiscoverPathname({
-    path: `/${eventSlug}/`,
-    organization,
-  });
+  return makeDiscoverPathname({path: `/${eventSlug}/`, organization});
 }
 
 /**
@@ -48,91 +45,56 @@ export function eventDetailsRoute({
  */
 export function generateLinkToEventInTraceView({
   organization,
-  isHomepage,
   location,
   spanId,
-  projectSlug,
   timestamp,
   traceSlug,
   eventId,
-  transactionName,
   eventView,
   targetId,
-  demo,
   source,
-  type = 'performance',
   view,
+  tab,
 }: {
-  eventId: string | undefined;
   location: Location;
   organization: Organization;
-  projectSlug: string;
-  timestamp: string | number;
+  timestamp: TableDataRow[string];
   traceSlug: string;
-  demo?: string;
+  eventId?: string;
   eventView?: EventView;
-  isHomepage?: boolean;
   source?: TraceViewSources;
   spanId?: string;
+  tab?: TraceLayoutTabKeys;
   // targetId represents the span id of the transaction. It will replace eventId once all links
   // to trace view are updated to use spand ids of transactions instead of event ids.
   targetId?: string;
-  transactionName?: string;
-  type?: 'performance' | 'discover';
   view?: DomainView;
 }) {
   const _eventView = eventView ?? EventView.fromLocation(location);
   const dateSelection = _eventView.normalizeDateSelection(location);
   const normalizedTimestamp = getTimeStampFromTableDateField(timestamp);
-  const eventSlug = generateEventSlug({id: eventId, project: projectSlug});
 
   if (!traceSlug) {
     Sentry.withScope(scope => {
       scope.setExtras({traceSlug, source});
-      scope.setLevel('warning' as any);
+      scope.setLevel('warning');
       Sentry.captureException(new Error('Trace slug is missing'));
     });
   }
 
-  if (organization.features.includes('trace-view-v1')) {
-    return getTraceDetailsUrl({
-      organization,
-      traceSlug,
-      dateSelection,
-      timestamp: normalizedTimestamp,
-      eventId,
-      targetId,
-      spanId,
-      demo,
-      location,
-      source,
-      view,
-    });
-  }
-
-  if (type === 'performance') {
-    return getTransactionDetailsUrl(
-      organization.slug,
-      eventSlug,
-      transactionName,
-      location.query,
-      spanId
-    );
-  }
-
-  const target: LocationDescriptorObject = {
-    pathname: eventDetailsRoute({
-      organization,
-      eventSlug,
-    }),
-    query: {..._eventView.generateQueryStringObject(), homepage: isHomepage},
-  };
-
-  if (spanId) {
-    target.hash = `span-${spanId}`;
-  }
-
-  return target;
+  return getTraceDetailsUrl({
+    organization,
+    traceSlug,
+    dateSelection,
+    timestamp: normalizedTimestamp,
+    eventId,
+    targetId,
+    spanId,
+    location,
+    source,
+    view,
+    tab,
+  });
 }
 
 /**
@@ -142,22 +104,14 @@ export function eventDetailsRouteWithEventView({
   organization,
   eventSlug,
   eventView,
-  isHomepage,
 }: {
   eventSlug: string;
   eventView: EventView;
   organization: Organization;
-  isHomepage?: boolean;
 }) {
-  const pathname = eventDetailsRoute({
-    organization,
-    eventSlug,
-  });
+  const pathname = eventDetailsRoute({organization, eventSlug});
 
-  return {
-    pathname,
-    query: {...eventView.generateQueryStringObject(), homepage: isHomepage},
-  };
+  return {pathname, query: eventView.generateQueryStringObject()};
 }
 
 /**
@@ -166,20 +120,11 @@ export function eventDetailsRouteWithEventView({
  */
 export function getDiscoverLandingUrl(organization: Organization): string {
   if (organization.features.includes('discover-query')) {
-    return makeDiscoverPathname({
-      path: `/homepage/`,
-      organization,
-    });
+    return makeDiscoverPathname({path: '/', organization});
   }
-  return makeDiscoverPathname({
-    path: `/results/`,
-    organization,
-  });
+  return makeDiscoverPathname({path: '/results/', organization});
 }
 
 export function getDiscoverQueriesUrl(organization: Organization): string {
-  return makeDiscoverPathname({
-    path: `/queries/`,
-    organization,
-  });
+  return makeDiscoverPathname({path: '/queries/', organization});
 }

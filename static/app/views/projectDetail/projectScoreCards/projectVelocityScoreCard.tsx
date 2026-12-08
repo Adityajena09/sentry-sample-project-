@@ -1,17 +1,20 @@
+import {useQuery} from '@tanstack/react-query';
+
+import {Button} from '@sentry/scraps/button';
+import {Container} from '@sentry/scraps/layout';
+
 import {shouldFetchPreviousPeriod} from 'sentry/components/charts/utils';
-import {Button} from 'sentry/components/core/button';
-import {normalizeDateTimeParams} from 'sentry/components/organizations/pageFilters/parse';
-import {parseStatsPeriod} from 'sentry/components/timeRangeSelector/utils';
+import {normalizeDateTimeParams} from 'sentry/components/pageFilters/parse';
+import {DEFAULT_STATS_PERIOD} from 'sentry/constants';
 import {t} from 'sentry/locale';
 import type {PageFilters} from 'sentry/types/core';
 import type {Organization} from 'sentry/types/organization';
-import {defined} from 'sentry/utils';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {defined} from 'sentry/utils/defined';
 import {getPeriod} from 'sentry/utils/duration/getPeriod';
-import {useApiQuery} from 'sentry/utils/queryClient';
 import {BigNumberWidgetVisualization} from 'sentry/views/dashboards/widgets/bigNumberWidget/bigNumberWidgetVisualization';
 import {Widget} from 'sentry/views/dashboards/widgets/widget/widget';
-
-import MissingReleasesButtons from '../missingFeatureButtons/missingReleasesButtons';
+import {MissingReleasesButtons} from 'sentry/views/projectDetail/missingFeatureButtons/missingReleasesButtons';
 
 import {ActionWrapper} from './actionWrapper';
 
@@ -26,34 +29,24 @@ const useReleaseCount = (props: Props) => {
   const {projects, environments, datetime} = selection;
   const {period} = datetime;
 
-  const {start: previousStart} = parseStatsPeriod(
-    getPeriod({period, start: undefined, end: undefined}, {shouldDoublePeriod: true})
-      .statsPeriod!
-  );
+  const doubledPeriod = getPeriod(
+    {period, start: undefined, end: undefined},
+    {shouldDoublePeriod: true}
+  ).statsPeriod;
 
-  const {start: previousEnd} = parseStatsPeriod(
-    getPeriod({period, start: undefined, end: undefined}, {shouldDoublePeriod: false})
-      .statsPeriod!
-  );
+  const commonQuery = {environment: environments, project: projects[0], query};
 
-  const commonQuery = {
-    environment: environments,
-    project: projects[0],
-    query,
-  };
-
-  const currentQuery = useApiQuery<Release[]>(
-    [
-      `/organizations/${organization.slug}/releases/stats/`,
+  const currentQuery = useQuery({
+    ...apiOptions.as<Release[]>()(
+      '/organizations/$organizationIdOrSlug/releases/stats/',
       {
-        query: {
-          ...commonQuery,
-          ...normalizeDateTimeParams(datetime),
-        },
-      },
-    ],
-    {staleTime: Infinity, enabled: isEnabled}
-  );
+        path: {organizationIdOrSlug: organization.slug},
+        query: {...commonQuery, ...normalizeDateTimeParams(datetime)},
+        staleTime: Infinity,
+      }
+    ),
+    enabled: isEnabled,
+  });
 
   const isPreviousPeriodEnabled = shouldFetchPreviousPeriod({
     start: datetime.start,
@@ -61,22 +54,21 @@ const useReleaseCount = (props: Props) => {
     period: datetime.period,
   });
 
-  const previousQuery = useApiQuery<Release[]>(
-    [
-      `/organizations/${organization.slug}/releases/stats/`,
+  const previousQuery = useQuery({
+    ...apiOptions.as<Release[]>()(
+      '/organizations/$organizationIdOrSlug/releases/stats/',
       {
+        path: {organizationIdOrSlug: organization.slug},
         query: {
           ...commonQuery,
-          start: previousStart,
-          end: previousEnd,
+          statsPeriodStart: doubledPeriod,
+          statsPeriodEnd: period ?? DEFAULT_STATS_PERIOD,
         },
-      },
-    ],
-    {
-      staleTime: Infinity,
-      enabled: isEnabled && isPreviousPeriodEnabled,
-    }
-  );
+        staleTime: Infinity,
+      }
+    ),
+    enabled: isEnabled && isPreviousPeriodEnabled,
+  });
 
   const allReleases = [...(currentQuery.data ?? []), ...(previousQuery.data ?? [])];
 
@@ -87,22 +79,17 @@ const useReleaseCount = (props: Props) => {
     !previousQuery.error &&
     allReleases.length === 0;
 
-  const allTimeQuery = useApiQuery<Release[]>(
-    [
-      `/organizations/${organization.slug}/releases/stats/`,
+  const allTimeQuery = useQuery({
+    ...apiOptions.as<Release[]>()(
+      '/organizations/$organizationIdOrSlug/releases/stats/',
       {
-        query: {
-          ...commonQuery,
-          statsPeriod: '90d',
-          per_page: 1,
-        },
-      },
-    ],
-    {
-      staleTime: Infinity,
-      enabled: isEnabled && isAllTimePeriodEnabled,
-    }
-  );
+        path: {organizationIdOrSlug: organization.slug},
+        query: {...commonQuery, statsPeriod: '90d', per_page: 1},
+        staleTime: Infinity,
+      }
+    ),
+    enabled: isEnabled && isAllTimePeriodEnabled,
+  });
 
   return {
     data: currentQuery.data,
@@ -128,7 +115,7 @@ type Props = {
   query?: string;
 };
 
-function ProjectVelocityScoreCard(props: Props) {
+export function ProjectVelocityScoreCard(props: Props) {
   const {organization} = props;
 
   const {
@@ -188,7 +175,11 @@ function ProjectVelocityScoreCard(props: Props) {
             </Button>
           </Widget.WidgetToolbar>
         }
-        Visualization={<Widget.WidgetError error={error} />}
+        Visualization={
+          <Container position="absolute" inset={0}>
+            <Widget.WidgetError error={error} />
+          </Container>
+        }
       />
     );
   }
@@ -215,5 +206,3 @@ function ProjectVelocityScoreCard(props: Props) {
     />
   );
 }
-
-export default ProjectVelocityScoreCard;

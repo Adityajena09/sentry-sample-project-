@@ -1,27 +1,30 @@
 import {Fragment} from 'react';
+import {IconArrow} from '@sentry/icons/arrow';
 import moment from 'moment-timezone';
 
-import {Alert} from 'sentry/components/core/alert';
-import List from 'sentry/components/list';
-import ListItem from 'sentry/components/list/listItem';
-import {IconArrow} from 'sentry/icons';
+import {Alert} from '@sentry/scraps/alert';
+
+import {List} from 'sentry/components/list';
+import {ListItem} from 'sentry/components/list/listItem';
 import {DataCategory} from 'sentry/types/core';
 
 import {RESERVED_BUDGET_QUOTA} from 'getsentry/constants';
-import {usePlanMigrations} from 'getsentry/hooks/usePlanMigrations';
-import type {DataCategories, Plan, PlanMigration, Subscription} from 'getsentry/types';
-import {formatReservedWithUnits} from 'getsentry/utils/billing';
+import type {Plan, Subscription} from 'getsentry/types';
+import {
+  displayBudgetName,
+  displayPriceWithCents,
+  formatReservedWithUnits,
+} from 'getsentry/utils/billing';
 import {
   getPlanCategoryName,
   getReservedBudgetDisplayName,
 } from 'getsentry/utils/dataCategory';
-import {displayPriceWithCents} from 'getsentry/views/amCheckout/utils';
 import {
   formatOnDemandBudget,
   isOnDemandBudgetsEqual,
   parseOnDemandBudgets,
   parseOnDemandBudgetsFromSubscription,
-} from 'getsentry/views/onDemandBudgets/utils';
+} from 'getsentry/views/spendLimits/utils';
 
 function getStringForPrice(
   price: number | null | undefined,
@@ -100,15 +103,6 @@ function getRegularChanges(subscription: Subscription) {
   );
 
   if (
-    pendingChanges.planDetails.contractInterval !==
-    subscription.planDetails.contractInterval
-  ) {
-    const old = subscription.planDetails.contractInterval;
-    const change = pendingChanges.planDetails.contractInterval;
-    changes.push(`Contract period — ${old} → ${change}`);
-  }
-
-  if (
     pendingChanges.planDetails.billingInterval !==
     subscription.planDetails.billingInterval
   ) {
@@ -117,16 +111,13 @@ function getRegularChanges(subscription: Subscription) {
     changes.push(`Billing period — ${old} → ${change}`);
   }
 
-  if (
-    pendingChanges.reservedEvents !== subscription.reservedEvents ||
-    pendingChanges.reserved.errors !== subscription.categories.errors?.reserved
-  ) {
+  if (pendingChanges.reserved.errors !== subscription.categories.errors?.reserved) {
     const old = formatReservedWithUnits(
-      subscription.reservedEvents || (subscription.categories.errors?.reserved ?? null),
+      subscription.categories.errors?.reserved ?? null,
       DataCategory.ERRORS
     );
     const change = formatReservedWithUnits(
-      pendingChanges.reservedEvents || (pendingChanges.reserved?.errors ?? null),
+      pendingChanges.reserved?.errors ?? null,
       DataCategory.ERRORS
     );
     changes.push(
@@ -147,7 +138,7 @@ function getRegularChanges(subscription: Subscription) {
       ...subscription.planDetails.categories,
       ...Object.keys(pendingChanges.reserved ?? {}),
     ]),
-  ] as DataCategories[];
+  ] as DataCategory[];
   categories.forEach(category => {
     if (category !== 'errors') {
       // Errors and Events handled above
@@ -155,7 +146,7 @@ function getRegularChanges(subscription: Subscription) {
         (pendingChanges.reserved?.[category] ?? 0) !==
         (subscription.categories?.[category]?.reserved ?? 0)
       ) {
-        const categoryEnum = category as DataCategory;
+        const categoryEnum = category;
         const oldReserved = subscription.categories?.[category]?.reserved ?? null;
         const pendingReserved = pendingChanges.reserved?.[category] ?? null;
         const old =
@@ -197,7 +188,7 @@ function getRegularChanges(subscription: Subscription) {
       const change = getStringForPrice(pendingChanges.customPrices?.[category]);
       changes.push(
         formatChangeForCategory({
-          category: category as DataCategory,
+          category,
           changeTitle: 'Custom price for',
           oldValue: old,
           pendingValue: change,
@@ -236,7 +227,7 @@ function getRegularChanges(subscription: Subscription) {
       );
       changes.push(
         formatChangeForCategory({
-          category: category as DataCategory,
+          category,
           changeTitle: 'Reserved cost-per-event for',
           oldValue: old,
           pendingValue: change,
@@ -251,8 +242,8 @@ function getRegularChanges(subscription: Subscription) {
   const newBudgetsChanges: string[] = [];
   oldBudgets?.forEach(budget => {
     const budgetName = getReservedBudgetDisplayName({
+      reservedBudget: budget,
       plan: subscription.planDetails,
-      categories: Object.keys(budget.categories),
       hadCustomDynamicSampling: oldPlanUsesDsNames,
     });
     oldBudgetsChanges.push(
@@ -261,8 +252,8 @@ function getRegularChanges(subscription: Subscription) {
   });
   pendingChanges.reservedBudgets.forEach(budget => {
     const budgetName = getReservedBudgetDisplayName({
+      pendingReservedBudget: budget,
       plan: pendingChanges.planDetails,
-      categories: Object.keys(budget.categories),
       hadCustomDynamicSampling: newPlanUsesDsNames,
     });
     newBudgetsChanges.push(
@@ -271,11 +262,11 @@ function getRegularChanges(subscription: Subscription) {
   });
 
   if (oldBudgetsChanges.length > 0 || newBudgetsChanges.length > 0) {
-    changes.push(
-      `Reserved budgets — ${
-        oldBudgetsChanges.length > 0 ? oldBudgetsChanges.join(', ') : 'None'
-      } → ${newBudgetsChanges.length > 0 ? newBudgetsChanges.join(', ') : 'None'}`
-    );
+    const before = oldBudgetsChanges.length > 0 ? oldBudgetsChanges.join(', ') : 'None';
+    const after = newBudgetsChanges.length > 0 ? newBudgetsChanges.join(', ') : 'None';
+    if (before !== after) {
+      changes.push(`Reserved budgets — ${before} → ${after}`);
+    }
   }
 
   return changes;
@@ -300,19 +291,18 @@ function getOnDemandChanges(subscription: Subscription) {
     if (!isOnDemandBudgetsEqual(pendingOnDemandBudgets, currentOnDemandBudgets)) {
       const current = formatOnDemandBudget(
         subscription.planDetails,
-        subscription.planTier,
         currentOnDemandBudgets,
         subscription.planDetails.onDemandCategories
       );
       const change = formatOnDemandBudget(
         pendingChanges.planDetails,
-        subscription.planTier,
         pendingOnDemandBudgets,
         pendingChanges.planDetails.onDemandCategories
       );
       changes.push(
         <span>
-          On-demand budget — {current} → {change}
+          {displayBudgetName(pendingChanges.planDetails, {title: true, withBudget: true})}{' '}
+          — {current} → {change}
         </span>
       );
     }
@@ -321,7 +311,8 @@ function getOnDemandChanges(subscription: Subscription) {
     const change = getStringForPrice(pendingChanges.onDemandMaxSpend);
     changes.push(
       <span>
-        On-demand maximum — {old} → {change}
+        {displayBudgetName(pendingChanges.planDetails, {title: true})} maximum — {old} →{' '}
+        {change}
       </span>
     );
   }
@@ -329,12 +320,9 @@ function getOnDemandChanges(subscription: Subscription) {
   return changes;
 }
 
-type Change = {
-  effectiveDate: string;
-  items: React.ReactNode[];
-};
+type Change = {effectiveDate: string; items: React.ReactNode[]};
 
-function getChanges(subscription: Subscription, planMigrations: PlanMigration[]) {
+function getChanges(subscription: Subscription) {
   const {pendingChanges} = subscription;
   const changeSet: Change[] = [];
 
@@ -342,39 +330,37 @@ function getChanges(subscription: Subscription, planMigrations: PlanMigration[])
     return changeSet;
   }
 
-  const activeMigration = planMigrations.find(
-    ({dateApplied, cohort}) => dateApplied === null && cohort?.nextPlan
-  );
-
-  const {onDemandEffectiveDate} = pendingChanges;
-
-  const effectiveDate = activeMigration?.effectiveAt ?? pendingChanges.effectiveDate;
+  const {onDemandEffectiveDate, effectiveDate} = pendingChanges;
 
   const regularChanges = getRegularChanges(subscription);
-  if (regularChanges.length > 0) {
-    changeSet.push({effectiveDate, items: regularChanges});
-  }
-
   const onDemandChanges = getOnDemandChanges(subscription);
-  if (onDemandChanges.length) {
-    changeSet.push({effectiveDate: onDemandEffectiveDate, items: onDemandChanges});
+
+  if (effectiveDate === onDemandEffectiveDate) {
+    const combinedChanges = [...regularChanges, ...onDemandChanges];
+    if (combinedChanges.length > 0) {
+      changeSet.push({effectiveDate, items: combinedChanges});
+    }
+  } else {
+    if (regularChanges.length > 0) {
+      changeSet.push({effectiveDate, items: regularChanges});
+    }
+
+    if (onDemandChanges.length > 0) {
+      changeSet.push({effectiveDate: onDemandEffectiveDate, items: onDemandChanges});
+    }
   }
 
   return changeSet;
 }
 
-function PendingChanges({subscription}: any) {
+export function PendingChanges({subscription}: any) {
   const {pendingChanges} = subscription;
-  const {planMigrations, isLoading} = usePlanMigrations();
-  if (isLoading) {
-    return null;
-  }
 
   if (typeof pendingChanges !== 'object' || pendingChanges === null) {
     return null;
   }
 
-  const changes = getChanges(subscription, planMigrations);
+  const changes = getChanges(subscription);
   if (!changes.length) {
     return null;
   }
@@ -382,9 +368,7 @@ function PendingChanges({subscription}: any) {
   return (
     <Fragment>
       <Alert.Container>
-        <Alert type="info" showIcon>
-          This account has pending changes to the subscription
-        </Alert>
+        <Alert variant="info">This account has pending changes to the subscription</Alert>
       </Alert.Container>
 
       <List>
@@ -405,5 +389,3 @@ function PendingChanges({subscription}: any) {
     </Fragment>
   );
 }
-
-export default PendingChanges;

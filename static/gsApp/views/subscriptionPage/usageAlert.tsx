@@ -1,40 +1,135 @@
+import type {ReactNode} from 'react';
 import styled from '@emotion/styled';
-import moment from 'moment-timezone';
+import {IconFire} from '@sentry/icons/fire';
+import {IconStats} from '@sentry/icons/stats';
 
-import Panel from 'sentry/components/panels/panel';
-import {IconFire, IconStats, IconWarning} from 'sentry/icons';
+import {Container, Stack, Grid} from '@sentry/scraps/layout';
+
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import {DataCategory} from 'sentry/types/core';
-import oxfordizeArray from 'sentry/utils/oxfordizeArray';
-import useOrganization from 'sentry/utils/useOrganization';
-import TextBlock from 'sentry/views/settings/components/text/textBlock';
+import {oxfordizeArray} from 'sentry/utils/oxfordizeArray';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {TextBlock} from 'sentry/views/settings/components/text/textBlock';
 
-import AddEventsCTA from 'getsentry/components/addEventsCTA';
-import {GIGABYTE, RESERVED_BUDGET_QUOTA} from 'getsentry/constants';
-import OrgStatsBanner from 'getsentry/hooks/orgStatsBanner';
+import {AddEventsCTA} from 'getsentry/components/addEventsCTA';
+import {RESERVED_BUDGET_QUOTA} from 'getsentry/constants';
+import {OrgStatsBanner} from 'getsentry/overrides/orgStatsBanner';
 import type {CustomerUsage, Subscription} from 'getsentry/types';
 import {
+  convertUsageToReservedUnit,
   formatReservedWithUnits,
-  formatUsageWithUnits,
   getBestActionToIncreaseEventLimits,
   hasPerformance,
   isBizPlanFamily,
+  isTokenBilledSeer,
   isUnlimitedReserved,
   UsageAction,
 } from 'getsentry/utils/billing';
-import {getPlanCategoryName, sortCategoriesWithKeys} from 'getsentry/utils/dataCategory';
+import {
+  getCategoryInfoFromPlural,
+  getPlanCategoryName,
+  sortCategoriesWithKeys,
+} from 'getsentry/utils/dataCategory';
 
 import {ButtonWrapper, SubscriptionBody} from './styles';
 
 type ProjectedOverages = string[];
 
-type Props = {
+type Props = {subscription: Subscription; usage: CustomerUsage};
+
+type ExceededInfoProps = {
+  getActionSentence: () => string;
+  primaryCTA: ReactNode;
   subscription: Subscription;
-  usage: CustomerUsage;
 };
 
-function UsageAlert({subscription, usage}: Props) {
+function ExceededInfo({getActionSentence, primaryCTA, subscription}: ExceededInfoProps) {
+  const exceededList = sortCategoriesWithKeys(subscription.categories)
+    .filter(
+      ([category, metricHistory]) =>
+        !isTokenBilledSeer(metricHistory) &&
+        (category !== DataCategory.SPANS_INDEXED || subscription.hadCustomDynamicSampling)
+    )
+    .reduce<string[]>((acc, [category, currentHistory]) => {
+      if (currentHistory.usageExceeded) {
+        acc.push(
+          getPlanCategoryName({
+            plan: subscription.planDetails,
+            category: category as DataCategory,
+            capitalize: false,
+            hadCustomDynamicSampling: subscription.hadCustomDynamicSampling,
+          })
+        );
+      }
+      return acc;
+    }, []);
+
+  const quotasExceeded =
+    exceededList.length > 0
+      ? oxfordizeArray(exceededList)
+      : getPlanCategoryName({
+          plan: subscription.planDetails,
+          category: DataCategory.ERRORS,
+          capitalize: false,
+          hadCustomDynamicSampling: subscription.hadCustomDynamicSampling,
+        });
+
+  return (
+    <Container
+      background="primary"
+      borderColor="primary"
+      radius="md"
+      data-test-id="usage-exceeded-alert"
+    >
+      <SubscriptionBody>
+        <Grid gap="md" columns="max-content auto">
+          <IconFire size="md" variant="danger" />
+          <div>
+            <h3>{t('Usage Exceeded')}</h3>
+            <Description>
+              {tct(
+                'Your organization has depleted its [quotasExceeded] capacity for the current usage period.',
+                {quotasExceeded}
+              )}{' '}
+              {getActionSentence()}
+            </Description>
+          </div>
+        </Grid>
+        {primaryCTA}
+      </SubscriptionBody>
+    </Container>
+  );
+}
+
+function PrimaryCTA({
+  alertType,
+  organization,
+  subscription,
+}: {
+  alertType: string;
+  organization: NonNullable<ReturnType<typeof useOrganization>>;
+  subscription: Subscription;
+}) {
+  if (!subscription.canSelfServe) {
+    return null;
+  }
+
+  return (
+    <ButtonWrapper gap="0">
+      <AddEventsCTA
+        {...{
+          organization,
+          subscription,
+          source: `subscription-usage-alert-${alertType}`,
+          referrer: `subscription-usage-alert-${alertType}`,
+          buttonProps: {size: 'sm'},
+        }}
+      />
+    </ButtonWrapper>
+  );
+}
+
+export function UsageAlert({subscription, usage}: Props) {
   const organization = useOrganization();
 
   function getActionSentence() {
@@ -55,7 +150,7 @@ function UsageAlert({subscription, usage}: Props) {
     }
   }
 
-  function formatProjected(projected: number, category: string): string {
+  function formatProjected(projected: number, category: DataCategory): string {
     const displayName = getPlanCategoryName({
       plan: subscription.planDetails,
       category,
@@ -63,16 +158,19 @@ function UsageAlert({subscription, usage}: Props) {
       hadCustomDynamicSampling: subscription.hadCustomDynamicSampling,
     });
 
-    return category === DataCategory.ATTACHMENTS
-      ? `${formatUsageWithUnits(projected, category)} of attachments`
-      : `${formatReservedWithUnits(projected, category, {
-          isAbbreviated: true,
-        })} ${displayName}`;
+    const categoryInfo = getCategoryInfoFromPlural(category);
+    const isAbbreviated = categoryInfo?.formatting.projectedAbbreviated ?? true;
+
+    const formattedAmount = formatReservedWithUnits(projected, category, {isAbbreviated});
+
+    return isAbbreviated
+      ? `${formattedAmount} ${displayName}`
+      : `${formattedAmount} of ${displayName}`;
   }
 
   function projectedCategoryOverages() {
-    // hide projected overages for plans with on-demand for now since
-    // shared on-demand budget can be applied to any data category
+    // hide projected overages for plans with on-demand/PAYG for now since
+    // shared on-demand/PAYG budget can be applied to any data category
     if (subscription.onDemandMaxSpend) {
       return [];
     }
@@ -80,21 +178,22 @@ function UsageAlert({subscription, usage}: Props) {
     return Object.entries(subscription.categories).reduce<ProjectedOverages>(
       (acc, [category, currentHistory]) => {
         if (
+          isTokenBilledSeer(currentHistory) ||
           currentHistory.reserved === RESERVED_BUDGET_QUOTA ||
-          isUnlimitedReserved(currentHistory.reserved)
+          isUnlimitedReserved(currentHistory.reserved) ||
+          isUnlimitedReserved(currentHistory.prepaid)
         ) {
           return acc;
         }
         const projected = usage.totals[category]?.projected || 0;
-        const projectedWithReservedUnit =
-          category === DataCategory.ATTACHMENTS ? projected / GIGABYTE : projected;
+        const projectedWithReservedUnit = convertUsageToReservedUnit(projected, category);
 
         const hasOverage =
           !!currentHistory.reserved &&
           projectedWithReservedUnit > (currentHistory.prepaid ?? 0);
 
         if (hasOverage) {
-          acc.push(formatProjected(projected, category));
+          acc.push(formatProjected(projectedWithReservedUnit, category as DataCategory));
         }
         return acc;
       },
@@ -103,195 +202,91 @@ function UsageAlert({subscription, usage}: Props) {
   }
 
   function getProjectedOverages(): ProjectedOverages {
-    if (subscription.isEnterpriseTrial || subscription.hasOverageNotificationsDisabled) {
+    if (subscription.isEnterpriseTrial) {
       return [];
     }
     return projectedCategoryOverages();
-  }
-
-  function renderProjectedInfo(projectedOverages: ProjectedOverages) {
-    if (!projectedOverages) {
-      return null;
-    }
-
-    return (
-      <Panel data-test-id="projected-overage-alert">
-        <SubscriptionBody withPadding>
-          <UsageInfo>
-            <IconStats size="md" color="blue300" />
-            <div>
-              <h3>{t('Projected Overage')}</h3>
-              <Description>
-                {tct(
-                  `Based on your previous usage, we predict your organization will need at least [totals].`,
-                  {totals: oxfordizeArray(projectedOverages)}
-                )}{' '}
-                {getActionSentence()}
-              </Description>
-            </div>
-          </UsageInfo>
-          {renderPrimaryCTA('projected-overage')}
-        </SubscriptionBody>
-      </Panel>
-    );
-  }
-
-  function renderGracePeriodInfo() {
-    return (
-      <Panel data-test-id="grace-period-alert">
-        <SubscriptionBody withPadding>
-          <UsageInfo>
-            <IconWarning size="md" color="yellow300" />
-            <div>
-              <h3>{t('Grace Period')}</h3>
-              <Description>
-                {tct(
-                  `Your organization has depleted its error capacity for the current usage period.
-                  We've put your account into a one time grace period, which will continue to accept errors at a limited rate.
-                  This grace period ends on [gracePeriodEnd].`,
-                  {gracePeriodEnd: moment(subscription.gracePeriodEnd).format('ll')}
-                )}{' '}
-                {getActionSentence()}
-              </Description>
-            </div>
-          </UsageInfo>
-          {renderPrimaryCTA('grace-period')}
-        </SubscriptionBody>
-      </Panel>
-    );
-  }
-
-  function renderExceededInfo() {
-    const exceededList = sortCategoriesWithKeys(subscription.categories)
-      .filter(
-        ([category]) =>
-          category !== DataCategory.SPANS_INDEXED || subscription.hadCustomDynamicSampling
-      )
-      .reduce((acc, [category, currentHistory]) => {
-        if (currentHistory.usageExceeded) {
-          acc.push(
-            getPlanCategoryName({
-              plan: subscription.planDetails,
-              category,
-              capitalize: false,
-              hadCustomDynamicSampling: subscription.hadCustomDynamicSampling,
-            })
-          );
-        }
-        return acc;
-      }, [] as string[]);
-
-    const quotasExceeded =
-      exceededList.length > 0
-        ? oxfordizeArray(exceededList)
-        : getPlanCategoryName({
-            plan: subscription.planDetails,
-            category: DataCategory.ERRORS,
-            capitalize: false,
-            hadCustomDynamicSampling: subscription.hadCustomDynamicSampling,
-          });
-
-    return (
-      <Panel data-test-id="usage-exceeded-alert">
-        <SubscriptionBody withPadding>
-          <UsageInfo>
-            <IconFire size="md" color="red300" />
-            <div>
-              <h3>{t('Usage Exceeded')}</h3>
-              <Description>
-                {tct(
-                  `Your organization has depleted its [quotasExceeded] capacity for the current usage period.`,
-                  {quotasExceeded}
-                )}{' '}
-                {getActionSentence()}
-              </Description>
-            </div>
-          </UsageInfo>
-          {renderPrimaryCTA('exceded-quota')}
-        </SubscriptionBody>
-      </Panel>
-    );
-  }
-
-  function renderDefaultEventCTA() {
-    // allow business plan members to request events even if no overages
-    // every other user will have another type of CTA
-    if (
-      getBestActionToIncreaseEventLimits(organization, subscription) ===
-        'request_add_events' &&
-      isBizPlanFamily(subscription.planDetails) &&
-      hasPerformance(subscription.planDetails)
-    ) {
-      return (
-        <OrgStatsBanner
-          organization={organization}
-          referrer="subscription-default-event-cta"
-        />
-      );
-    }
-    return null;
-  }
-
-  function renderPrimaryCTA(alertType: string) {
-    if (!subscription.canSelfServe) {
-      return null;
-    }
-
-    return (
-      <ButtonWrapper>
-        <AddEventsCTA
-          {...{
-            organization,
-            subscription,
-            source: `subscription-usage-alert-${alertType}`,
-            referrer: `subscription-usage-alert-${alertType}`,
-            buttonProps: {
-              size: 'sm',
-            },
-          }}
-        />
-      </ButtonWrapper>
-    );
   }
 
   if (!subscription || !usage) {
     return null;
   }
 
-  const hasExceeded =
-    Object.values(subscription.categories).some(({usageExceeded}) => usageExceeded) ||
-    // TODO: Remove when mmx plans have error BillingMetricHistory
-    subscription.usageExceeded;
+  // These alerts ask for more reserved volume to avoid data loss. Seer credits
+  // don't fit that: Seer pauses when they run out, and the Seer wallet card
+  // offers auto-reload instead.
+  const hasExceeded = Object.values(subscription.categories).some(
+    metricHistory => metricHistory.usageExceeded && !isTokenBilledSeer(metricHistory)
+  );
   const projectedOverages = getProjectedOverages();
-  const hasOverage =
-    subscription.isGracePeriod || hasExceeded || !!projectedOverages.length;
+  const hasOverage = hasExceeded || !!projectedOverages.length;
 
   // if no overage, we can still have a CTA
   if (!hasOverage) {
-    return renderDefaultEventCTA();
+    return getBestActionToIncreaseEventLimits(organization, subscription) ===
+      'request_add_events' &&
+      isBizPlanFamily(subscription.planDetails) &&
+      hasPerformance(subscription.planDetails) ? (
+      <OrgStatsBanner
+        organization={organization}
+        referrer="subscription-default-event-cta"
+      />
+    ) : null;
   }
 
-  const showProjected = !hasExceeded && !subscription.isGracePeriod;
+  const showProjected = !hasExceeded;
+  const projectedInfo = (
+    <Container
+      background="primary"
+      borderColor="primary"
+      radius="md"
+      data-test-id="projected-overage-alert"
+    >
+      <SubscriptionBody>
+        <Grid gap="md" columns="max-content auto">
+          <IconStats size="md" variant="accent" />
+          <div>
+            <h3>{t('Projected Overage')}</h3>
+            <Description>
+              {tct(
+                'Based on your previous usage, we predict your organization will need at least [totals].',
+                {totals: oxfordizeArray(projectedOverages)}
+              )}{' '}
+              {getActionSentence()}
+            </Description>
+          </div>
+        </Grid>
+        <PrimaryCTA
+          alertType="projected-overage"
+          organization={organization}
+          subscription={subscription}
+        />
+      </SubscriptionBody>
+    </Container>
+  );
 
   return (
-    <div data-test-id="usage-alert">
-      {hasExceeded && renderExceededInfo()}
-      {subscription.isGracePeriod && renderGracePeriodInfo()}
-      {showProjected && renderProjectedInfo(projectedOverages)}
-    </div>
+    <Stack gap="xl" data-test-id="usage-alert">
+      {hasExceeded && (
+        <ExceededInfo
+          getActionSentence={getActionSentence}
+          primaryCTA={
+            <PrimaryCTA
+              alertType="exceded-quota"
+              organization={organization}
+              subscription={subscription}
+            />
+          }
+          subscription={subscription}
+        />
+      )}
+      {showProjected && projectedInfo}
+    </Stack>
   );
 }
 
-export default UsageAlert;
-
-const UsageInfo = styled('div')`
-  display: grid;
-  grid-template-columns: max-content auto;
-  gap: ${space(1)};
-`;
-
 const Description = styled(TextBlock)`
-  font-size: ${p => p.theme.fontSizeMedium};
-  color: ${p => p.theme.subText};
+  font-size: ${p => p.theme.font.size.md};
+  color: ${p => p.theme.tokens.content.secondary};
   margin-bottom: 0;
 `;

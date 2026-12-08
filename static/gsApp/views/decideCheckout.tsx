@@ -1,60 +1,25 @@
-import {Component} from 'react';
+import {Container} from '@sentry/scraps/layout';
 
-import ErrorBoundary from 'sentry/components/errorBoundary';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
-import type {Organization} from 'sentry/types/organization';
-import withOrganization from 'sentry/utils/withOrganization';
+import {ErrorBoundary} from 'sentry/components/errorBoundary';
+import {useLocation} from 'sentry/utils/useLocation';
+import {useNavigate} from 'sentry/utils/useNavigate';
+import {useOrganization} from 'sentry/utils/useOrganization';
 
-import {PlanTier} from 'getsentry/types';
-import AMCheckout from 'getsentry/views/amCheckout';
+import {AMCheckout} from 'getsentry/views/amCheckout';
 
-type Props = {
-  organization: Organization;
-} & RouteComponentProps<Record<PropertyKey, unknown>, unknown>;
+// The checkout tier is resolved server-side (the billing-config endpoint
+// resolves `tier=checkout`), so this view no longer needs to pick a tier — it
+// just renders the checkout.
+export default function DecideCheckout() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const organization = useOrganization();
 
-type State = {
-  tier: string | null;
-};
-
-class DecideCheckout extends Component<Props, State> {
-  state: State = {
-    tier: null,
-  };
-
-  onToggleLegacy = (tier: string) => {
-    this.setState({tier});
-  };
-
-  render() {
-    const {tier} = this.state;
-    const props = {...this.props, onToggleLegacy: this.onToggleLegacy};
-
-    const hasAm3Feature = props.organization?.features?.includes('am3-billing');
-    const hasPartnerMigrationFeature = props.organization?.features.includes(
-      'partner-billing-migration'
-    );
-    if (hasAm3Feature || hasPartnerMigrationFeature) {
-      return (
-        <ErrorBoundary errorTag={{checkout: PlanTier.AM3}}>
-          <AMCheckout checkoutTier={PlanTier.AM3} {...props} />
-        </ErrorBoundary>
-      );
-    }
-
-    if (tier !== PlanTier.AM1) {
-      return (
-        <ErrorBoundary errorTag={{checkout: PlanTier.AM2}}>
-          <AMCheckout checkoutTier={PlanTier.AM2} {...props} />
-        </ErrorBoundary>
-      );
-    }
-
-    return (
-      <ErrorBoundary errorTag={{checkout: PlanTier.AM1}}>
-        <AMCheckout checkoutTier={PlanTier.AM1} {...props} />
+  return (
+    <Container containerType="inline-size">
+      <ErrorBoundary>
+        <AMCheckout organization={organization} location={location} navigate={navigate} />
       </ErrorBoundary>
-    );
-  }
+    </Container>
+  );
 }
-
-export default withOrganization(DecideCheckout);

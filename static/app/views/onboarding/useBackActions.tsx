@@ -1,17 +1,18 @@
 import {useCallback} from 'react';
-import {useBlocker} from 'react-router-dom';
-import type {useAnimation} from 'framer-motion';
+import {useBlocker} from 'react-router';
 
 import {removeProject} from 'sentry/actionCreators/projects';
 import {useOnboardingContext} from 'sentry/components/onboarding/onboardingContext';
 import type {Project} from 'sentry/types/project';
-import {defined} from 'sentry/utils';
 import {trackAnalytics} from 'sentry/utils/analytics';
+import {defined} from 'sentry/utils/defined';
 import {handleXhrErrorResponse} from 'sentry/utils/handleXhrErrorResponse';
-import useApi from 'sentry/utils/useApi';
-import useOrganization from 'sentry/utils/useOrganization';
-import {onboardingSteps} from 'sentry/views/onboarding/onboarding';
-import type {StepDescriptor} from 'sentry/views/onboarding/types';
+import type {RequestError} from 'sentry/utils/requestError/requestError';
+import {normalizeUrl} from 'sentry/utils/url/normalizeUrl';
+import {useApi} from 'sentry/utils/useApi';
+import {useOrganization} from 'sentry/utils/useOrganization';
+
+import type {StepDescriptor} from './types';
 
 /**
  * Custom hook that performs a couple of actions when navigating back in the onboarding flow,
@@ -19,13 +20,13 @@ import type {StepDescriptor} from 'sentry/views/onboarding/types';
  */
 export function useBackActions({
   stepIndex,
+  onboardingSteps,
   recentCreatedProject,
   isRecentCreatedProjectActive,
   goToStep,
-  cornerVariantControl,
 }: {
-  cornerVariantControl: ReturnType<typeof useAnimation>;
   goToStep: (step: StepDescriptor) => void;
+  onboardingSteps: StepDescriptor[];
   stepIndex: number;
   isRecentCreatedProjectActive?: boolean;
   recentCreatedProject?: Project;
@@ -40,7 +41,7 @@ export function useBackActions({
       return;
     }
 
-    onboardingContext.setSelectedPlatform(undefined);
+    onboardingContext.setCreatedProject(undefined);
 
     try {
       await removeProject({
@@ -50,20 +51,23 @@ export function useBackActions({
         origin: 'onboarding',
       });
 
-      trackAnalytics('onboarding.data_removed', {
+      trackAnalytics('onboarding.scm_data_removed', {
         organization,
         date_created: recentCreatedProject.dateCreated,
         platform: recentCreatedProject.slug,
         project_id: recentCreatedProject.id,
       });
     } catch (error) {
-      handleXhrErrorResponse('Unable to delete project in onboarding', error);
+      handleXhrErrorResponse(
+        'Unable to delete project in onboarding',
+        error as RequestError
+      );
       // we don't give the user any feedback regarding this error as this shall be silent
     }
   }, [api, organization, onboardingContext, recentCreatedProject]);
 
   const backStepActions = useCallback(
-    ({
+    async ({
       prevStep,
       browserBackButton,
     }: {
@@ -74,43 +78,31 @@ export function useBackActions({
         return;
       }
 
-      if (!browserBackButton) {
-        // this check happens in the `goToStep` function as well
-        if (currentStep.cornerVariant !== prevStep.cornerVariant) {
-          cornerVariantControl.start('none');
-        }
-      }
-
-      trackAnalytics('onboarding.back_button_clicked', {
+      trackAnalytics('onboarding.scm_back_button_clicked', {
         organization,
         from: currentStep.id,
         to: prevStep.id,
         browserBackButton,
       });
 
-      // from selected platform to welcome
-      if (currentStep.id === 'select-platform') {
-        onboardingContext.setSelectedPlatform(undefined);
-
-        if (!browserBackButton) {
-          goToStep(prevStep);
-        }
-        return;
-      }
-
-      // from setup docs to selected platform
+      // from setup docs to previous step
       if (
         currentStep.id === 'setup-docs' &&
         defined(isRecentCreatedProjectActive) &&
         !isRecentCreatedProjectActive &&
         recentCreatedProject
       ) {
-        trackAnalytics('onboarding.data_removal_modal_confirm_button_clicked', {
+        trackAnalytics('onboarding.scm_data_removal_modal_confirm_button_clicked', {
           organization,
           platform: recentCreatedProject.slug,
           project_id: recentCreatedProject.id,
         });
-        deleteRecentCreatedProject();
+        // Await deletion so the projects store is updated before navigating
+        // back. Without this, re-selecting the same platform can see stale
+        // store data and skip project creation.
+        // Preserve context so the user keeps their SCM connection, repo
+        // selection, and feature choices.
+        await deleteRecentCreatedProject();
       }
 
       if (!browserBackButton) {
@@ -118,13 +110,11 @@ export function useBackActions({
       }
     },
     [
-      goToStep,
+      currentStep,
       organization,
-      cornerVariantControl,
-      onboardingContext,
       isRecentCreatedProjectActive,
       recentCreatedProject,
-      currentStep,
+      goToStep,
       deleteRecentCreatedProject,
     ]
   );
@@ -137,7 +127,9 @@ export function useBackActions({
   useBlocker(({historyAction, nextLocation}) => {
     if (historyAction === 'POP') {
       const prevStepIndex = onboardingSteps.findIndex(
-        step => nextLocation.pathname === `/onboarding/${step.id}/`
+        step =>
+          normalizeUrl(nextLocation.pathname, {forceCustomerDomain: true}) ===
+          `/onboarding/${step.id}/`
       );
       if (prevStepIndex < stepIndex) {
         backStepActions({
@@ -156,7 +148,7 @@ export function useBackActions({
         browserBackButton: false,
       });
     },
-    [stepIndex, backStepActions]
+    [stepIndex, backStepActions, onboardingSteps]
   );
 
   return {handleGoBack};

@@ -1,31 +1,33 @@
 import {Fragment} from 'react';
-import styled from '@emotion/styled';
+import {IconCheckmark} from '@sentry/icons/checkmark';
+import {IconClose} from '@sentry/icons/close';
 
-import Confirm from 'sentry/components/confirm';
-import {Tag} from 'sentry/components/core/badge/tag';
-import {Button} from 'sentry/components/core/button';
+import {Tag} from '@sentry/scraps/badge';
+import {Button} from '@sentry/scraps/button';
+import {Confirm} from '@sentry/scraps/confirm';
+import {InfoText} from '@sentry/scraps/info';
+import {Container} from '@sentry/scraps/layout';
+import {Table} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
+
 import type {InviteModalRenderFunc} from 'sentry/components/modals/memberInviteModalCustomization';
 import {InviteModalHook} from 'sentry/components/modals/memberInviteModalCustomization';
-import PanelItem from 'sentry/components/panels/panelItem';
-import RoleSelectControl from 'sentry/components/roleSelectControl';
-import TeamSelector from 'sentry/components/teamSelector';
-import {Tooltip} from 'sentry/components/tooltip';
-import {IconCheckmark, IconClose} from 'sentry/icons';
+import {RoleSelectControl} from 'sentry/components/roleSelectControl';
+import {TeamSelector} from 'sentry/components/teamSelector';
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {Member, Organization, OrgRole} from 'sentry/types/organization';
 
 type Props = {
   allRoles: OrgRole[];
   inviteRequest: Member;
-  inviteRequestBusy: {[key: string]: boolean};
+  inviteRequestBusy: Record<string, boolean>;
   onApprove: (inviteRequest: Member) => void;
   onDeny: (inviteRequest: Member) => void;
   onUpdate: (data: Partial<Member>) => void;
   organization: Organization;
 };
 
-function InviteRequestRow({
+export function InviteRequestRow({
   inviteRequest,
   inviteRequestBusy,
   organization,
@@ -39,166 +41,133 @@ function InviteRequestRow({
   const {access} = organization;
   const canApprove = access.includes('member:admin');
 
-  const hookRenderer: InviteModalRenderFunc = ({sendInvites, canSend, headerInfo}) => (
-    <StyledPanelItem>
-      <div>
-        <h5 style={{marginBottom: space(0.5)}}>
-          <UserName>{inviteRequest.email}</UserName>
-        </h5>
+  const renderApproveButton: InviteModalRenderFunc = ({
+    sendInvites,
+    canSend,
+    headerInfo,
+  }) => (
+    <Confirm
+      onConfirm={sendInvites}
+      disableConfirmButton={!canSend}
+      disabled={!canApprove || roleDisallowed}
+      message={
+        <Fragment>
+          {tct('Are you sure you want to invite [email] to your organization?', {
+            email: inviteRequest.email,
+          })}
+          {headerInfo}
+        </Fragment>
+      }
+    >
+      <Button
+        variant="primary"
+        size="sm"
+        busy={inviteRequestBusy[inviteRequest.id]}
+        tooltipProps={{
+          title: canApprove
+            ? roleDisallowed
+              ? t(
+                  `You do not have permission to approve a user of this role.
+                      Select a different role to approve this user.`
+                )
+              : undefined
+            : t('This request needs to be reviewed by a privileged user'),
+        }}
+        icon={<IconCheckmark />}
+      >
+        {t('Approve')}
+      </Button>
+    </Confirm>
+  );
+
+  return (
+    <Table.Row>
+      <Table.RowCell direction="column" align="start" gap="xs">
+        <Text wordBreak="break-word">{inviteRequest.email}</Text>
         {inviteRequest.inviteStatus === 'requested_to_be_invited' ? (
           inviteRequest.inviterName && (
-            <Description>
-              <Tooltip
-                title={t(
-                  'An existing member has asked to invite this user to your organization'
-                )}
-              >
-                {tct('Requested by [inviterName]', {
-                  inviterName: inviteRequest.inviterName,
-                })}
-              </Tooltip>
-            </Description>
+            <InfoText
+              variant="muted"
+              title={t(
+                'An existing member has asked to invite this user to your organization'
+              )}
+            >
+              {tct('Requested by [inviterName]', {
+                inviterName: inviteRequest.inviterName,
+              })}
+            </InfoText>
           )
         ) : (
-          <Tooltip
+          <Tag
+            variant="muted"
             title={t('This user has asked to join your organization.')}
-            skipWrapper
           >
-            <JoinRequestIndicator>{t('Join request')}</JoinRequestIndicator>
-          </Tooltip>
+            {t('Join request')}
+          </Tag>
         )}
-      </div>
+      </Table.RowCell>
 
-      {canApprove ? (
-        <StyledRoleSelectControl
-          name="role"
-          disableUnallowed
-          onChange={r => onUpdate({role: r.value})}
-          value={inviteRequest.role}
-          roles={allRoles}
-          aria-label={t('Role: %s', role?.name)}
-        />
-      ) : (
-        <div>{inviteRequest.roleName}</div>
-      )}
-      {canApprove ? (
-        <TeamSelectControl
-          name="teams"
-          placeholder={t('None')}
-          onChange={(teams: any) =>
-            onUpdate({teams: (teams || []).map((team: any) => team.value)})
-          }
-          value={inviteRequest.teams}
-          clearable
-          multiple
-        />
-      ) : (
-        <div>{inviteRequest.teams.join(', ')}</div>
-      )}
+      <Table.RowCell>
+        {canApprove ? (
+          <Container flex="1" minWidth={0}>
+            <RoleSelectControl
+              name="role"
+              disableUnallowed
+              onChange={r => onUpdate({role: r.value})}
+              value={inviteRequest.role}
+              roles={allRoles}
+              aria-label={t('Role: %s', role?.name)}
+              menuPortalTarget={document.body}
+            />
+          </Container>
+        ) : (
+          <Text wordBreak="break-word">{inviteRequest.roleName}</Text>
+        )}
+      </Table.RowCell>
 
-      <ButtonGroup>
+      <Table.RowCell>
+        {canApprove ? (
+          <Container flex="1" minWidth={0}>
+            <TeamSelector
+              name="teams"
+              placeholder={t('None')}
+              onChange={(teams: any) =>
+                onUpdate({teams: (teams || []).map((team: any) => team.value)})
+              }
+              value={inviteRequest.teams}
+              clearable
+              multiple
+              menuPortalTarget={document.body}
+            />
+          </Container>
+        ) : (
+          <Text wordBreak="break-word">{inviteRequest.teams.join(', ')}</Text>
+        )}
+      </Table.RowCell>
+
+      <Table.RowCell justify="end" gap="md">
         <Button
           size="sm"
           busy={inviteRequestBusy[inviteRequest.id]}
           onClick={() => onDeny(inviteRequest)}
           icon={<IconClose />}
           disabled={!canApprove}
-          title={
-            canApprove
+          tooltipProps={{
+            title: canApprove
               ? undefined
-              : t('This request needs to be reviewed by a privileged user')
-          }
+              : t('This request needs to be reviewed by a privileged user'),
+          }}
         >
           {t('Deny')}
         </Button>
-        <Confirm
-          onConfirm={sendInvites}
-          disableConfirmButton={!canSend}
-          disabled={!canApprove || roleDisallowed}
-          message={
-            <Fragment>
-              {tct('Are you sure you want to invite [email] to your organization?', {
-                email: inviteRequest.email,
-              })}
-              {headerInfo}
-            </Fragment>
-          }
+        <InviteModalHook
+          willInvite
+          organization={organization}
+          onSendInvites={() => onApprove(inviteRequest)}
         >
-          <Button
-            priority="primary"
-            size="sm"
-            busy={inviteRequestBusy[inviteRequest.id]}
-            title={
-              canApprove
-                ? roleDisallowed
-                  ? t(
-                      `You do not have permission to approve a user of this role.
-                      Select a different role to approve this user.`
-                    )
-                  : undefined
-                : t('This request needs to be reviewed by a privileged user')
-            }
-            icon={<IconCheckmark />}
-          >
-            {t('Approve')}
-          </Button>
-        </Confirm>
-      </ButtonGroup>
-    </StyledPanelItem>
-  );
-
-  return (
-    <InviteModalHook
-      willInvite
-      organization={organization}
-      onSendInvites={() => onApprove(inviteRequest)}
-    >
-      {hookRenderer}
-    </InviteModalHook>
+          {renderApproveButton}
+        </InviteModalHook>
+      </Table.RowCell>
+    </Table.Row>
   );
 }
-
-const JoinRequestIndicator = styled(Tag)`
-  text-transform: uppercase;
-`;
-
-const StyledPanelItem = styled(PanelItem)`
-  display: grid;
-  grid-template-columns: minmax(150px, auto) minmax(100px, 140px) 220px max-content;
-  gap: ${space(2)};
-  align-items: center;
-`;
-
-const UserName = styled('div')`
-  font-size: ${p => p.theme.fontSizeLarge};
-  overflow: hidden;
-  text-overflow: ellipsis;
-`;
-
-const Description = styled('div')`
-  display: block;
-  color: ${p => p.theme.subText};
-  font-size: 14px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-`;
-
-const StyledRoleSelectControl = styled(RoleSelectControl)`
-  max-width: 140px;
-`;
-
-const TeamSelectControl = styled(TeamSelector)`
-  max-width: 220px;
-  .Select-value-label {
-    max-width: 150px;
-    word-break: break-all;
-  }
-`;
-
-const ButtonGroup = styled('div')`
-  display: inline-grid;
-  grid-template-columns: repeat(2, max-content);
-  gap: ${space(1)};
-`;
-
-export default InviteRequestRow;

@@ -1,10 +1,10 @@
 import type React from 'react';
 import {useEffect, useState} from 'react';
 import styled from '@emotion/styled';
+import {IconChevron} from '@sentry/icons/chevron';
 import {motion} from 'framer-motion';
 
-import {IconChevron} from 'sentry/icons';
-import {space} from 'sentry/styles/space';
+import {Stack} from '@sentry/scraps/layout';
 
 type AccordionRowProps = {
   /**
@@ -29,7 +29,7 @@ type AccordionRowProps = {
   onOpen?: () => Promise<void>;
 };
 
-function AccordionRow({
+export function AccordionRow({
   disabled = false,
   disableBody,
   body,
@@ -42,6 +42,7 @@ function AccordionRow({
 
   useEffect(() => {
     if (disabled) {
+      // oxlint-disable-next-line react/set-state-in-effect
       setIsExpanded(false);
     }
   }, [disabled]);
@@ -51,7 +52,7 @@ function AccordionRow({
   };
 
   return (
-    <AccordionContent>
+    <Stack width="100%">
       <Title
         onClick={async () => {
           if (!isExpanded) {
@@ -63,7 +64,9 @@ function AccordionRow({
         data-test-id="accordion-title"
       >
         {title}
-        {!disabled && <IconChevron direction={isExpanded ? 'up' : 'down'} size="sm" />}
+        {!disabled && (
+          <IconChevron variant="muted" direction={isExpanded ? 'up' : 'down'} size="sm" />
+        )}
       </Title>
 
       <motion.div
@@ -80,17 +83,9 @@ function AccordionRow({
       >
         {body}
       </motion.div>
-    </AccordionContent>
+    </Stack>
   );
 }
-
-const AccordionContent = styled('div')`
-  display: flex;
-  flex-direction: column;
-  padding-left: ${space(2)};
-  padding-right: ${space(2)};
-  width: 100%;
-`;
 
 const Title = styled('div')<{disabled: boolean}>`
   width: 100%;
@@ -99,5 +94,3 @@ const Title = styled('div')<{disabled: boolean}>`
   align-items: center;
   cursor: ${props => (props.disabled ? 'auto' : 'pointer')};
 `;
-
-export default AccordionRow;

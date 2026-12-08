@@ -1,155 +1,84 @@
-import {Fragment} from 'react';
-import styled from '@emotion/styled';
+import {cloneElement, Fragment, isValidElement} from 'react';
+import type {SVGIconProps} from '@sentry/icons/svgIcon';
 
-import {Button, LinkButton} from 'sentry/components/core/button';
-import ListLink from 'sentry/components/links/listLink';
-import NavTabs from 'sentry/components/navTabs';
-import SentryDocumentTitle from 'sentry/components/sentryDocumentTitle';
-import {IconCodecov} from 'sentry/icons';
-import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import {LinkButton} from '@sentry/scraps/button';
+import {Flex, Stack} from '@sentry/scraps/layout';
+import {Text} from '@sentry/scraps/text';
+
+import {SentryDocumentTitle} from 'sentry/components/sentryDocumentTitle';
+import {t, tct} from 'sentry/locale';
 import type {Organization} from 'sentry/types/organization';
-import SettingsPageHeader from 'sentry/views/settings/components/settingsPageHeader';
 
-import {openCodecovModal} from 'getsentry/actionCreators/modal';
-import PartnerPlanEndingBanner from 'getsentry/components/partnerPlanEndingBanner';
 import type {Subscription} from 'getsentry/types';
-import {
-  hasAccessToSubscriptionOverview,
-  hasPerformance,
-  isBizPlanFamily,
-} from 'getsentry/utils/billing';
+import {getPlanIcon} from 'getsentry/utils/billing';
 import {isDisabledByPartner} from 'getsentry/utils/partnerships';
-import PartnershipNote from 'getsentry/views/subscriptionPage/partnershipNote';
+import {PartnershipNote} from 'getsentry/views/subscriptionPage/partnershipNote';
 
 import {HeaderCards} from './headerCards/headerCards';
-import DecidePendingChanges from './decidePendingChanges';
-import ManagedNote from './managedNote';
+import {DecidePendingChanges} from './decidePendingChanges';
+import {ManagedNote} from './managedNote';
 import {SubscriptionUpsellBanner} from './subscriptionUpsellBanner';
-import TrialAlert from './trialAlert';
-import {hasPermissions, hasSpendVisibilityNotificationsFeature} from './utils';
+import {TrialAlert} from './trialAlert';
+import {hasPermissions} from './utils';
 
-const requireBilling = (organization: Organization, isDisabled: boolean) =>
-  hasPermissions(organization, 'org:billing') && !isDisabled;
-
-// The order of the keys here will determine the order tabs in the UI
-const tabConfig = [
-  {
-    key: 'overview',
-    name: t('Overview'),
-    // always show the overview tab
-    show: () => true,
-  },
-  {
-    key: 'usage',
-    name: t('Usage History'),
-    show: requireBilling,
-  },
-  {
-    key: 'receipts',
-    name: t('Receipts'),
-    show: requireBilling,
-  },
-  {
-    key: 'notifications',
-    name: t('Notifications'),
-    show: (organization: Organization, isDisabled: boolean) => {
-      return (
-        requireBilling(organization, isDisabled) &&
-        hasSpendVisibilityNotificationsFeature(organization)
-      );
-    },
-  },
-  {
-    key: 'details',
-    name: t('Billing Details'),
-    show: (
-      organization: Organization,
-      isDisabled: boolean,
-      subscription: Subscription
-    ) => {
-      return requireBilling(organization, isDisabled) && !subscription.isSelfServePartner;
-    },
-  },
-  {
-    key: 'usage-log',
-    name: t('Usage Log'),
-    // always show the usage log tab
-    show: () => true,
-  },
-] as const;
-
-type Props = {
-  organization: Organization;
-  subscription: Subscription;
-};
+type Props = {organization: Organization; subscription: Subscription};
 
 /**
  * Header and Tab navigation common across subscription views.
  */
-function SubscriptionHeader(props: Props) {
+export function SubscriptionHeader(props: Props) {
   const {subscription, organization} = props;
   const hasBillingPerms = hasPermissions(organization, 'org:billing');
   const isDisabled = isDisabledByPartner(subscription);
+  const planIcon = getPlanIcon(subscription.planDetails);
 
   return (
-    <Fragment>
+    <Stack gap="xl" background="secondary">
       <SentryDocumentTitle title={t('Subscription')} orgSlug={organization.slug} />
-      <SubscriptionUpsellBanner organization={organization} subscription={subscription} />
-      <SettingsPageHeader
-        data-test-id="subscription-page"
-        title={t('Subscription')}
-        tabs={
-          <NavTabs underlined>
-            {tabConfig.reduce((acc, {key, name, show}) => {
-              if (show(organization, isDisabled, subscription)) {
-                acc.push(
-                  <ListLink
-                    key={key}
-                    to={`/settings/${organization.slug}/billing/${key}/`}
-                  >
-                    {name}
-                  </ListLink>
-                );
-              }
-              return acc;
-            }, [] as React.ReactNode[])}
-          </NavTabs>
-        }
-        action={
-          <ActionContainer>
+
+      <Stack gap="md" background="primary" borderBottomColor="primary" padding="2xl 3xl">
+        <Flex
+          justify="between"
+          align={{zero: 'start', xl: 'center'}}
+          direction={{zero: 'column', xl: 'row'}}
+          gap="xl"
+        >
+          <Flex align="center" gap="sm">
+            {isValidElement(planIcon)
+              ? cloneElement(planIcon, {size: 'md'} as SVGIconProps)
+              : null}
+            <Text size="2xl" bold>
+              {tct('[planName] plan', {planName: subscription.planDetails.name})}
+            </Text>
+          </Flex>
+          <Flex gap="md">
             {subscription.canSelfServe && hasBillingPerms && (
               <LinkButton
                 size="md"
-                to={`/settings/${organization.slug}/billing/checkout/?referrer=manage_subscription`}
-                aria-label="Manage subscription"
+                to={`/checkout/${organization.slug}/?referrer=manage_subscription`}
+                aria-label="Manage plan"
+                variant="primary"
               >
-                {t('Manage Subscription')}
+                {t('Manage plan')}
               </LinkButton>
             )}
-            {hasAccessToSubscriptionOverview(subscription, organization) ? (
-              <Button
-                size="md"
-                icon={<IconCodecov />}
-                onClick={() => openCodecovModal({organization})}
-              >
-                {t('Try Codecov')}
-              </Button>
-            ) : null}
-          </ActionContainer>
-        }
-        body={
-          // Some billing visibility is disabled by partners like billing modification or contract details
-          isDisabled ? (
-            <PartnershipNote subscription={subscription} />
-          ) : hasBillingPerms ? (
-            <BodyWithBillingPerms {...props} />
-          ) : (
-            <BodyWithoutBillingPerms {...props} />
-          )
-        }
-      />
-    </Fragment>
+          </Flex>
+        </Flex>
+      </Stack>
+      <Stack padding="0 2xl xl" gap="xl" borderBottomColor="primary">
+        <SubscriptionUpsellBanner
+          organization={organization}
+          subscription={subscription}
+        />
+        {isDisabled ? (
+          <PartnershipNote subscription={subscription} />
+        ) : hasBillingPerms ? (
+          <BodyWithBillingPerms {...props} />
+        ) : (
+          <BodyWithoutBillingPerms {...props} />
+        )}
+      </Stack>
+    </Stack>
   );
 }
 
@@ -158,47 +87,37 @@ function SubscriptionHeader(props: Props) {
  * owners and billing admins have the billing scope, everyone else including managers, admins, and members lack that
  * scope.
  */
-function BodyWithBillingPerms({organization, subscription}: any) {
+function BodyWithBillingPerms({
+  organization,
+  subscription,
+}: {
+  organization: Organization;
+  subscription: Subscription;
+}) {
   return (
-    <Fragment>
+    <Stack gap="xl">
       {subscription.pendingChanges ? (
         <DecidePendingChanges subscription={subscription} organization={organization} />
       ) : null}
       <TrialAlert subscription={subscription} organization={organization} />
-      {organization.features.includes('partner-billing-migration') && (
-        <PartnerPlanEndingBanner
-          subscription={subscription}
-          organization={organization}
-        />
-      )}
       <HeaderCards organization={organization} subscription={subscription} />
       <ManagedNote subscription={subscription} />
-    </Fragment>
+    </Stack>
   );
 }
 
-function BodyWithoutBillingPerms({organization, subscription}: any) {
-  // if a current tier self serve business plan, we have nothing to render in this section
-  if (
-    isBizPlanFamily(subscription?.planDetails) &&
-    hasPerformance(subscription.planDetails) &&
-    subscription.canSelfServe
-  ) {
-    return null;
-  }
+function BodyWithoutBillingPerms({
+  organization,
+  subscription,
+}: {
+  organization: Organization;
+  subscription: Subscription;
+}) {
   return (
     <Fragment>
       <TrialAlert subscription={subscription} organization={organization} />
       <ManagedNote subscription={subscription} />
+      <HeaderCards organization={organization} subscription={subscription} />
     </Fragment>
   );
 }
-
-export default SubscriptionHeader;
-
-const ActionContainer = styled('div')`
-  display: flex;
-  flex-direction: row;
-  gap: ${space(1)};
-  padding-top: ${space(1)};
-`;

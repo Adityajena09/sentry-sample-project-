@@ -1,12 +1,13 @@
-import * as Sentry from '@sentry/react';
 import partialRight from 'lodash/partialRight';
 
 import type {AggregationOutputType, DataUnit} from 'sentry/utils/discover/fields';
 import {convertDuration} from 'sentry/utils/unitConversion/convertDuration';
+import {convertFraction} from 'sentry/utils/unitConversion/convertFraction';
 import {convertRate} from 'sentry/utils/unitConversion/convertRate';
 import {convertSize} from 'sentry/utils/unitConversion/convertSize';
 import {
   isADurationUnit,
+  isAFractionUnit,
   isARateUnit,
   isASizeUnit,
   isAUnitConvertibleFieldType,
@@ -23,15 +24,14 @@ export function scaleTimeSeriesData(
 ): TimeSeries {
   // TODO: Instead of a fallback, allow this to be `null`, which might happen
   const sourceType =
-    (timeSeries.meta?.type as AggregationOutputType) ??
-    (FALLBACK_TYPE as AggregationOutputType);
+    (timeSeries.meta?.valueType as AggregationOutputType) ?? FALLBACK_TYPE;
 
   // Don't bother trying to convert numbers, dates, etc.
   if (!isAUnitConvertibleFieldType(sourceType)) {
     return timeSeries;
   }
 
-  const sourceUnit = timeSeries.meta?.unit;
+  const sourceUnit = timeSeries.meta?.valueUnit;
 
   if (!destinationUnit || sourceUnit === destinationUnit) {
     return timeSeries;
@@ -41,12 +41,9 @@ export function scaleTimeSeriesData(
   if (
     (sourceType === 'duration' && !isADurationUnit(destinationUnit)) ||
     (sourceType === 'size' && !isASizeUnit(destinationUnit)) ||
-    (sourceType === 'rate' && !isARateUnit(destinationUnit))
+    (sourceType === 'rate' && !isARateUnit(destinationUnit)) ||
+    (sourceType === 'percentage' && !isAFractionUnit(destinationUnit))
   ) {
-    Sentry.captureMessage(
-      `Attempted invalid timeseries conversion from ${sourceType} in ${sourceUnit} to ${destinationUnit}`
-    );
-
     return timeSeries;
   }
 
@@ -69,21 +66,20 @@ export function scaleTimeSeriesData(
       sourceUnit ?? FALLBACK_UNIT_FOR_FIELD_TYPE.rate,
       destinationUnit
     );
+  } else if (sourceType === 'percentage') {
+    scaler = partialRight(
+      convertFraction,
+      sourceUnit ?? FALLBACK_UNIT_FOR_FIELD_TYPE.percentage,
+      destinationUnit
+    );
   }
 
   return {
     ...timeSeries,
-    data: timeSeries.data.map(datum => {
+    values: timeSeries.values.map(datum => {
       const {value} = datum;
-      return {
-        ...datum,
-        value: value === null ? null : scaler(value),
-      };
+      return {...datum, value: value === null ? null : scaler(value)};
     }),
-    meta: {
-      ...timeSeries.meta,
-      type: sourceType,
-      unit: destinationUnit,
-    },
+    meta: {...timeSeries.meta, valueType: sourceType, valueUnit: destinationUnit},
   };
 }

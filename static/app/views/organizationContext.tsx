@@ -1,5 +1,7 @@
-import {createContext, type ReactNode, useEffect, useRef} from 'react';
+import {useEffect, useRef, type ReactNode} from 'react';
 import * as Sentry from '@sentry/react';
+import {useStore} from 'zustand';
+import {useShallow} from 'zustand/react/shallow';
 
 import {switchOrganization} from 'sentry/actionCreators/organizations';
 import {openSudo} from 'sentry/actionCreators/sudoModal';
@@ -8,37 +10,21 @@ import {
   useBootstrapProjectsQuery,
   useBootstrapTeamsQuery,
 } from 'sentry/bootstrap/bootstrapRequests';
+import {PageFiltersStore} from 'sentry/components/pageFilters/store';
 import {DEPLOY_PREVIEW_CONFIG} from 'sentry/constants';
-import ConfigStore from 'sentry/stores/configStore';
-import OrganizationsStore from 'sentry/stores/organizationsStore';
-import OrganizationStore from 'sentry/stores/organizationStore';
-import PageFiltersStore from 'sentry/stores/pageFiltersStore';
-import ProjectsStore from 'sentry/stores/projectsStore';
-import TeamStore from 'sentry/stores/teamStore';
-import {useLegacyStore} from 'sentry/stores/useLegacyStore';
-import type {Organization} from 'sentry/types/organization';
+import {ConfigStore} from 'sentry/stores/configStore';
+import {OrganizationsStore} from 'sentry/stores/organizationsStore';
+import {OrganizationStore} from 'sentry/stores/organizationStore';
+import {ProjectsStore} from 'sentry/stores/projectsStore';
+import {TeamStore} from 'sentry/stores/teamStore';
 import type {User} from 'sentry/types/user';
+import {shutdownIntercom} from 'sentry/utils/intercom';
+import {OrganizationContext} from 'sentry/utils/organizationContext';
 import {useParams} from 'sentry/utils/useParams';
-
-interface OrganizationLoaderContextProps {
-  bootstrapIsPending: boolean;
-}
 
 interface Props {
   children: ReactNode;
 }
-
-/**
- * Holds the current organization if loaded.
- */
-export const OrganizationContext = createContext<Organization | null>(null);
-
-/**
- * Holds a function to load the organization.
- */
-export const OrganizationLoaderContext = createContext<OrganizationLoaderContextProps>({
-  bootstrapIsPending: false,
-});
 
 /**
  * Record if the organization was bootstrapped in the last 10 minutes
@@ -51,6 +37,7 @@ function setRecentBootstrapTag(orgSlug: string) {
       ? Date.now() - Number(previousBootstrapTime) < 10 * 60 * 1000
       : false;
     Sentry.setTag('is_recent_boot', isRecentBoot);
+    Sentry.setAttribute('is_recent_boot', isRecentBoot);
     localStorage.setItem(previousBootstrapKey, `${Date.now()}`);
   } catch {
     // Ignore errors
@@ -61,12 +48,16 @@ function setRecentBootstrapTag(orgSlug: string) {
  * OrganizationStore if it is not already present.
  */
 export function OrganizationContextProvider({children}: Props) {
-  const configStore = useLegacyStore(ConfigStore);
-
-  const {organizations} = useLegacyStore(OrganizationsStore);
-  const {organization, error} = useLegacyStore(OrganizationStore);
-  const lastOrganizationSlug: string | null =
-    configStore.lastOrganization ?? organizations[0]?.slug ?? null;
+  const {lastOrganization, user: configUser} = useStore(
+    ConfigStore,
+    useShallow(state => ({lastOrganization: state.lastOrganization, user: state.user}))
+  );
+  const organizations = useStore(OrganizationsStore, state => state.organizations);
+  const {organization, error} = useStore(
+    OrganizationStore,
+    useShallow(state => ({organization: state.organization, error: state.error}))
+  );
+  const lastOrganizationSlug = lastOrganization ?? organizations[0]?.slug ?? null;
   const params = useParams<{orgId?: string}>();
   const spanRef = useRef<Sentry.Span | null>(null);
 
@@ -76,11 +67,10 @@ export function OrganizationContextProvider({children}: Props) {
     ? lastOrganizationSlug
     : params.orgId || lastOrganizationSlug;
 
-  const {isFetching: isOrganizationFetching} = useBootstrapOrganizationQuery(orgSlug);
-  const {isFetching: isTeamsFetching} = useBootstrapTeamsQuery(orgSlug);
-  const {isFetching: isProjectsFetching} = useBootstrapProjectsQuery(orgSlug);
-  const bootstrapIsPending =
-    isOrganizationFetching || isTeamsFetching || isProjectsFetching;
+  const {isPending: isOrganizationPending} = useBootstrapOrganizationQuery(orgSlug);
+  const {isPending: isTeamsPending} = useBootstrapTeamsQuery(orgSlug);
+  const {isPending: isProjectsPending} = useBootstrapProjectsQuery(orgSlug);
+  const bootstrapIsPending = isOrganizationPending || isTeamsPending || isProjectsPending;
 
   useEffect(() => {
     // Clear stores when the org slug changes
@@ -116,7 +106,7 @@ export function OrganizationContextProvider({children}: Props) {
 
   // XXX(epurkhiser): User may be null in some scenarios at this point in app
   // boot. We should fix the types here in the future
-  const user: User | null = configStore.user;
+  const user: User | null = configUser;
 
   // It may be possible for the user to use the sudo modal to load the organization.
   useEffect(() => {
@@ -124,21 +114,26 @@ export function OrganizationContextProvider({children}: Props) {
       // If the user has an active staff session, the response will not return a
       // 403 but access scopes will be an empty list.
       if (user?.isSuperuser && user?.isStaff && organization?.access?.length === 0) {
-        openSudo({
-          isSuperuser: true,
-          needsReload: true,
-          closeEvents: 'none',
-          closeButton: false,
-        });
+        openSudo({accessMode: 'superuser', closeEvents: 'none', closeButton: false});
       }
 
       return;
     }
 
     if (user?.isSuperuser && error.status === 403) {
+      const detail: unknown = error.responseJSON?.detail;
+      const extra: unknown =
+        typeof detail === 'object' && detail !== null
+          ? (detail as Record<string, unknown>).extra
+          : undefined;
+      const targetOrgSlug: unknown =
+        typeof extra === 'object' && extra !== null
+          ? (extra as Record<string, unknown>).orgSlug
+          : undefined;
+
       openSudo({
-        isSuperuser: true,
-        needsReload: true,
+        accessMode: 'superuser',
+        orgSlug: typeof targetOrgSlug === 'string' ? targetOrgSlug : undefined,
         closeEvents: 'none',
         closeButton: false,
       });
@@ -160,17 +155,13 @@ export function OrganizationContextProvider({children}: Props) {
       // Also avoid: org1 -> undefined -> org1
       if (lastOrgId.current) {
         switchOrganization();
+        // Shutdown Intercom so it re-initializes with new org context on next use
+        shutdownIntercom();
       }
 
       lastOrgId.current = orgSlug;
     }
   }, [orgSlug]);
 
-  return (
-    <OrganizationLoaderContext.Provider value={{bootstrapIsPending}}>
-      <OrganizationContext.Provider value={organization}>
-        {children}
-      </OrganizationContext.Provider>
-    </OrganizationLoaderContext.Provider>
-  );
+  return <OrganizationContext value={organization}>{children}</OrganizationContext>;
 }

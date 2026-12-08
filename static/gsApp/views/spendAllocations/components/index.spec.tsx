@@ -1,20 +1,16 @@
 import {initializeOrg} from 'sentry-test/initializeOrg';
 import {render, screen, userEvent} from 'sentry-test/reactTestingLibrary';
-import selectEvent from 'sentry-test/selectEvent';
+import {selectEvent} from 'sentry-test/selectEvent';
 
-import ProjectsStore from 'sentry/stores/projectsStore';
+import {ProjectsStore} from 'sentry/stores/projectsStore';
 
-import ProjectSelectControl from 'getsentry/views/spendAllocations/components/projectSelectControl';
+import {ProjectSelectControl} from 'getsentry/views/spendAllocations/components/projectSelectControl';
 
 describe('projectSelectControl', () => {
   const {projects} = initializeOrg();
 
   beforeEach(() => {
     ProjectsStore.loadInitialData(projects);
-  });
-
-  afterEach(() => {
-    ProjectsStore.reset();
   });
 
   it('removes options that are filtered out', async () => {

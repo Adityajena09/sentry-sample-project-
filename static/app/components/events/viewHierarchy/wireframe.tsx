@@ -1,22 +1,24 @@
 import {useCallback, useEffect, useMemo, useState} from 'react';
-import {useTheme} from '@emotion/react';
 import styled from '@emotion/styled';
+import {IconAdd} from '@sentry/icons/add';
+import {IconSubtract} from '@sentry/icons/subtract';
 import {mat3, vec2} from 'gl-matrix';
 
-import {Button} from 'sentry/components/core/button';
+import {Button} from '@sentry/scraps/button';
+import {Container} from '@sentry/scraps/layout';
+import {useResolvedTheme} from '@sentry/scraps/theme';
+
 import type {ViewHierarchyWindow} from 'sentry/components/events/viewHierarchy';
+import {t} from 'sentry/locale';
+import {getCenterScaleMatrixFromConfigPosition} from 'sentry/utils/profiling/gl/utils';
+import type {Rect} from 'sentry/utils/profiling/speedscope';
+
 import {
   calculateScale,
   getDeepestNodeAtPoint,
   getHierarchyDimensions,
   useResizeCanvasObserver,
-} from 'sentry/components/events/viewHierarchy/utils';
-import {IconAdd, IconSubtract} from 'sentry/icons';
-import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import type {Project} from 'sentry/types/project';
-import {getCenterScaleMatrixFromConfigPosition} from 'sentry/utils/profiling/gl/utils';
-import type {Rect} from 'sentry/utils/profiling/speedscope';
+} from './utils';
 
 const MIN_BORDER_SIZE = 20;
 const MOUSE_DRAG_THRESHOLD = 3;
@@ -29,12 +31,19 @@ export interface ViewNode {
 type WireframeProps = {
   hierarchy: ViewHierarchyWindow[];
   onNodeSelect: (node?: ViewHierarchyWindow) => void;
-  project: Project;
+  platform?: string;
+  positioning?: 'absolute' | 'relative';
   selectedNode?: ViewHierarchyWindow;
 };
 
-function Wireframe({hierarchy, selectedNode, onNodeSelect, project}: WireframeProps) {
-  const theme = useTheme();
+function Wireframe({
+  hierarchy,
+  selectedNode,
+  onNodeSelect,
+  positioning,
+  platform,
+}: WireframeProps) {
+  const theme = useResolvedTheme();
   const [canvasRef, setCanvasRef] = useState<HTMLCanvasElement | null>(null);
   const [overlayRef, setOverlayRef] = useState<HTMLCanvasElement | null>(null);
   const [zoomIn, setZoomIn] = useState<HTMLElement | null>(null);
@@ -50,9 +59,10 @@ function Wireframe({hierarchy, selectedNode, onNodeSelect, project}: WireframePr
     () =>
       getHierarchyDimensions(
         hierarchy,
-        ['flutter', 'dart-flutter'].includes(project?.platform ?? '')
+        positioning === 'absolute' ||
+          (!positioning && ['flutter', 'dart-flutter'].includes(platform ?? ''))
       ),
-    [hierarchy, project.platform]
+    [hierarchy, platform, positioning]
   );
   const nodeLookupMap = useMemo(() => {
     const map = new Map<ViewHierarchyWindow, ViewNode>();
@@ -66,10 +76,7 @@ function Wireframe({hierarchy, selectedNode, onNodeSelect, project}: WireframePr
     return calculateScale(
       {width: canvasSize.width, height: canvasSize.height},
       {width: hierarchyData.maxWidth, height: hierarchyData.maxHeight},
-      {
-        x: MIN_BORDER_SIZE,
-        y: MIN_BORDER_SIZE,
-      }
+      {x: MIN_BORDER_SIZE, y: MIN_BORDER_SIZE}
     );
   }, [
     canvasSize.height,
@@ -82,7 +89,7 @@ function Wireframe({hierarchy, selectedNode, onNodeSelect, project}: WireframePr
     const xCenter = Math.abs(canvasSize.width - hierarchyData.maxWidth * scale) / 2;
     const yCenter = Math.abs(canvasSize.height - hierarchyData.maxHeight * scale) / 2;
 
-    // prettier-ignore
+    // oxfmt-ignore
     return mat3.fromValues(scale, 0, 0, 0, scale, 0, xCenter, yCenter, 1);
   }, [
     canvasSize.height,
@@ -114,7 +121,8 @@ function Wireframe({hierarchy, selectedNode, onNodeSelect, project}: WireframePr
       const overlay = overlayRef?.getContext('2d');
       if (overlay) {
         setupCanvasContext(overlay, modelToView);
-        overlay.fillStyle = theme.blue200;
+        overlay.fillStyle =
+          theme.tokens.interactive.transparent.accent.selected.background.rest;
 
         if (selectedRect) {
           overlay.fillRect(
@@ -126,12 +134,18 @@ function Wireframe({hierarchy, selectedNode, onNodeSelect, project}: WireframePr
         }
 
         if (hoverRect) {
-          overlay.fillStyle = theme.blue100;
+          overlay.fillStyle =
+            theme.tokens.interactive.transparent.accent.selected.background.hover;
           overlay.fillRect(hoverRect.x, hoverRect.y, hoverRect.width, hoverRect.height);
         }
       }
     },
-    [overlayRef, setupCanvasContext, theme.blue100, theme.blue200]
+    [
+      overlayRef,
+      setupCanvasContext,
+      theme.tokens.interactive.transparent.accent.selected.background.rest,
+      theme.tokens.interactive.transparent.accent.selected.background.hover,
+    ]
   );
 
   const drawViewHierarchy = useCallback(
@@ -139,8 +153,8 @@ function Wireframe({hierarchy, selectedNode, onNodeSelect, project}: WireframePr
       const canvas = canvasRef?.getContext('2d');
       if (canvas) {
         setupCanvasContext(canvas, modelToView);
-        canvas.fillStyle = theme.gray100;
-        canvas.strokeStyle = theme.gray300;
+        canvas.fillStyle = theme.colors.gray100;
+        canvas.strokeStyle = theme.colors.gray400;
 
         for (const node of hierarchyData.nodes) {
           canvas.strokeRect(node.rect.x, node.rect.y, node.rect.width, node.rect.height);
@@ -148,18 +162,23 @@ function Wireframe({hierarchy, selectedNode, onNodeSelect, project}: WireframePr
         }
       }
     },
-    [canvasRef, setupCanvasContext, theme.gray100, theme.gray300, hierarchyData.nodes]
+    [
+      canvasRef,
+      setupCanvasContext,
+      theme.colors.gray100,
+      theme.colors.gray400,
+      hierarchyData.nodes,
+    ]
   );
 
   useEffect(() => {
     if (!canvasRef || !overlayRef || !zoomIn || !zoomOut) {
-      return undefined;
+      return;
     }
 
     let start: vec2 | null;
     let isDragging = false;
-    const selectedRect: Rect | null =
-      (selectedNode && nodeLookupMap.get(selectedNode)?.rect) ?? null;
+    const selectedRect = (selectedNode && nodeLookupMap.get(selectedNode)?.rect) ?? null;
     let hoveredRect: Rect | null = null;
     const currTransformationMatrix = mat3.clone(transformationMatrix);
     const lastMousePosition = vec2.create();
@@ -293,6 +312,7 @@ function Wireframe({hierarchy, selectedNode, onNodeSelect, project}: WireframePr
   }, [
     transformationMatrix,
     canvasRef,
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies
     scale,
     overlayRef,
     hierarchyData.nodes,
@@ -308,7 +328,7 @@ function Wireframe({hierarchy, selectedNode, onNodeSelect, project}: WireframePr
   ]);
 
   return (
-    <Stack>
+    <Container width="100%" height="100%" position="relative">
       <InteractionContainer>
         <Controls>
           <Button size="xs" ref={setZoomIn} aria-label={t('Zoom In on wireframe')}>
@@ -327,17 +347,11 @@ function Wireframe({hierarchy, selectedNode, onNodeSelect, project}: WireframePr
         data-test-id="view-hierarchy-wireframe"
         ref={r => setCanvasRef(r)}
       />
-    </Stack>
+    </Container>
   );
 }
 
 export {Wireframe};
-
-const Stack = styled('div')`
-  position: relative;
-  height: 100%;
-  width: 100%;
-`;
 
 const InteractionContainer = styled('div')`
   position: absolute;
@@ -350,11 +364,11 @@ const InteractionContainer = styled('div')`
 
 const Controls = styled('div')`
   position: absolute;
-  top: ${space(2)};
-  right: ${space(2)};
+  top: ${p => p.theme.space.xl};
+  right: ${p => p.theme.space.xl};
   display: flex;
   flex-direction: column;
-  gap: ${space(0.5)};
+  gap: ${p => p.theme.space.xs};
 `;
 
 const InteractionOverlayCanvas = styled('canvas')`
@@ -363,7 +377,7 @@ const InteractionOverlayCanvas = styled('canvas')`
 `;
 
 const WireframeCanvas = styled('canvas')`
-  background-color: ${p => p.theme.surface100};
+  background-color: ${p => p.theme.colors.surface200};
   width: 100%;
   height: 100%;
 `;

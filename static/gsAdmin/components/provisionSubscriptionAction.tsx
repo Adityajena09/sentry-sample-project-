@@ -1,114 +1,58 @@
-import {Component, Fragment} from 'react';
+import {Component, Fragment, memo} from 'react';
 import {css} from '@emotion/react';
 import styled from '@emotion/styled';
 import upperFirst from 'lodash/upperFirst';
 
-import type {ModalRenderProps} from 'sentry/actionCreators/modal';
-import {openModal} from 'sentry/actionCreators/modal';
-import type {Client} from 'sentry/api';
-import BooleanField from 'sentry/components/deprecatedforms/booleanField';
-import {DateTimeField} from 'sentry/components/deprecatedforms/dateTimeField';
-import Form from 'sentry/components/deprecatedforms/form';
-import InputField from 'sentry/components/deprecatedforms/inputField';
-import NumberField, {
-  NumberField as NumberFieldNoContext,
-} from 'sentry/components/deprecatedforms/numberField';
-import SelectField from 'sentry/components/deprecatedforms/selectField';
-import withFormContext from 'sentry/components/deprecatedforms/withFormContext';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
+import {Input} from '@sentry/scraps/input';
+import {Grid} from '@sentry/scraps/layout';
+import type {ModalRenderProps} from '@sentry/scraps/modal';
+import {openModal} from '@sentry/scraps/modal';
+import {Select} from '@sentry/scraps/select';
+import {Switch} from '@sentry/scraps/switch';
+
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
 import {DATA_CATEGORY_INFO} from 'sentry/constants';
-import {space} from 'sentry/styles/space';
-import {DataCategory, DataCategoryExact} from 'sentry/types/core';
-import withApi from 'sentry/utils/withApi';
+import {DataCategory} from 'sentry/types/core';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {fetchMutation} from 'sentry/utils/queryClient';
+import {toTitleCase} from 'sentry/utils/string/toTitleCase';
 
 import {prettyDate} from 'admin/utils';
-import {CPE_MULTIPLIER_TO_CENTS, RESERVED_BUDGET_QUOTA} from 'getsentry/constants';
-import type {
-  BillingConfig,
-  Plan,
-  ReservedBudgetMetricHistory,
-  Subscription,
-} from 'getsentry/types';
 import {
-  getAmPlanTier,
+  CPE_MULTIPLIER_TO_CENTS,
+  MONTHLY,
+  RESERVED_BUDGET_QUOTA,
+} from 'getsentry/constants';
+import {
+  ReservedBudgetCategoryType,
+  type BillingConfig,
+  type Plan,
+  type ReservedBudgetMetricHistory,
+  type Subscription,
+} from 'getsentry/types';
+import {displayBudgetName, hasPerformance} from 'getsentry/utils/billing';
+import {
   getCategoryInfoFromPlural,
-  isAm3DsPlan,
-  isAm3Plan,
-  isAmEnterprisePlan,
-  isAmPlan,
-  isTrialPlan,
-} from 'getsentry/utils/billing';
-import {getPlanCategoryName} from 'getsentry/utils/dataCategory';
+  getPlanCategoryName,
+  isByteCategory,
+} from 'getsentry/utils/dataCategory';
 
 const CPE_DECIMAL_PRECISION = 8;
 
-// TODO: replace with modern fields so we don't need these workarounds
-class DateFieldNoContext extends DateTimeField {
-  getType() {
-    return 'date';
-  }
+/**
+ * The plan id without its billing interval, so the monthly and annual variants
+ * of a plan match: the package uid for billing platform plans (`<uuid>-12`),
+ * the base plan for legacy plans (`am3_business_ent_auf`).
+ */
+function getIntervalAgnosticPlanId(planId: string): string {
+  return planId.replace(/(-\d+|_auf|_ac)$/, '');
 }
-
-const DateField = withFormContext(DateFieldNoContext);
-
-type DollarsAndCentsFieldProps = {
-  max?: number;
-  min?: number;
-  step?: any;
-} & NumberFieldNoContext['props'];
-
-class DollarsFieldNoContext extends NumberFieldNoContext {
-  getField() {
-    return (
-      <div className="dollars-field-container">
-        <span className="dollar-sign">$</span>
-        {super.getField()}
-      </div>
-    );
-  }
-}
-
-const DollarsField = withFormContext(DollarsFieldNoContext);
-
-class DollarsAndCentsFieldNoContext extends InputField<DollarsAndCentsFieldProps> {
-  getField() {
-    return (
-      <div className="dollars-cents-field-container">
-        <span className="dollar-sign">$</span>
-        {super.getField()}
-      </div>
-    );
-  }
-  coerceValue(value: any): number | '' {
-    const floatValue = parseFloat(value);
-    if (isNaN(floatValue)) {
-      return '';
-    }
-    return floatValue;
-  }
-
-  getType() {
-    return 'number';
-  }
-
-  getAttributes() {
-    return {
-      min: this.props.min || undefined,
-      max: this.props.max || undefined,
-      step: this.props.step || undefined,
-    };
-  }
-}
-
-const DollarsAndCentsField = withFormContext(DollarsAndCentsFieldNoContext);
 
 type Props = {
-  api: Client;
   billingConfig: BillingConfig | null;
   onSuccess: () => void;
   orgId: string;
   subscription: Subscription;
-  canProvisionDsPlan?: boolean; // TODO(DS Spans): remove once we need to provision DS plans
 };
 
 type ModalProps = ModalRenderProps & Props;
@@ -117,6 +61,7 @@ type ModalState = {
   data: any;
   // TODO(ts)
   effectiveAtDisabled: boolean;
+  errorMessage: string | null;
   isLoading: boolean;
   provisionablePlans: Record<string, Plan>;
 };
@@ -141,16 +86,15 @@ function toDollars(cents: number | null | undefined, decimals = 0) {
  */
 function toAnnualDollars(
   cents: number | null | undefined,
-  billingInterval: string | null | undefined,
-  decimals = 0
+  billingInterval: string | null | undefined
 ) {
   if (typeof cents !== 'number') {
     return cents;
   }
   if (billingInterval === 'monthly') {
-    return toDollars(cents * 12, decimals);
+    return toDollars(cents * 12);
   }
-  return toDollars(cents, decimals);
+  return toDollars(cents);
 }
 
 /**
@@ -165,12 +109,109 @@ function toCpeCents(dollars: number | null | undefined) {
   return parseInt(((dollars * 100) / CPE_MULTIPLIER_TO_CENTS).toFixed(0), 10);
 }
 
-function toCents(dollars: number | null | undefined, decimals = 0) {
+function toCents(dollars: number | null | undefined) {
   if (typeof dollars !== 'number') {
     return dollars;
   }
-  return parseFloat((dollars * 100).toFixed(decimals));
+  return parseFloat((dollars * 100).toFixed(0));
 }
+
+/**
+ * Minimal field wrapper that replicates the deprecated FormField's DOM structure.
+ * Renders: label[htmlFor] -> input[id] association for accessibility.
+ */
+function FormFieldWrapper({
+  label,
+  name,
+  help,
+  children,
+}: {
+  children: React.ReactNode;
+  label: string;
+  name: string;
+  help?: string;
+}) {
+  return (
+    <div className="control-group">
+      <div className="controls">
+        <label htmlFor={`id-${name}`} className="control-label">
+          {label}
+        </label>
+        {children}
+        {help ? <p className="help-block">{help}</p> : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Select field wrapper - does NOT use htmlFor since react-select has its own
+ * labeling via aria-label on the internal input.
+ */
+function SelectFieldWrapper({
+  label,
+  name,
+  help,
+  children,
+}: {
+  children: React.ReactNode;
+  label: string;
+  name: string;
+  help?: string;
+}) {
+  return (
+    <div className="control-group">
+      <div className="controls">
+        <label htmlFor={`id-${name}`} className="control-label">
+          {label}
+        </label>
+        {children}
+        {help ? <p className="help-block">{help}</p> : null}
+      </div>
+    </div>
+  );
+}
+
+const SOFT_CAP_TYPE_OPTIONS = [
+  {value: 'ON_DEMAND', label: 'On Demand'},
+  {value: 'TRUE_FORWARD', label: 'True Forward'},
+];
+
+/**
+ * The modal keeps every field in one state object, so without memo each change
+ * to any field re-renders one of these selects per plan category.
+ */
+const SoftCapTypeField = memo(function SoftCapTypeField({
+  capitalizedApiName,
+  disabled,
+  onChange,
+  titleName,
+  value,
+}: {
+  capitalizedApiName: string;
+  disabled: boolean;
+  onChange: (capitalizedApiName: string, softCapType: string | undefined) => void;
+  titleName: string;
+  value: string | null | undefined;
+}) {
+  return (
+    <SelectFieldWrapper
+      label={`Soft Cap Type ${titleName}`}
+      name={`softCapType${capitalizedApiName}`}
+    >
+      <Select
+        name={`softCapType${capitalizedApiName}`}
+        id={`id-softCapType${capitalizedApiName}`}
+        aria-label={`Soft Cap Type ${titleName}`}
+        clearable
+        options={SOFT_CAP_TYPE_OPTIONS}
+        disabled={disabled}
+        value={value ?? null}
+        onChange={(option: any) => onChange(capitalizedApiName, option?.value)}
+      />
+    </SelectFieldWrapper>
+  );
+});
 
 class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
   state: ModalState = {
@@ -178,50 +219,40 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
     data: {},
     effectiveAtDisabled: false,
     provisionablePlans: {},
+    errorMessage: null,
   };
 
   componentDidMount() {
     this.initializeState();
+    // oxlint-disable-next-line react/no-did-mount-set-state -- Legacy class lifecycle.
     this.setState({isLoading: false});
   }
 
   initializeState() {
-    const {subscription, billingConfig, canProvisionDsPlan = false} = this.props;
+    const {subscription, billingConfig} = this.props;
 
     const provisionablePlans = billingConfig
-      ? billingConfig.planList.reduce(
-          (acc, plan) => {
-            if (
-              (isAmEnterprisePlan(plan.id) ||
-                plan.id === 'e1' ||
-                plan.id === 'mm2_a' ||
-                plan.id === 'mm2_b') &&
-              !plan.id.endsWith('_ac') &&
-              !plan.id.endsWith('_auf') &&
-              !isTrialPlan(plan.id) &&
-              (isAm3DsPlan(plan.id) ? canProvisionDsPlan : true)
-            ) {
-              acc[plan.id] = plan;
-            }
-            return acc;
-          },
-          {} as Record<string, Plan>
-        )
+      ? billingConfig.planList.reduce<Record<string, Plan>>((acc, plan) => {
+          if (
+            plan.isEnterprise &&
+            // Legacy errors-only enterprise plans (e1, mm2) can no longer be
+            // provisioned.
+            hasPerformance(plan) &&
+            plan.billingInterval === MONTHLY
+          ) {
+            acc[plan.id] = plan;
+          }
+          return acc;
+        }, {})
       : {};
 
-    this.setState(state => ({
-      ...state,
-      provisionablePlans,
-    }));
+    this.setState(state => ({...state, provisionablePlans}));
 
-    const existingPlanWithoutSuffix = subscription.plan.endsWith('_auf')
-      ? subscription.plan.slice(0, -4)
-      : subscription.plan.endsWith('_ac')
-        ? subscription.plan.slice(0, -3)
-        : subscription.plan;
-    const existingPlanIsEnterprise = Object.keys(provisionablePlans).includes(
-      existingPlanWithoutSuffix
+    const existingPlanId = Object.keys(provisionablePlans).find(
+      planId =>
+        getIntervalAgnosticPlanId(planId) === getIntervalAgnosticPlanId(subscription.plan)
     );
+    const existingPlanIsEnterprise = existingPlanId !== undefined;
 
     const reservedBudgets = subscription.reservedBudgets;
     const reservedBudgetMetricHistories: Record<string, ReservedBudgetMetricHistory> = {};
@@ -230,6 +261,9 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
         reservedBudgetMetricHistories[category] = info;
       });
     });
+    const seerBudget = reservedBudgets?.find(
+      budget => budget.apiName === ReservedBudgetCategoryType.SEER
+    )?.reservedBudget;
 
     const infoFromMetricHistories: Record<string, any> = {};
     Object.entries(subscription.categories).forEach(([category, info]) => {
@@ -253,7 +287,7 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
     });
     const enterpriseData = existingPlanIsEnterprise
       ? {
-          plan: existingPlanWithoutSuffix,
+          plan: existingPlanId,
           billingInterval: subscription.billingInterval,
           retainOnDemandBudget: false,
           type: subscription.type,
@@ -279,6 +313,7 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
         ...state.data,
         ...enterpriseData,
         ...infoFromMetricHistories,
+        seerBudget: toDollars(seerBudget ?? 0),
       },
     }));
   }
@@ -288,46 +323,83 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
   };
 
   get endpoint() {
-    return `/customers/${this.props.orgId}/provision-subscription/`;
+    return getApiUrl('/customers/$organizationIdOrSlug/provision-subscription/', {
+      path: {organizationIdOrSlug: this.props.orgId},
+    });
   }
 
   isEnablingOnDemandMaxSpend = () =>
     this.state.data.onDemandInvoicedManual === 'SHARED' ||
     this.state.data.onDemandInvoicedManual === 'PER_CATEGORY';
 
+  handleSoftCapTypeChange = (
+    capitalizedApiName: string,
+    softCapType: string | undefined
+  ) => {
+    this.setState(state => ({
+      ...state,
+      data: {
+        ...state.data,
+        [`softCapType${capitalizedApiName}`]: softCapType ? softCapType : null,
+      },
+    }));
+  };
+
   isEnablingSoftCap = () =>
     Object.entries(this.state.data)
       .filter(([key, _]) => key.startsWith('softCapType'))
       .some(([_, value]) => value !== null);
 
+  isReservedBudgetCategory = (category: DataCategory): boolean => {
+    const seerCategories = [DataCategory.SEER_AUTOFIX, DataCategory.SEER_SCANNER];
+
+    return seerCategories.includes(category);
+  };
+
   /**
-   * If the user has set reserved CPEs for both span categories, assume we're setting the spans budget
+   * If the user has set reserved CPEs for both Seer categories, assume we're setting the Seer budget
    * NOTE: this and probably the way we let users set reserved budgets in this form will need to
    * change if we ever allowed reserved budgets for other subsets of categories
    */
-  isSettingSpansBudget = () =>
-    isAm3DsPlan(this.state.data.plan) &&
+  isSettingSeerBudget = () =>
     Object.entries(this.state.data)
-      .filter(([key, _]) => key.startsWith('reservedCpeSpans'))
-      .every(([_, value]) => !!value) &&
-    Object.keys(this.state.data).filter(key => key.startsWith('reservedCpeSpans'))
-      .length >= 2;
+      .filter(
+        ([key, _]) =>
+          key.startsWith('reservedCpeSeerAutofix') ||
+          key.startsWith('reservedCpeSeerScanner')
+      )
+      .every(([_, value]) => value !== null && value !== undefined) &&
+    Object.keys(this.state.data).filter(
+      key =>
+        key.startsWith('reservedCpeSeerAutofix') ||
+        key.startsWith('reservedCpeSeerScanner')
+    ).length >= 2;
+
+  isSettingReservedBudget = (category: DataCategory) => {
+    if (
+      category === DataCategory.SEER_AUTOFIX ||
+      category === DataCategory.SEER_SCANNER
+    ) {
+      return this.isSettingSeerBudget();
+    }
+    return false;
+  };
 
   /**
-   * Whether the user has set all the required fields to provision a spans budget.
-   * These include the reserved CPEs and reserved volumes for each span category,
-   * as well as a custom price for spans which serves as the budget amount.
+   * Whether the user has set all the required fields to provision a Seer budget.
+   * These include the reserved CPEs and reserved volumes for each Seer category,
+   * as well as a budget amount.
    */
-  hasCompleteSpansBudget = () =>
-    this.isSettingSpansBudget() &&
+  hasCompleteSeerBudget = () =>
+    this.isSettingSeerBudget() &&
     Object.entries(this.state.data)
-      .filter(([key, _]) => key.startsWith('reservedSpans'))
+      .filter(([key, _]) => key.startsWith('reservedSeer') && key !== 'reservedSeerUsers')
       .every(([_, value]) => value === RESERVED_BUDGET_QUOTA) &&
-    this.state.data.customPriceSpans;
+    this.state.data.seerBudget;
 
   /**
-   * If the user is changing the on-demand max spend mode or disabling it,
-   * don't retain the customer's existing on-demand max spend settings.
+   * If the user is changing the PAYG max spend mode or disabling it,
+   * don't retain the customer's existing PAYG max spend settings.
    */
   disableRetainOnDemand = () => {
     if (this.state.data.onDemandInvoicedManual === null) {
@@ -345,13 +417,47 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
     );
   };
 
-  onSubmit: Form['props']['onSubmit'] = (formData, _onSubmitSuccess, onSubmitError) => {
+  onSubmitError = (errorData: {responseJSON: Record<string, any>}) => {
+    // Display first error message found
+    const errors = errorData.responseJSON;
+    if (errors) {
+      const firstKey = Object.keys(errors)[0];
+      if (firstKey) {
+        const errorValue = errors[firstKey];
+        const message = Array.isArray(errorValue)
+          ? errorValue[0]
+          : typeof errorValue === 'string'
+            ? errorValue
+            : JSON.stringify(errorValue);
+        this.setState({errorMessage: message});
+      }
+    }
+  };
+
+  handleSubmit = async () => {
+    this.setState({errorMessage: null});
     const postData: Record<string, any> = {...this.state.data};
 
-    for (const k in formData) {
-      if (formData[k] !== '' && formData[k] !== null) {
-        postData[k] = formData[k];
+    // Ensure numeric fields are numbers, not strings (Input onChange gives strings)
+    for (const key of Object.keys(postData)) {
+      const val = postData[key];
+      if (typeof val === 'string' && val !== '' && !isNaN(Number(val))) {
+        if (
+          key.startsWith('reserved') ||
+          key.startsWith('customPrice') ||
+          key.startsWith('paygCpe') ||
+          key.startsWith('reservedCpe') ||
+          key === 'seerBudget'
+        ) {
+          postData[key] = Number(val);
+        }
       }
+    }
+
+    // Ensure managed reflects the displayed value (plan selected = managed)
+    const hasCustomSkuPricesForManaged = Boolean(postData.plan);
+    if (hasCustomSkuPricesForManaged) {
+      postData.managed = true;
     }
 
     // clear conflicting fields regarding when the changes take effect
@@ -362,8 +468,9 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
       delete postData.coterm;
     }
 
-    // remove custom price fields if the plan is not AM Enterprise
-    const hasCustomSkuPrices = isAmEnterprisePlan(postData.plan);
+    // remove custom price fields if no plan is selected; every provisionable
+    // plan is AM Enterprise and has custom SKU prices
+    const hasCustomSkuPrices = Boolean(postData.plan);
     if (!hasCustomSkuPrices) {
       const customSkuFields = Object.keys(postData).filter(
         key => key.startsWith('customPrice') && key !== 'customPrice'
@@ -374,7 +481,9 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
     }
 
     const allCategories = Object.values(DATA_CATEGORY_INFO).map(c => c.plural);
-    const planCategories = this.state.provisionablePlans[postData.plan]?.categories ?? [];
+    const planCategories = allCategories.filter(c =>
+      this.state.provisionablePlans[postData.plan]?.categories.includes(c)
+    );
 
     // remove fields for any categories that are not in the selected plan
     allCategories.forEach(category => {
@@ -388,7 +497,7 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
       }
     });
 
-    // remove on-demand fields if the plan is not invoiced
+    // remove PAYG fields if the plan is not invoiced
     if (postData.type !== 'invoiced') {
       delete postData.onDemandInvoicedManual;
       const paygCpeFields = Object.keys(postData).filter(key =>
@@ -401,25 +510,16 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
       // clear corresponding state
       this.setState(state => ({
         ...state,
-        data: {
-          ...state.data,
-          onDemandInvoicedManual: null,
-        },
+        data: {...state.data, onDemandInvoicedManual: null},
       }));
     }
 
-    // soft cap and on-demand max spend are mutually exclusive
+    // soft cap and PAYG max spend are mutually exclusive
     if (this.isEnablingOnDemandMaxSpend()) {
       Object.keys(postData).forEach(key => {
         if (key.startsWith('softCapType')) {
           postData[key] = null;
-          this.setState(state => ({
-            ...state,
-            data: {
-              ...state.data,
-              [key]: null,
-            },
-          }));
+          this.setState(state => ({...state, data: {...state.data, [key]: null}}));
         }
       });
     } else {
@@ -444,11 +544,14 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
     Object.entries(postData).forEach(([key, value]) => {
       if (
         (key.startsWith('paygCpe') || key.startsWith('reservedCpe')) &&
-        !isNaN(value as number)
+        typeof value === 'number'
       ) {
-        postData[key] = toCpeCents(value as number); // price should be in 0.000001 cents
-      } else if (key.startsWith('customPrice') && !isNaN(value as number)) {
-        postData[key] = toCents(value as number); // price should be in cents
+        postData[key] = toCpeCents(value);
+      } else if (
+        (key.startsWith('customPrice') || key === 'seerBudget') &&
+        typeof value === 'number'
+      ) {
+        postData[key] = toCents(value);
       }
     });
 
@@ -466,7 +569,7 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
       }, 0);
 
       if (hasCustomSkuPrices && postData.customPrice !== skuSum) {
-        onSubmitError({
+        this.onSubmitError({
           responseJSON: {
             customPrice: ['Custom Price must be equal to sum of SKU prices'],
           },
@@ -475,12 +578,12 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
       }
     }
 
-    // override retainOnDemandBudget based on whether user is changing the mode or disabling on-demand, or not
+    // override retainOnDemandBudget based on whether user is changing the mode or disabling PAYG, or not
     postData.retainOnDemandBudget = postData.retainOnDemandBudget
       ? !this.disableRetainOnDemand()
       : false;
 
-    if (isAmPlan(postData.plan)) {
+    if (postData.plan) {
       // Setting soft cap types to null if not `ON_DEMAND` or `TRUE_FORWARD` ensures soft cap type
       // is disabled if it was set but is not set with the new provisioning request.
       planCategories.forEach(category => {
@@ -503,52 +606,35 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
       };
     }
 
-    if (isAm3DsPlan(postData.plan)) {
-      // Validate DS plan and reserved spans budget
-      if (this.hasCompleteSpansBudget()) {
-        postData.reservedBudgets = [
-          {
-            categories: [
-              DATA_CATEGORY_INFO[DataCategoryExact.SPAN].plural,
-              DATA_CATEGORY_INFO[DataCategoryExact.SPAN_INDEXED].plural,
-            ],
-            budget: postData.customPriceSpans,
-          },
-        ];
-      } else {
-        onSubmitError({
-          responseJSON: {
-            customPriceSpans: [
-              'Dynamic Sampling plans require reserved spans budget with reserved CPEs for both accepted and stored spans',
-            ],
-          },
-        });
-        return;
-      }
+    postData.reservedBudgets = [];
+    if (this.hasCompleteSeerBudget()) {
+      postData.reservedBudgets.push({
+        categories: [DataCategory.SEER_AUTOFIX, DataCategory.SEER_SCANNER],
+        budget: postData.seerBudget,
+      });
+    } else {
+      delete postData.reservedCpeSeerAutofix;
+      delete postData.reservedCpeSeerScanner;
     }
-    this.props.api.request(this.endpoint, {
-      method: 'POST',
-      data: postData,
-      success: () => {
-        this.props.onSuccess();
-        this.props.closeModal();
-      },
-      error: error => {
-        onSubmitError({
-          responseJSON: error.responseJSON,
-        });
-      },
-    });
+    delete postData.seerBudget;
+
+    try {
+      await fetchMutation({method: 'POST', url: this.endpoint, data: postData});
+      this.props.onSuccess();
+      this.props.closeModal();
+    } catch (error: any) {
+      this.onSubmitError({responseJSON: error.responseJSON});
+    }
   };
 
   render() {
     const {Header, Body, closeModal} = this.props;
     const {data} = this.state;
 
-    const isAmEnt = isAmEnterprisePlan(data.plan);
-    const isAm3Ds = isAm3DsPlan(data.plan);
-    const hasCustomSkuPrices = isAmEnt;
+    // every provisionable plan is AM Enterprise and has custom SKU prices
+    const hasCustomSkuPrices = Boolean(data.plan);
     const hasCustomPrice = hasCustomSkuPrices || !!data.managed; // Refers to ACV
+    const selectedPlan = this.state.provisionablePlans[data.plan];
 
     if (this.state.isLoading) {
       return <LoadingIndicator />;
@@ -558,327 +644,380 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
       <Fragment>
         <Header>Provision Subscription Changes</Header>
         <Body>
-          <Form
-            onSubmit={this.onSubmit}
-            onCancel={closeModal}
-            submitLabel="Submit"
-            cancelLabel="Cancel"
-            footerClass="modal-footer"
+          <form
+            onSubmit={e => {
+              e.preventDefault();
+              this.handleSubmit();
+            }}
           >
-            <Columns>
+            {this.state.errorMessage ? (
+              <div className="alert alert-error">{this.state.errorMessage}</div>
+            ) : null}
+            <Grid gap="2xl" columns="1fr 1fr">
               <div>
-                <SelectField
-                  label="Plan"
-                  name="plan"
-                  clearable={false}
-                  choices={Object.entries(this.state.provisionablePlans)
-                    .reverse()
-                    .map(([id, plan]) => {
-                      const suffix = isAm3DsPlan(plan.id) ? ' with Dynamic Sampling' : '';
-
-                      return [
-                        id,
-                        `${plan.name}${suffix} (${isAmPlan(plan.id) ? getAmPlanTier(plan.id) : plan.id === 'e1' ? 'mm1' : 'mm2'})`,
-                      ];
-                    })}
-                  onChange={v => {
-                    // Reset price fields if next plan is not AM Enterprise
-                    const isManagedPlan = isAmEnterprisePlan(v as string);
-                    const chosenPlanIsAm3Ds = isAm3DsPlan(v as string);
-                    const nextPrices = isManagedPlan
-                      ? {}
-                      : Object.keys(this.state.data)
-                          .filter(key => key.startsWith('customPrice'))
-                          .reduce((acc, key) => {
-                            return {...acc, [key]: ''};
-                          }, {});
-                    const nextReservedCpes = chosenPlanIsAm3Ds
-                      ? {}
-                      : Object.keys(this.state.data)
-                          .filter(key => key.startsWith('reservedCpe'))
-                          .reduce((acc, key) => {
-                            return {...acc, [key]: ''};
-                          }, {});
-
-                    this.setState(state => ({
-                      ...state,
-                      data: {
-                        ...state.data,
-                        plan: v,
-                        ...nextPrices,
-                        ...nextReservedCpes,
-                      },
-                    }));
-                  }}
-                  value={this.state.data.plan}
-                />
-                <BooleanField
+                <SelectFieldWrapper label="Plan" name="plan">
+                  <Select
+                    name="plan"
+                    id="id-plan"
+                    aria-label="Plan"
+                    clearable={false}
+                    options={Object.entries(this.state.provisionablePlans)
+                      .reverse()
+                      .map(([id, plan]) => ({
+                        value: id,
+                        label: `${plan.name} (${plan.id})`,
+                      }))}
+                    onChange={(option: any) => {
+                      const v = option?.value;
+                      // Reset reserved CPEs when changing plans
+                      const nextReservedCpes = Object.keys(this.state.data)
+                        .filter(key => key.startsWith('reservedCpe'))
+                        .reduce<Record<string, null>>((acc, key) => {
+                          return {...acc, [key]: null};
+                        }, {});
+                      this.setState(state => ({
+                        ...state,
+                        data: {...state.data, plan: v, ...nextReservedCpes},
+                      }));
+                    }}
+                    value={this.state.data.plan}
+                  />
+                </SelectFieldWrapper>
+                <FormFieldWrapper
                   label={`Apply Changes at the End of the Current Billing Period (${prettyDate(
-                    this.props.subscription.contractPeriodEnd
+                    this.props.subscription.billingPeriodEnd
                   )})`}
                   name="atPeriodEnd"
-                  disabled={this.state.data.coterm}
-                  onChange={v =>
-                    this.setState(state => ({
-                      ...state,
-                      effectiveAtDisabled: !!v,
-                      data: {...state.data, atPeriodEnd: v},
-                    }))
-                  }
-                />
-                <BooleanField
-                  label="Apply Changes To Current Subscription"
-                  name="coterm"
-                  disabled={this.state.data.atPeriodEnd}
-                  onChange={v =>
-                    this.setState(state => ({
-                      ...state,
-                      data: {...state.data, coterm: v},
-                      effectiveAtDisabled: !!v,
-                    }))
-                  }
-                />
-                <DateField
-                  label="Start Date"
-                  name="effectiveAt"
-                  help="The date at which this change should take effect."
-                  disabled={this.state.effectiveAtDisabled}
-                  required={!this.state.effectiveAtDisabled}
-                />
-                <SelectField
-                  label="Billing Interval"
-                  name="billingInterval"
-                  choices={[
-                    ['annual', 'Annual'],
-                    ['monthly', 'Monthly'],
-                  ]}
-                  disabled={!this.state.data.plan}
-                  required={!!this.state.data.plan}
-                  value={this.state.data.billingInterval}
-                  onChange={v =>
-                    this.setState(state => ({
-                      ...state,
-                      data: {
-                        ...this.state.data,
-                        billingInterval: v,
-                      },
-                    }))
-                  }
-                />
-                <BooleanField
-                  label="Managed Subscription"
-                  name="managed"
-                  value={hasCustomSkuPrices || this.state.data.managed}
-                  onChange={v =>
-                    this.setState(state => ({
-                      ...state,
-                      data: {
-                        ...state.data,
-                        managed: v,
-                        customPrice: v ? state.data.customPrice : '',
-                      },
-                    }))
-                  }
-                />
-
-                <SelectField
-                  label="Billing Type"
-                  name="type"
-                  choices={[
-                    ['invoiced', 'Invoiced'],
-                    ['credit_card', 'Credit Card'],
-                  ]}
-                  onChange={v => {
-                    if (v === 'credit_card') {
+                >
+                  <Switch
+                    id="id-atPeriodEnd"
+                    disabled={this.state.data.coterm}
+                    checked={!!this.state.data.atPeriodEnd}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                      const v = e.target.checked;
                       this.setState(state => ({
                         ...state,
-                        data: {...state.data, onDemandInvoicedManual: ''},
-                      }));
-                    }
-                    this.setState(state => ({...state, data: {...state.data, type: v}}));
-                  }}
-                  value={this.state.data.type}
-                />
-                {this.state.data.type === 'invoiced' && (
-                  <StyledSelectFieldWithHelpText
-                    label="On-Demand Max Spend Setting"
-                    name="onDemandInvoicedManual"
-                    choices={
-                      isAm3Plan(this.state.data.plan)
-                        ? [
-                            ['SHARED', 'Shared'],
-                            ['DISABLE', 'Disable'],
-                          ]
-                        : [
-                            ['SHARED', 'Shared'],
-                            ['PER_CATEGORY', 'Per Category'],
-                            ['DISABLE', 'Disable'],
-                          ]
-                    }
-                    help="Used to enable (Shared or Per Category) or disable on-demand max spend for invoiced customers. Cannot be provisioned with soft cap."
-                    clearable
-                    disabled={
-                      this.state.data.type === 'credit_card' || this.isEnablingSoftCap()
-                    }
-                    value={this.state.data.onDemandInvoicedManual}
-                    onChange={v => {
-                      this.setState(state => ({
-                        ...state,
-                        data: {...state.data, onDemandInvoicedManual: v ? v : null},
+                        effectiveAtDisabled: !!v,
+                        data: {...state.data, atPeriodEnd: v},
                       }));
                     }}
                   />
-                )}
-
-                {!this.disableRetainOnDemand() && (
-                  <BooleanField
-                    label="Retain On-Demand Budget"
-                    name="retainOnDemandBudget"
-                    value={this.state.data.retainOnDemandBudget}
-                    help="Check to retain the customer's current On-Demand Budget. Otherwise, the customer's On-Demand Budget will be set based on the default calculations (0.5 times the monthly plan price)."
-                    onChange={v =>
+                </FormFieldWrapper>
+                <FormFieldWrapper
+                  label="Apply Changes To Current Subscription"
+                  name="coterm"
+                >
+                  <Switch
+                    id="id-coterm"
+                    disabled={this.state.data.atPeriodEnd}
+                    checked={!!this.state.data.coterm}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                      const v = e.target.checked;
+                      this.setState(state => ({
+                        ...state,
+                        data: {...state.data, coterm: v},
+                        effectiveAtDisabled: !!v,
+                      }));
+                    }}
+                  />
+                </FormFieldWrapper>
+                <FormFieldWrapper
+                  label="Start Date"
+                  name="effectiveAt"
+                  help="The date at which this change should take effect."
+                >
+                  <Input
+                    id="id-effectiveAt"
+                    type="date"
+                    name="effectiveAt"
+                    disabled={this.state.effectiveAtDisabled}
+                    required={!this.state.effectiveAtDisabled}
+                    value={this.state.data.effectiveAt ?? ''}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                      this.setState(state => ({
+                        ...state,
+                        data: {...state.data, effectiveAt: e.target.value},
+                      }))
+                    }
+                  />
+                </FormFieldWrapper>
+                <SelectFieldWrapper label="Billing Interval" name="billingInterval">
+                  <Select
+                    name="billingInterval"
+                    id="id-billingInterval"
+                    aria-label="Billing Interval"
+                    options={[
+                      {value: 'annual', label: 'Annual'},
+                      {value: 'monthly', label: 'Monthly'},
+                    ]}
+                    disabled={!this.state.data.plan}
+                    value={this.state.data.billingInterval}
+                    onChange={(option: any) => {
+                      const v = option?.value;
+                      this.setState(state => ({
+                        ...state,
+                        data: {...this.state.data, billingInterval: v},
+                      }));
+                    }}
+                  />
+                </SelectFieldWrapper>
+                <FormFieldWrapper label="Managed Subscription" name="managed">
+                  <Switch
+                    id="id-managed"
+                    checked={!!(hasCustomSkuPrices || this.state.data.managed)}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                      const v = e.target.checked;
                       this.setState(state => ({
                         ...state,
                         data: {
                           ...state.data,
-                          retainOnDemandBudget: v,
+                          managed: v,
+                          customPrice: v ? state.data.customPrice : '',
                         },
-                      }))
-                    }
+                      }));
+                    }}
                   />
+                </FormFieldWrapper>
+
+                <SelectFieldWrapper label="Billing Type" name="type">
+                  <Select
+                    name="type"
+                    id="id-type"
+                    aria-label="Billing Type"
+                    options={[
+                      {value: 'invoiced', label: 'Invoiced'},
+                      {value: 'credit_card', label: 'Credit Card'},
+                    ]}
+                    onChange={(option: any) => {
+                      const v = option?.value;
+                      if (v === 'credit_card') {
+                        this.setState(state => ({
+                          ...state,
+                          data: {...state.data, onDemandInvoicedManual: ''},
+                        }));
+                      }
+                      this.setState(state => ({
+                        ...state,
+                        data: {...state.data, type: v},
+                      }));
+                    }}
+                    value={this.state.data.type}
+                  />
+                </SelectFieldWrapper>
+                {this.state.data.type === 'invoiced' && (
+                  <SelectFieldWrapper
+                    label={`${selectedPlan ? displayBudgetName(selectedPlan, {title: true}) : 'Pay-as-you-go'} Max Spend Setting`}
+                    name="onDemandInvoicedManual"
+                    help={`Used to enable (Shared or Per Category) or disable ${selectedPlan ? displayBudgetName(selectedPlan) : 'pay-as-you-go'} max spend for invoiced customers. Cannot be provisioned with soft cap.`}
+                  >
+                    <Select
+                      name="onDemandInvoicedManual"
+                      id="id-onDemandInvoicedManual"
+                      aria-label={`${selectedPlan ? displayBudgetName(selectedPlan, {title: true}) : 'Pay-as-you-go'} Max Spend Setting`}
+                      options={
+                        // per-category max spend is only available on plans
+                        // with on-demand budget modes
+                        selectedPlan && !selectedPlan.hasOnDemandModes
+                          ? [
+                              {value: 'SHARED', label: 'Shared'},
+                              {value: 'DISABLE', label: 'Disable'},
+                            ]
+                          : [
+                              {value: 'SHARED', label: 'Shared'},
+                              {value: 'PER_CATEGORY', label: 'Per Category'},
+                              {value: 'DISABLE', label: 'Disable'},
+                            ]
+                      }
+                      clearable
+                      disabled={
+                        this.state.data.type === 'credit_card' || this.isEnablingSoftCap()
+                      }
+                      value={this.state.data.onDemandInvoicedManual}
+                      onChange={(option: any) => {
+                        const v = option?.value;
+                        this.setState(state => ({
+                          ...state,
+                          data: {...state.data, onDemandInvoicedManual: v ? v : null},
+                        }));
+                      }}
+                    />
+                  </SelectFieldWrapper>
                 )}
-                {this.state.data.plan &&
-                  (this.state.provisionablePlans[this.state.data.plan]?.categories
-                    .length ?? 0) > 0 && (
-                    <Fragment>
-                      <SectionHeader>Plan Quotas</SectionHeader>
-                      <SectionHeaderDescription>
-                        Monthly quantities for each SKU
-                      </SectionHeaderDescription>
-                      {this.state.data.plan &&
-                        (
-                          this.state.provisionablePlans[this.state.data.plan]
-                            ?.categories ?? []
-                        ).map(category => {
-                          const categoryInfo = getCategoryInfoFromPlural(
-                            category as DataCategory
-                          );
-                          if (!categoryInfo) {
-                            return null;
-                          }
-                          const titleName = getPlanCategoryName({
-                            plan: this.state.provisionablePlans[this.state.data.plan],
-                            category,
-                            title: true,
-                            hadCustomDynamicSampling: isAm3Ds,
-                          });
-                          const suffix =
-                            category === DataCategory.ATTACHMENTS ? ' (in GB)' : '';
-                          const capitalizedApiName = this.capitalizeForApiName(
-                            categoryInfo.plural
-                          );
-                          return (
-                            <Fragment key={categoryInfo.plural}>
-                              <NumberField
-                                label={`Reserved ${titleName}${suffix}`}
-                                name={`reserved${capitalizedApiName}`}
-                                required
-                                disabled={
+
+                {!this.disableRetainOnDemand() && (
+                  <FormFieldWrapper
+                    label={`Retain ${selectedPlan ? displayBudgetName(selectedPlan, {title: true}) : 'Pay-as-you-go'} Budget`}
+                    name="retainOnDemandBudget"
+                    help={`Check to retain the customer's current ${selectedPlan ? displayBudgetName(selectedPlan, {title: true}) : 'Pay-as-you-go'} Budget. Otherwise, the customer's ${selectedPlan ? displayBudgetName(selectedPlan) : 'Pay-as-you-go'} Budget will be set based on the default calculations (0.5 times the monthly plan price).`}
+                  >
+                    <Switch
+                      id="id-retainOnDemandBudget"
+                      checked={!!this.state.data.retainOnDemandBudget}
+                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                        const v = e.target.checked;
+                        this.setState(state => ({
+                          ...state,
+                          data: {...state.data, retainOnDemandBudget: v},
+                        }));
+                      }}
+                    />
+                  </FormFieldWrapper>
+                )}
+                {selectedPlan && (selectedPlan?.categories.length ?? 0) > 0 && (
+                  <Fragment>
+                    <SectionHeader>Plan Quotas</SectionHeader>
+                    <SectionHeaderDescription>
+                      Monthly quantities for each SKU
+                    </SectionHeaderDescription>
+                    {selectedPlan?.categories.map(category => {
+                      const categoryInfo = getCategoryInfoFromPlural(category);
+                      if (!categoryInfo) {
+                        return null;
+                      }
+                      const titleName = getPlanCategoryName({
+                        plan: selectedPlan,
+                        category,
+                        title: true,
+                      });
+                      const suffix = isByteCategory(category) ? ' (in GB)' : '';
+                      const capitalizedApiName = this.capitalizeForApiName(
+                        categoryInfo.plural
+                      );
+                      return (
+                        <Fragment key={categoryInfo.plural}>
+                          <FormFieldWrapper
+                            label={`Reserved ${titleName}${suffix}`}
+                            name={`reserved${capitalizedApiName}`}
+                          >
+                            <Input
+                              id={`id-reserved${capitalizedApiName}`}
+                              type="number"
+                              name={`reserved${capitalizedApiName}`}
+                              required
+                              disabled={
+                                Number(
                                   this.state.data[`reservedCpe${capitalizedApiName}`]
-                                }
-                                value={this.state.data[`reserved${capitalizedApiName}`]}
-                                onChange={v =>
-                                  this.setState(state => ({
-                                    ...state,
-                                    data: {
-                                      ...state.data,
-                                      [`reserved${capitalizedApiName}`]: v,
-                                    },
-                                  }))
-                                }
-                              />
-                              <SelectField
-                                label={`Soft Cap Type ${titleName}`}
-                                name={`softCapType${capitalizedApiName}`}
-                                clearable
-                                required={false}
-                                choices={[
-                                  ['ON_DEMAND', 'On Demand'],
-                                  ['TRUE_FORWARD', 'True Forward'],
-                                ]}
-                                disabled={this.isEnablingOnDemandMaxSpend()}
-                                value={
-                                  this.state.data[`softCapType${capitalizedApiName}`]
-                                }
-                                onChange={v =>
-                                  this.setState(state => ({
-                                    ...state,
-                                    data: {
-                                      ...state.data,
-                                      [`softCapType${capitalizedApiName}`]: v ? v : null,
-                                    },
-                                  }))
-                                }
-                              />
-                              {isAm3Ds &&
-                                [DataCategory.SPANS, DataCategory.SPANS_INDEXED].includes(
-                                  category as DataCategory
-                                ) && (
-                                  <StyledDollarsAndCentsField
-                                    label={`Reserved Cost-Per-Event ${titleName}`}
-                                    name={`reservedCpe${capitalizedApiName}`}
-                                    value={data[`reservedCpe${capitalizedApiName}`]}
-                                    step={0.00000001}
-                                    min={0.00000001}
-                                    max={1}
-                                    onChange={v =>
+                                ) > 0
+                              }
+                              value={
+                                this.state.data[`reserved${capitalizedApiName}`] ?? ''
+                              }
+                              onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                                this.setState(state => ({
+                                  ...state,
+                                  data: {
+                                    ...state.data,
+                                    [`reserved${capitalizedApiName}`]: e.target.value
+                                      ? Number(e.target.value)
+                                      : '',
+                                  },
+                                }))
+                              }
+                            />
+                          </FormFieldWrapper>
+                          <SoftCapTypeField
+                            capitalizedApiName={capitalizedApiName}
+                            titleName={titleName}
+                            disabled={this.isEnablingOnDemandMaxSpend()}
+                            value={this.state.data[`softCapType${capitalizedApiName}`]}
+                            onChange={this.handleSoftCapTypeChange}
+                          />
+                          {this.isReservedBudgetCategory(category) && (
+                            <FormFieldWrapper
+                              label={`Reserved Cost-Per-Event ${titleName}`}
+                              name={`reservedCpe${capitalizedApiName}`}
+                            >
+                              <DollarsAndCentsContainer>
+                                <span className="dollar-sign">$</span>
+                                <Input
+                                  id={`id-reservedCpe${capitalizedApiName}`}
+                                  type="number"
+                                  name={`reservedCpe${capitalizedApiName}`}
+                                  step={0.00000001}
+                                  min={0}
+                                  max={1}
+                                  value={data[`reservedCpe${capitalizedApiName}`] ?? ''}
+                                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                                    const v = e.target.value;
+                                    // Normalize and validate CPE value before updating state
+                                    const normalizedValue =
+                                      typeof v === 'number'
+                                        ? v
+                                        : parseFloat(String(v || '').trim());
+
+                                    this.setState(state => {
+                                      const updates: Record<string, any> = {
+                                        [`reservedCpe${capitalizedApiName}`]: v,
+                                      };
+
+                                      if (
+                                        Number.isFinite(normalizedValue) &&
+                                        normalizedValue > 0
+                                      ) {
+                                        // Set reserved to RESERVED_BUDGET_QUOTA when CPE has a valid positive value
+                                        // This indicates the category should use budget-based billing
+                                        updates[`reserved${capitalizedApiName}`] =
+                                          RESERVED_BUDGET_QUOTA;
+                                      } else if (
+                                        state.data[`reserved${capitalizedApiName}`] ===
+                                        RESERVED_BUDGET_QUOTA
+                                      ) {
+                                        // Clear reserved field when CPE is invalid to maintain consistency
+                                        // and allow manual reserved quantity input
+                                        updates[`reserved${capitalizedApiName}`] = '';
+                                      }
+                                      // Otherwise, leave reserved unchanged
+
+                                      return {
+                                        ...state,
+                                        data: {...state.data, ...updates},
+                                      };
+                                    });
+                                  }}
+                                  onBlur={() => {
+                                    const currentValue = parseFloat(
+                                      this.state.data[`reservedCpe${capitalizedApiName}`]
+                                    );
+                                    if (!isNaN(currentValue)) {
                                       this.setState(state => ({
                                         ...state,
                                         data: {
                                           ...state.data,
-                                          [`reservedCpe${capitalizedApiName}`]: v,
-                                          [`reserved${capitalizedApiName}`]:
-                                            RESERVED_BUDGET_QUOTA,
+                                          [`reservedCpe${capitalizedApiName}`]:
+                                            currentValue.toFixed(CPE_DECIMAL_PRECISION),
                                         },
-                                      }))
+                                      }));
                                     }
-                                    onBlur={() => {
-                                      const currentValue = parseFloat(
-                                        this.state.data[
-                                          `reservedCpe${capitalizedApiName}`
-                                        ]
-                                      );
-                                      if (!isNaN(currentValue)) {
-                                        this.setState(state => ({
-                                          ...state,
-                                          data: {
-                                            ...state.data,
-                                            [`reservedCpe${capitalizedApiName}`]:
-                                              currentValue.toFixed(CPE_DECIMAL_PRECISION),
-                                          },
-                                        }));
-                                      }
-                                    }}
-                                  />
-                                )}
-                              {this.isEnablingOnDemandMaxSpend() && (
-                                <StyledDollarsAndCentsField
-                                  label={`On-Demand Cost-Per-Event ${titleName}`}
+                                  }}
+                                />
+                              </DollarsAndCentsContainer>
+                            </FormFieldWrapper>
+                          )}
+                          {this.isEnablingOnDemandMaxSpend() && (
+                            <FormFieldWrapper
+                              label={`${selectedPlan ? displayBudgetName(selectedPlan, {title: true}) : 'Pay-as-you-go'} Cost-Per-Event ${titleName}`}
+                              name={`paygCpe${capitalizedApiName}`}
+                            >
+                              <DollarsAndCentsContainer>
+                                <span className="dollar-sign">$</span>
+                                <Input
+                                  id={`id-paygCpe${capitalizedApiName}`}
+                                  type="number"
                                   name={`paygCpe${capitalizedApiName}`}
-                                  value={data[`paygCpe${capitalizedApiName}`]}
                                   step={0.00000001}
                                   min={0.00000001}
                                   max={1}
-                                  onChange={v =>
+                                  required
+                                  value={data[`paygCpe${capitalizedApiName}`] ?? ''}
+                                  onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                                     this.setState(state => ({
                                       ...state,
                                       data: {
                                         ...state.data,
-                                        [`paygCpe${capitalizedApiName}`]: v,
+                                        [`paygCpe${capitalizedApiName}`]: e.target.value,
                                       },
                                     }))
                                   }
-                                  required
                                   onBlur={() => {
                                     const currentValue = parseFloat(
                                       this.state.data[`paygCpe${capitalizedApiName}`]
@@ -895,120 +1034,175 @@ class ProvisionSubscriptionModal extends Component<ModalProps, ModalState> {
                                     }
                                   }}
                                 />
-                              )}
-                            </Fragment>
-                          );
-                        })}
-                    </Fragment>
-                  )}
+                              </DollarsAndCentsContainer>
+                            </FormFieldWrapper>
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                    {this.isSettingSeerBudget() && (
+                      <FormFieldWrapper
+                        label="Seer Budget"
+                        name="seerBudget"
+                        help="Monthly reserved budget for Seer"
+                      >
+                        <DollarsContainer>
+                          <span className="dollar-sign">$</span>
+                          <Input
+                            id="id-seerBudget"
+                            type="number"
+                            name="seerBudget"
+                            required={this.isSettingSeerBudget()}
+                            value={data.seerBudget ?? ''}
+                            onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                              this.setState(state => ({
+                                ...state,
+                                data: {
+                                  ...state.data,
+                                  seerBudget: e.target.value
+                                    ? Number(e.target.value)
+                                    : '',
+                                },
+                              }))
+                            }
+                          />
+                        </DollarsContainer>
+                      </FormFieldWrapper>
+                    )}
+                  </Fragment>
+                )}
               </div>
               <div>
                 <SectionHeader>Reserved Volume Prices</SectionHeader>
                 <SectionHeaderDescription>
                   Annual prices for reserved volumes, in whole dollars.
                 </SectionHeaderDescription>
-                {this.state.data.plan &&
-                  this.state.provisionablePlans[this.state.data.plan]?.categories.map(
-                    category => {
-                      const categoryInfo = getCategoryInfoFromPlural(
-                        category as DataCategory
-                      );
-                      if (!categoryInfo) {
-                        return null;
-                      }
-                      const titleName = getPlanCategoryName({
-                        plan: this.state.provisionablePlans[this.state.data.plan],
-                        category,
-                        title: true,
-                        hadCustomDynamicSampling: isAm3Ds,
-                      });
-                      const suffix =
-                        category === DataCategory.SPANS &&
-                        isAm3Ds &&
-                        this.isSettingSpansBudget()
-                          ? ' (Reserved Spans Budget)'
-                          : '';
-                      const capitalizedApiName = this.capitalizeForApiName(
-                        categoryInfo.plural
-                      );
-                      return (
-                        <StyledDollarsField
-                          key={`customPrice${capitalizedApiName}`}
-                          label={`Price for ${titleName}${suffix}`}
+                {selectedPlan?.categories.map(category => {
+                  const categoryInfo = getCategoryInfoFromPlural(category);
+                  if (!categoryInfo) {
+                    return null;
+                  }
+                  const titleName = getPlanCategoryName({
+                    plan: selectedPlan,
+                    category,
+                    title: true,
+                  });
+                  const settingReservedBudget = this.isSettingReservedBudget(category);
+                  const isDisabled =
+                    settingReservedBudget && category === DataCategory.SEER_SCANNER;
+                  const priceSuffix =
+                    settingReservedBudget && category === DataCategory.SEER_AUTOFIX
+                      ? ` (${toTitleCase(
+                          Object.values(
+                            selectedPlan?.availableReservedBudgetTypes ?? {}
+                          ).find(budgetInfo =>
+                            budgetInfo.dataCategories.includes(category)
+                          )?.productName ?? ''
+                        )} ARR)`
+                      : '';
+                  const capitalizedApiName = this.capitalizeForApiName(
+                    categoryInfo.plural
+                  );
+                  return (
+                    <FormFieldWrapper
+                      key={`customPrice${capitalizedApiName}`}
+                      label={`Price for ${titleName}${priceSuffix}`}
+                      name={`customPrice${capitalizedApiName}`}
+                    >
+                      <DollarsContainer>
+                        <span className="dollar-sign">$</span>
+                        <Input
+                          id={`id-customPrice${capitalizedApiName}`}
+                          type="number"
                           name={`customPrice${capitalizedApiName}`}
-                          disabled={
-                            !hasCustomSkuPrices ||
-                            (this.isSettingSpansBudget() &&
-                              category === DataCategory.SPANS_INDEXED)
-                          }
+                          disabled={!hasCustomSkuPrices || isDisabled}
                           required={hasCustomSkuPrices}
                           value={
-                            this.isSettingSpansBudget() &&
-                            category === DataCategory.SPANS_INDEXED
+                            isDisabled
                               ? 0
-                              : data[`customPrice${capitalizedApiName}`]
+                              : (data[`customPrice${capitalizedApiName}`] ?? '')
                           }
-                          onChange={v =>
+                          onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                             this.setState(state => ({
                               ...state,
                               data: {
                                 ...state.data,
-                                [`customPrice${capitalizedApiName}`]: v,
+                                [`customPrice${capitalizedApiName}`]: e.target.value
+                                  ? Number(e.target.value)
+                                  : '',
                               },
                             }))
                           }
                         />
-                      );
-                    }
-                  )}
-                <StyledDollarsField
-                  label="Price for PCSS"
-                  name="customPricePcss"
-                  disabled={!hasCustomSkuPrices}
-                  required={hasCustomSkuPrices}
-                  value={data.customPricePcss}
-                  onChange={v =>
-                    this.setState(state => ({
-                      ...state,
-                      data: {
-                        ...state.data,
-                        customPricePcss: v,
-                      },
-                    }))
-                  }
-                />
+                      </DollarsContainer>
+                    </FormFieldWrapper>
+                  );
+                })}
+                <FormFieldWrapper label="Price for PCSS" name="customPricePcss">
+                  <DollarsContainer>
+                    <span className="dollar-sign">$</span>
+                    <Input
+                      id="id-customPricePcss"
+                      type="number"
+                      name="customPricePcss"
+                      disabled={!hasCustomSkuPrices}
+                      required={hasCustomSkuPrices}
+                      value={data.customPricePcss ?? ''}
+                      onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                        this.setState(state => ({
+                          ...state,
+                          data: {
+                            ...state.data,
+                            customPricePcss: e.target.value ? Number(e.target.value) : '',
+                          },
+                        }))
+                      }
+                    />
+                  </DollarsContainer>
+                </FormFieldWrapper>
 
-                <StyledDollarsField
+                <FormFieldWrapper
                   label="Annual Contract Value"
                   name="customPrice"
                   help="Used as a checksum, must be equal to sum of prices above"
-                  required={hasCustomPrice}
-                  disabled={!hasCustomPrice}
-                  value={data.customPrice}
-                  onChange={v =>
-                    this.setState(state => ({
-                      ...state,
-                      data: {
-                        ...state.data,
-                        customPrice: v,
-                      },
-                    }))
-                  }
-                />
+                >
+                  <DollarsContainer>
+                    <span className="dollar-sign">$</span>
+                    <Input
+                      id="id-customPrice"
+                      type="number"
+                      name="customPrice"
+                      required={hasCustomPrice}
+                      disabled={!hasCustomPrice}
+                      value={data.customPrice ?? ''}
+                      onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                        this.setState(state => ({
+                          ...state,
+                          data: {
+                            ...state.data,
+                            customPrice: e.target.value ? Number(e.target.value) : '',
+                          },
+                        }))
+                      }
+                    />
+                  </DollarsContainer>
+                </FormFieldWrapper>
               </div>
-            </Columns>
-          </Form>
+            </Grid>
+            <div className="modal-footer">
+              <button type="button" className="btn btn-default" onClick={closeModal}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary">
+                Submit
+              </button>
+            </div>
+          </form>
         </Body>
       </Fragment>
     );
   }
 }
-
-const Columns = styled('div')`
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: ${space(3)};
-`;
 
 const SectionHeader = styled('h5')`
   margin-bottom: 0;
@@ -1016,7 +1210,7 @@ const SectionHeader = styled('h5')`
 
 const SectionHeaderDescription = styled('small')`
   display: block;
-  margin-bottom: ${space(3)};
+  margin-bottom: ${p => p.theme.space['2xl']};
 `;
 
 const modalCss = css`
@@ -1024,42 +1218,23 @@ const modalCss = css`
   max-width: 1200px;
 `;
 
-const StyledSelectFieldWithHelpText = styled(SelectField)`
-  margin-bottom: 15px;
-
-  div[class*='StyledSelectControl'] {
-    margin-bottom: 0;
-  }
-`;
-
-const StyledDollarsField = styled(DollarsField)`
-  div[class='dollars-field-container'] {
-    display: flex;
-  }
+const DollarsContainer = styled('div')`
+  display: flex;
 
   span[class='dollar-sign'] {
     padding: 12px;
   }
 `;
 
-const StyledDollarsAndCentsField = styled(DollarsAndCentsField)`
-  div[class='dollars-cents-field-container'] {
-    display: flex;
-  }
+const DollarsAndCentsContainer = styled('div')`
+  display: flex;
 
   span[class='dollar-sign'] {
     padding: 12px;
   }
 `;
 
-const Modal = withApi(ProvisionSubscriptionModal);
+type Options = Pick<Props, 'orgId' | 'subscription' | 'onSuccess' | 'billingConfig'>;
 
-type Options = Pick<
-  Props,
-  'orgId' | 'subscription' | 'onSuccess' | 'canProvisionDsPlan' | 'billingConfig'
->;
-
-const triggerProvisionSubscription = (opts: Options) =>
-  openModal(deps => <Modal {...deps} {...opts} />, {modalCss});
-
-export default triggerProvisionSubscription;
+export const triggerProvisionSubscription = (opts: Options) =>
+  openModal(deps => <ProvisionSubscriptionModal {...deps} {...opts} />, {modalCss});

@@ -4,7 +4,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Union, cast
+from typing import Any, Union
 
 from snuba_sdk import (
     And,
@@ -13,7 +13,6 @@ from snuba_sdk import (
     Condition,
     CurriedFunction,
     Direction,
-    Entity,
     Formula,
     Metric,
     MetricsQuery,
@@ -24,7 +23,6 @@ from snuba_sdk import (
     Storage,
     Timeseries,
 )
-from snuba_sdk.formula import FormulaParameterGroup
 from snuba_sdk.mql.mql import parse_mql
 
 from sentry.exceptions import InvalidParams
@@ -44,7 +42,7 @@ from sentry.utils.snuba import bulk_snuba_queries
 
 logger = logging.getLogger(__name__)
 
-FilterTypes = Union[Column, CurriedFunction, Condition, BooleanCondition, str, list]
+FilterTypes = Union[Column, CurriedFunction, Condition, BooleanCondition, str, list[Any]]
 
 
 ALLOWED_GRANULARITIES = [10, 60, 3600, 86400]
@@ -193,7 +191,7 @@ def _resolve_aggregate_aliases(exp: Timeseries | Formula) -> MetricsQuery:
         if not exp.parameters:
             return exp
 
-        aliased_parameters = cast(list[FormulaParameterGroup], exp.parameters)
+        aliased_parameters = exp.parameters
         for i, p in enumerate(aliased_parameters):
             if isinstance(p, (Timeseries, Formula)):
                 aliased_parameters[i] = _resolve_aggregate_aliases(p)
@@ -618,10 +616,6 @@ def _query_meta_table(
         )
 
     requests = [build_request(counters_query)]
-    for mtype in ["sets", "gauges", "distributions"]:
-        new_query = counters_query.set_match(Entity(f"generic_metrics_{mtype}_meta"))
-        new_request = build_request(new_query)
-        requests.append(new_request)
 
     results = bulk_snuba_queries(requests, f"generic_metrics_meta_{column_name}")
     indexed_ids = []

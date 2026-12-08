@@ -1,18 +1,19 @@
 import styled from '@emotion/styled';
 
-import {LinkButton} from 'sentry/components/core/button';
-import EmptyMessage from 'sentry/components/emptyMessage';
-import ProjectBadge from 'sentry/components/idBadge/projectBadge';
-import Panel from 'sentry/components/panels/panel';
-import PanelBody from 'sentry/components/panels/panelBody';
-import PanelHeader from 'sentry/components/panels/panelHeader';
-import PanelItem from 'sentry/components/panels/panelItem';
-import {t} from 'sentry/locale';
-import useOrganization from 'sentry/utils/useOrganization';
-import useProjects from 'sentry/utils/useProjects';
-import {makeAlertsPathname} from 'sentry/views/alerts/pathnames';
+import {LinkButton} from '@sentry/scraps/button';
 
-export default function IntegrationAlertRules() {
+import {EmptyMessage} from 'sentry/components/emptyMessage';
+import ProjectBadge from 'sentry/components/idBadge/projectBadge';
+import {Panel} from 'sentry/components/panels/panel';
+import {PanelBody} from 'sentry/components/panels/panelBody';
+import {PanelHeader} from 'sentry/components/panels/panelHeader';
+import {PanelItem} from 'sentry/components/panels/panelItem';
+import {t} from 'sentry/locale';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useProjects} from 'sentry/utils/useProjects';
+import {makeAutomationCreatePathname} from 'sentry/views/automations/pathnames';
+
+export function IntegrationAlertRules() {
   const organization = useOrganization();
   const {projects} = useProjects();
   return (
@@ -20,7 +21,7 @@ export default function IntegrationAlertRules() {
       <PanelHeader>{t('Project Configuration')}</PanelHeader>
       <PanelBody>
         {projects.length === 0 && (
-          <EmptyMessage size="large">
+          <EmptyMessage size="lg">
             {t('You have no projects to add Alert Rules to')}
           </EmptyMessage>
         )}
@@ -28,10 +29,10 @@ export default function IntegrationAlertRules() {
           <ProjectItem key={project.slug}>
             <ProjectBadge project={project} avatarSize={16} />
             <LinkButton
-              to={makeAlertsPathname({
-                path: `/${project.slug}/wizard/`,
-                organization,
-              })}
+              to={{
+                pathname: makeAutomationCreatePathname(organization.slug),
+                query: {project: project.id},
+              }}
               size="xs"
             >
               {t('Add Alert Rule')}

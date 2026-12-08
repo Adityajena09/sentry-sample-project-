@@ -1,17 +1,17 @@
+import {useDrawerContentContext} from '@sentry/scraps/drawer';
+
 import {
   BannerWrapper,
   FeatureFlagCTAContent,
-} from 'sentry/components/events/featureFlags/featureFlagInlineCTA';
-import {useFeatureFlagOnboarding} from 'sentry/components/events/featureFlags/useFeatureFlagOnboarding';
-import {useDrawerContentContext} from 'sentry/components/globalDrawer/components';
+} from 'sentry/components/events/featureFlags/cta/featureFlagCTAContent';
+import {useFeatureFlagOnboarding} from 'sentry/components/events/featureFlags/onboarding/useFeatureFlagOnboarding';
+import type {PlatformKey} from 'sentry/types/platform';
 
-export default function FlagDrawerCTA() {
-  const {activateSidebar} = useFeatureFlagOnboarding({
-    analyticsSurface: 'issue_details.flags_drawer',
-  });
+export function FlagDrawerCTA({projectPlatform}: {projectPlatform?: PlatformKey}) {
+  const {activateSidebar} = useFeatureFlagOnboarding({projectPlatform});
   const {onClose: closeDrawer} = useDrawerContentContext();
 
-  function handleSetupButtonClick(e: any) {
+  function handleSetupButtonClick(e: React.MouseEvent) {
     closeDrawer?.();
     setTimeout(() => {
       // Wait for global drawer state to update
@@ -20,7 +20,12 @@ export default function FlagDrawerCTA() {
   }
 
   return (
-    <BannerWrapper>
+    <BannerWrapper
+      display={{zero: 'block', '2xs': 'flex'}}
+      position="relative"
+      borderColor="primary"
+      radius="md"
+    >
       <FeatureFlagCTAContent handleSetupButtonClick={handleSetupButtonClick} />
     </BannerWrapper>
   );

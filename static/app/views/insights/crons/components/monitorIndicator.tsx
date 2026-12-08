@@ -2,13 +2,9 @@ import styled from '@emotion/styled';
 
 import {getTickStyle} from 'sentry/components/checkInTimeline/utils/getTickStyle';
 import type {CheckInStatus} from 'sentry/views/insights/crons/types';
+import {tickStyle} from 'sentry/views/insights/crons/utils';
 
-import {tickStyle} from '../utils';
-
-const MonitorIndicator = styled('div')<{
-  size: number;
-  status: CheckInStatus;
-}>`
+const MonitorIndicator = styled('div')<{size: number; status: CheckInStatus}>`
   display: inline-block;
   position: relative;
   border-radius: 50%;

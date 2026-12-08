@@ -2,11 +2,7 @@ import styled from '@emotion/styled';
 
 import {SIMILARITY_SCORE_COLORS} from './similarScoreCard';
 
-type Props = {
-  highSpectrumLabel: string;
-  lowSpectrumLabel: string;
-  className?: string;
-};
+type Props = {highSpectrumLabel: string; lowSpectrumLabel: string; className?: string};
 
 function BaseSimilarSpectrum({className, highSpectrumLabel, lowSpectrumLabel}: Props) {
   return (
@@ -22,20 +18,16 @@ function BaseSimilarSpectrum({className, highSpectrumLabel, lowSpectrumLabel}: P
   );
 }
 
-const SimilarSpectrum = styled(BaseSimilarSpectrum)`
+export const SimilarSpectrum = styled(BaseSimilarSpectrum)`
   display: flex;
-  font-size: ${p => p.theme.fontSizeSmall};
+  font-size: ${p => p.theme.font.size.sm};
 `;
 
-type ItemProps = {
-  colorIndex: number;
-};
+type ItemProps = {colorIndex: number};
 
 const SpectrumItem = styled('span')<ItemProps>`
   border-radius: 2px;
   margin: 5px;
   width: 14px;
-  ${p => `background-color: ${SIMILARITY_SCORE_COLORS[p.colorIndex]};`};
+  background-color: ${p => SIMILARITY_SCORE_COLORS[p.colorIndex]};
 `;
-
-export default SimilarSpectrum;

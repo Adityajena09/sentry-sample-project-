@@ -1,20 +1,18 @@
 import styled from '@emotion/styled';
+import {IconCheckmark} from '@sentry/icons/checkmark';
+import {IconFire} from '@sentry/icons/fire';
+import {IconFix} from '@sentry/icons/fix';
+import {IconMute} from '@sentry/icons/mute';
+import {IconTimer} from '@sentry/icons/timer';
+import {IconUnsubscribed} from '@sentry/icons/unsubscribed';
 
-import {Tooltip} from 'sentry/components/tooltip';
-import {
-  IconCheckmark,
-  IconFire,
-  IconFix,
-  IconMute,
-  IconTimer,
-  IconUnsubscribed,
-} from 'sentry/icons';
+import {Text} from '@sentry/scraps/text';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import type {ColorOrAlias} from 'sentry/utils/theme';
 import {
-  type MonitorEnvironment,
   MonitorStatus,
+  type MonitorEnvironment,
   type StatusNotice,
 } from 'sentry/views/insights/crons/types';
 
@@ -22,23 +20,17 @@ interface Props {
   monitorEnv: MonitorEnvironment;
 }
 
-export const statusIconColorMap: Record<MonitorStatus, StatusNotice> = {
-  ok: {
-    icon: <IconCheckmark color="successText" />,
-    color: 'successText',
-  },
-  error: {
-    icon: <IconFire color="errorText" />,
-    color: 'errorText',
-  },
+const statusIconColorMap: Record<MonitorStatus, StatusNotice> = {
+  ok: {icon: <IconCheckmark variant="success" />, variant: 'success'},
+  error: {icon: <IconFire variant="danger" />, variant: 'danger'},
   active: {
-    icon: <IconTimer color="subText" />,
-    color: 'subText',
+    icon: <IconTimer variant="muted" />,
+    variant: 'muted',
     label: t('Waiting For Check-In'),
   },
   disabled: {
-    icon: <IconUnsubscribed color="subText" size="xs" />,
-    color: 'subText',
+    icon: <IconUnsubscribed variant="muted" size="xs" />,
+    variant: 'muted',
     label: t('Muted'),
   },
 };
@@ -47,24 +39,24 @@ const userNotifiedDisplay: StatusNotice = {
   label: t(
     'This environment is likely broken due to being in an error state for multiple days.'
   ),
-  icon: <IconFix color="subText" />,
-  color: 'subText',
+  icon: <IconFix variant="muted" />,
+  variant: 'muted',
 };
 
 const envMutedDisplay: StatusNotice = {
   label: t(
     'This environment is likely broken due to being in an error state for multiple days. It has been automatically muted.'
   ),
-  icon: <IconMute color="subText" />,
-  color: 'subText',
+  icon: <IconMute variant="muted" />,
+  variant: 'muted',
 };
 
-export default function MonitorEnvironmentLabel({monitorEnv}: Props) {
+export function MonitorEnvironmentLabel({monitorEnv}: Props) {
   const {name, status, isMuted, activeIncident} = monitorEnv;
   const {userNotifiedTimestamp, environmentMutedTimestamp} =
     activeIncident?.brokenNotice ?? {};
   const envStatus = isMuted ? MonitorStatus.DISABLED : status;
-  const {label, icon, color} = environmentMutedTimestamp
+  const {label, icon, variant} = environmentMutedTimestamp
     ? envMutedDisplay
     : userNotifiedTimestamp
       ? userNotifiedDisplay
@@ -72,7 +64,11 @@ export default function MonitorEnvironmentLabel({monitorEnv}: Props) {
 
   return (
     <EnvWithStatus>
-      <MonitorEnvLabel color={color}>{name}</MonitorEnvLabel>
+      <Tooltip skipWrapper showOnlyOnOverflow title={name}>
+        <MonitorEnvLabel>
+          <Text variant={variant}>{name}</Text>
+        </MonitorEnvLabel>
+      </Tooltip>
       <Tooltip disabled={!label} title={label} skipWrapper>
         {icon}
       </Tooltip>
@@ -83,17 +79,13 @@ export default function MonitorEnvironmentLabel({monitorEnv}: Props) {
 const EnvWithStatus = styled('div')`
   display: grid;
   grid-template-columns: 1fr max-content;
-  gap: ${space(0.5)};
+  gap: ${p => p.theme.space.xs};
   align-items: center;
-  opacity: var(--disabled-opacity);
 `;
 
-const MonitorEnvLabel = styled('div')<{color: ColorOrAlias}>`
+const MonitorEnvLabel = styled('div')`
   text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;
   min-width: 0;
-
-  color: ${p => p.theme[p.color]};
-  opacity: var(--disabled-opacity);
 `;

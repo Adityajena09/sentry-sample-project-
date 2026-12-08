@@ -1,38 +1,27 @@
 import type {Location} from 'history';
 
-import {defined} from 'sentry/utils';
+import {defined} from 'sentry/utils/defined';
 import type {Sort} from 'sentry/utils/discover/fields';
-import {decodeSorts} from 'sentry/utils/queryString';
+import {OurLogKnownFieldKey} from 'sentry/views/explore/logs/types';
 
-const LOGS_SORT_BYS_KEY = 'logsSortBys';
+import {LOGS_CURSOR_KEY} from './constants';
+
+export const LOGS_SORT_BYS_KEY = 'logsSortBys';
+export const LOGS_AGGREGATE_SORT_BYS_KEY = 'logsAggregateSortBys';
 
 export const logsTimestampDescendingSortBy: Sort = {
-  field: 'timestamp',
+  field: OurLogKnownFieldKey.TIMESTAMP,
   kind: 'desc' as const,
 };
 
-function defaultLogSortBys(fields: string[]): Sort[] {
-  if (fields.includes('timestamp')) {
-    return [logsTimestampDescendingSortBy];
-  }
-
-  return [];
-}
-
-export function getLogSortBysFromLocation(location: Location, fields: string[]): Sort[] {
-  const sortBys = decodeSorts(location.query[LOGS_SORT_BYS_KEY]);
-
-  if (sortBys.length > 0) {
-    return sortBys;
-  }
-
-  return defaultLogSortBys(fields);
-}
+export const logsTimestampAscendingSortBy: Sort = {
+  field: OurLogKnownFieldKey.TIMESTAMP,
+  kind: 'asc' as const,
+};
 
 export function updateLocationWithLogSortBys(
   location: Location,
-  sortBys: Sort[] | null | undefined,
-  cursorUrlParam: string
+  sortBys: Sort[] | null | undefined
 ) {
   if (defined(sortBys)) {
     location.query[LOGS_SORT_BYS_KEY] = sortBys.map(sortBy =>
@@ -40,7 +29,7 @@ export function updateLocationWithLogSortBys(
     );
 
     // make sure to clear the cursor every time the query is updated
-    delete location.query[cursorUrlParam];
+    delete location.query[LOGS_CURSOR_KEY];
   } else if (sortBys === null) {
     delete location.query[LOGS_SORT_BYS_KEY];
   }

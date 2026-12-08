@@ -2,36 +2,21 @@ import {OrganizationFixture} from 'sentry-fixture/organization';
 import {PageFiltersFixture} from 'sentry-fixture/pageFilters';
 import {ProjectFixture} from 'sentry-fixture/project';
 
-import {render, screen} from 'sentry-test/reactTestingLibrary';
+import {render, waitFor} from 'sentry-test/reactTestingLibrary';
 
-import {useLocation} from 'sentry/utils/useLocation';
-import useOrganization from 'sentry/utils/useOrganization';
-import usePageFilters from 'sentry/utils/usePageFilters';
-import useProjects from 'sentry/utils/useProjects';
-import {useOnboardingProject} from 'sentry/views/insights/common/queries/useOnboardingProject';
-import BackendOverviewPage from 'sentry/views/insights/pages/backend/backendOverviewPage';
+import {PageFiltersStore} from 'sentry/components/pageFilters/store';
+import {ProjectsStore} from 'sentry/stores/projectsStore';
 
-jest.mock('sentry/utils/usePageFilters');
-jest.mock('sentry/utils/useLocation');
-jest.mock('sentry/utils/useOrganization');
-jest.mock('sentry/utils/useProjects');
-jest.mock('sentry/views/insights/common/queries/useOnboardingProject');
+import BackendOverviewPage from './backendOverviewPage';
 
-let useLocationMock: jest.Mock;
-
-const organization = OrganizationFixture({features: ['performance-view']});
+const organization = OrganizationFixture();
 const pageFilterSelection = PageFiltersFixture({
   projects: [1, 2],
-  datetime: {
-    period: '14d',
-    start: null,
-    end: null,
-    utc: false,
-  },
+  datetime: {period: '14d', start: null, end: null, utc: false},
 });
 const projects = [
-  ProjectFixture({id: '1', platform: 'javascript-react'}),
-  ProjectFixture({id: '2', platform: undefined}),
+  ProjectFixture({id: '1', platform: 'javascript-react', firstTransactionEvent: true}),
+  ProjectFixture({id: '2', platform: undefined, firstTransactionEvent: true}),
 ];
 
 let mainTableApiCall: jest.Mock;
@@ -44,31 +29,31 @@ describe('BackendOverviewPage', () => {
 
   describe('data fetching', () => {
     it('contains correct query with search', async () => {
-      useLocationMock.mockClear();
-      useLocationMock.mockReturnValue({
-        pathname: '/insights/backend/http/',
-        search: '',
-        query: {
-          statsPeriod: '10d',
-          project: '1',
-          query: 'transaction:transaction-name',
+      render(<BackendOverviewPage />, {
+        organization,
+        initialRouterConfig: {
+          location: {
+            pathname: '/insights/backend/http/',
+            query: {
+              statsPeriod: '10d',
+              project: '1',
+              query: 'transaction:transaction-name',
+            },
+          },
+          route: '/insights/backend/http/',
         },
-        hash: '',
-        state: undefined,
-        action: 'PUSH',
-        key: '',
       });
-      render(<BackendOverviewPage />);
 
-      expect(await screen.findByRole('heading', {level: 1})).toHaveTextContent('Backend');
-      expect(mainTableApiCall).toHaveBeenCalledWith(
-        '/organizations/org-slug/events/',
-        expect.objectContaining({
-          query: expect.objectContaining({
-            query:
-              'transaction:transaction-name ( ( !transaction.op:pageload !transaction.op:navigation !transaction.op:ui.render !transaction.op:interaction !transaction.op:ui.action.swipe !transaction.op:ui.action.scroll !transaction.op:ui.action.click !transaction.op:ui.action !transaction.op:ui.load !transaction.op:app.lifecycle !project.id:[1] ) OR ( transaction.op:http.server ) ) event.type:transaction',
-          }),
-        })
+      await waitFor(() =>
+        expect(mainTableApiCall).toHaveBeenCalledWith(
+          '/organizations/org-slug/events/',
+          expect.objectContaining({
+            query: expect.objectContaining({
+              query:
+                'transaction:transaction-name ( ( !transaction.op:pageload !transaction.op:navigation !transaction.op:ui.render !transaction.op:interaction !transaction.op:ui.action.swipe !transaction.op:ui.action.scroll !transaction.op:ui.action.click !transaction.op:ui.action !transaction.op:ui.load !transaction.op:app.lifecycle !project.id:[1] ) OR ( transaction.op:http.server ) ) event.type:transaction',
+            }),
+          })
+        )
       );
     });
   });
@@ -113,13 +98,11 @@ const setupMocks = () => {
         dataset: 'metrics',
       },
     },
-    match: [MockApiClient.matchQuery({referrer: 'api.performance.landing-table'})],
+    match: [MockApiClient.matchQuery({referrer: 'api.insights.backend.landing-table'})],
   });
   mainTableApiCall = MockApiClient.addMockResponse({
     url: '/organizations/org-slug/events/',
-    body: {
-      data: [],
-    },
+    body: {data: []},
   });
   MockApiClient.addMockResponse({
     url: '/organizations/org-slug/events-stats/',
@@ -161,42 +144,10 @@ const setupMocks = () => {
     },
   });
   MockApiClient.addMockResponse({
-    url: '/organizations/org-slug/events-histogram/',
-    body: {data: [], meta: []},
-  });
-  MockApiClient.addMockResponse({
     url: '/organizations/org-slug/key-transactions-list/',
     body: [],
   });
 
-  useLocationMock = jest.mocked(useLocation);
-  useLocationMock.mockReturnValue({
-    pathname: '/insights/backend/http/',
-    search: '',
-    query: {statsPeriod: '10d', 'span.domain': 'git', project: '1'},
-    hash: '',
-    state: undefined,
-    action: 'PUSH',
-    key: '',
-  });
-
-  jest.mocked(useOrganization).mockReturnValue(organization);
-  jest.mocked(usePageFilters).mockReturnValue({
-    isReady: true,
-    desyncedFilters: new Set(),
-    pinnedFilters: new Set(),
-    shouldPersist: true,
-    selection: pageFilterSelection,
-  });
-  jest.mocked(useProjects).mockReturnValue({
-    projects,
-    fetchError: null,
-    hasMore: false,
-    initiallyLoaded: true,
-    onSearch: () => Promise.resolve(),
-    reloadProjects: jest.fn(),
-    placeholders: [],
-    fetching: false,
-  });
-  jest.mocked(useOnboardingProject).mockReturnValue(undefined);
+  PageFiltersStore.onInitializeUrlState(pageFilterSelection);
+  ProjectsStore.loadInitialData(projects);
 };

@@ -1,6 +1,6 @@
 import type {TimeseriesValue} from './core';
 import type {Commit} from './integrations';
-import type {PlatformKey} from './project';
+import type {PlatformKey} from './platform';
 import type {User} from './user';
 
 export enum ReleaseStatus {
@@ -93,32 +93,16 @@ interface ReleaseData {
   lastEvent: string;
   // TODO(ts)
   newGroups: number;
-  versionInfo: VersionInfo;
+  versionInfo: VersionInfo | null;
   adoptionStages?: Record<
     string,
-    {
-      adopted: string | null;
-      stage: string | null;
-      unadopted: string | null;
-    }
+    {adopted: string | null; stage: string | null; unadopted: string | null}
   >;
   lastCommit?: Commit;
   lastDeploy?: Deploy;
   owner?: any;
   userAgent?: string;
 }
-
-export type CurrentRelease = {
-  environment: string;
-  firstSeen: string;
-  lastSeen: string;
-  release: Release;
-  stats: {
-    // 24h/30d is hardcoded in GroupReleaseWithStatsSerializer
-    '24h': TimeseriesValue[];
-    '30d': TimeseriesValue[];
-  };
-};
 
 export type ReleaseProject = {
   id: number;
@@ -134,10 +118,7 @@ export type ReleaseProject = {
 /**
  * From the `/releases/stats/` endpoint
  */
-export type ReleaseMetaBasic = {
-  date: string;
-  version: string;
-};
+export type ReleaseMetaBasic = {date: string; version: string};
 
 export type ReleaseMeta = {
   commitCount: number;
@@ -145,11 +126,12 @@ export type ReleaseMeta = {
   deployCount: number;
   isArtifactBundle: boolean;
   newGroups: number;
+  preprodBuildCount: number;
   projects: ReleaseProject[];
   releaseFileCount: number;
   released: string;
   version: string;
-  versionInfo: VersionInfo;
+  versionInfo: VersionInfo | null;
 };
 
 /**
@@ -174,18 +156,20 @@ export type Health = {
   totalUsers24h: number | null;
 };
 
-export type HealthGraphData = Record<string, TimeseriesValue[]>;
+type HealthGraphData = Record<string, TimeseriesValue[]>;
 
 export enum ReleaseComparisonChartType {
   CRASH_FREE_USERS = 'crashFreeUsers',
   HEALTHY_USERS = 'healthyUsers',
   ABNORMAL_USERS = 'abnormalUsers',
   ERRORED_USERS = 'erroredUsers',
+  UNHANDLED_USERS = 'unhandledUsers',
   CRASHED_USERS = 'crashedUsers',
   CRASH_FREE_SESSIONS = 'crashFreeSessions',
   HEALTHY_SESSIONS = 'healthySessions',
   ABNORMAL_SESSIONS = 'abnormalSessions',
   ERRORED_SESSIONS = 'erroredSessions',
+  UNHANDLED_SESSIONS = 'unhandledSessions',
   CRASHED_SESSIONS = 'crashedSessions',
   SESSION_COUNT = 'sessionCount',
   USER_COUNT = 'userCount',

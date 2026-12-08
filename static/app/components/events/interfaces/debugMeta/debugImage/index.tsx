@@ -1,119 +1,67 @@
-import {forwardRef} from 'react';
-import styled from '@emotion/styled';
+import type {Ref} from 'react';
 
-import {Button} from 'sentry/components/core/button';
-import NotAvailable from 'sentry/components/notAvailable';
-import {Tooltip} from 'sentry/components/tooltip';
+import {Button} from '@sentry/scraps/button';
+import {Stack} from '@sentry/scraps/layout';
+import {Table} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
+import {
+  getFileName,
+  getImageAddress,
+} from 'sentry/components/events/interfaces/debugMeta/utils';
+import {NotAvailable} from 'sentry/components/notAvailable';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {ImageWithCombinedStatus} from 'sentry/types/debugImage';
 
-import layout from '../layout';
-import {getFileName, getImageAddress} from '../utils';
-
-import Processings from './processings';
-import Status from './status';
+import {Processings} from './processings';
+import {Status} from './status';
 
 type Props = {
+  'data-index': number;
   image: ImageWithCombinedStatus;
   onOpenImageDetailsModal: (image: ImageWithCombinedStatus) => void;
-  style?: React.CSSProperties;
+  ref: Ref<HTMLTableRowElement>;
 };
 
-const DebugImage = forwardRef<HTMLDivElement, Props>(function DebugImage(
-  {image, onOpenImageDetailsModal, style},
-  ref
-) {
+export function DebugImage({image, onOpenImageDetailsModal, ...rowProps}: Props) {
   const {unwind_status, debug_status, debug_file, code_file, status} = image;
-
   const codeFilename = getFileName(code_file);
   const debugFilename = getFileName(debug_file);
   const imageAddress = getImageAddress(image);
 
   return (
-    <Wrapper ref={ref} style={style}>
-      <StatusColumn>
+    <Table.Row {...rowProps}>
+      <Table.RowCell>
         <Status status={status} />
-      </StatusColumn>
-      <ImageColumn>
-        <div>
-          {codeFilename && (
-            <FileName>
-              <Tooltip title={code_file}>{codeFilename}</Tooltip>
-            </FileName>
+      </Table.RowCell>
+      <Table.RowCell>
+        <Stack minWidth="0" overflow="hidden">
+          <Text ellipsis>
+            {codeFilename && <Tooltip title={code_file}>{codeFilename}</Tooltip>}
+            {codeFilename !== debugFilename && debugFilename && (
+              <Text variant="muted"> ({debugFilename})</Text>
+            )}
+          </Text>
+          {imageAddress && (
+            <Text monospace size="sm" variant="muted">
+              {imageAddress}
+            </Text>
           )}
-          {codeFilename !== debugFilename && debugFilename && (
-            <CodeFilename>{`(${debugFilename})`}</CodeFilename>
-          )}
-        </div>
-        {imageAddress && <ImageAddress>{imageAddress}</ImageAddress>}
-      </ImageColumn>
-      <Column>
+        </Stack>
+      </Table.RowCell>
+      <Table.RowCell>
         {unwind_status || debug_status ? (
           <Processings unwind_status={unwind_status} debug_status={debug_status} />
         ) : (
           <NotAvailable />
         )}
-      </Column>
-      <DebugFilesColumn>
+      </Table.RowCell>
+      <Table.RowCell justify="end">
         <Button size="xs" onClick={() => onOpenImageDetailsModal(image)}>
           {t('View')}
         </Button>
-      </DebugFilesColumn>
-    </Wrapper>
+      </Table.RowCell>
+    </Table.Row>
   );
-});
-
-export default DebugImage;
-
-const Wrapper = styled('div')`
-  :not(:last-child) {
-    > * {
-      border-bottom: 1px solid ${p => p.theme.border};
-    }
-  }
-  ${p => layout(p.theme)};
-`;
-
-const Column = styled('div')`
-  padding: ${space(2)};
-  display: flex;
-  align-items: center;
-`;
-
-const StatusColumn = styled(Column)`
-  max-width: 100%;
-  overflow: hidden;
-`;
-
-const FileName = styled('span')`
-  color: ${p => p.theme.textColor};
-  font-family: ${p => p.theme.text.family};
-  font-size: ${p => p.theme.fontSizeMedium};
-  margin-right: ${space(0.5)};
-  white-space: pre-wrap;
-  word-break: break-all;
-`;
-
-const CodeFilename = styled('span')`
-  color: ${p => p.theme.subText};
-`;
-
-const ImageColumn = styled(Column)`
-  font-family: ${p => p.theme.text.familyMono};
-  color: ${p => p.theme.subText};
-  font-size: ${p => p.theme.fontSizeSmall};
-  overflow: hidden;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-`;
-
-const ImageAddress = styled('div')`
-  white-space: pre-wrap;
-  word-break: break-word;
-`;
-
-const DebugFilesColumn = styled(Column)`
-  justify-content: flex-end;
-`;
+}

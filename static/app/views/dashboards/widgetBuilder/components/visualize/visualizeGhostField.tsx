@@ -1,19 +1,20 @@
 import {Fragment, useMemo} from 'react';
 import styled from '@emotion/styled';
+import {IconDelete} from '@sentry/icons/delete';
 
-import {Button} from 'sentry/components/core/button';
-import {IconDelete, IconGrabbable} from 'sentry/icons';
+import {Button} from '@sentry/scraps/button';
+import type {SelectValue} from '@sentry/scraps/select';
+
+import {DragReorderButton} from 'sentry/components/dnd/dragReorderButton';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import type {SelectValue} from 'sentry/types/core';
-import {
-  generateFieldAsString,
-  parseFunction,
-  type QueryFieldValue,
-} from 'sentry/utils/discover/fields';
-import {AggregateParameterField} from 'sentry/views/dashboards/widgetBuilder/components/visualize/aggregateParameterField';
+import type {QueryFieldValue} from 'sentry/utils/discover/fields';
+import {FieldValueKind, type FieldValue} from 'sentry/views/discover/table/types';
+import {parseConditionalAggregate} from 'sentry/views/explore/utils/parseConditionalAggregate';
+
+import {AggregateParameterField} from './aggregateParameterField';
 import {
   AggregateCompactSelect,
+  ColumnCompactSelect,
   FieldBar,
   FieldExtras,
   FieldRow,
@@ -21,22 +22,19 @@ import {
   ParameterRefinements,
   PrimarySelectRow,
   StyledArithmeticInput,
-  StyledDeleteButton,
-} from 'sentry/views/dashboards/widgetBuilder/components/visualize/index';
-import {ColumnCompactSelect} from 'sentry/views/dashboards/widgetBuilder/components/visualize/selectRow';
-import {type FieldValue, FieldValueKind} from 'sentry/views/discover/table/types';
+} from './utils';
 
 type VisualizeGhostFieldProps = {
   activeId: number;
   aggregates: Array<SelectValue<FieldValue>>;
   fields: QueryFieldValue[];
   isBigNumberWidget: boolean;
-  isChartWidget: boolean;
+  isTimeSeriesWidget: boolean;
   stringFields: string[];
 };
 
-function VisualizeGhostField({
-  isChartWidget,
+export function VisualizeGhostField({
+  isTimeSeriesWidget,
   isBigNumberWidget,
   fields,
   activeId,
@@ -47,6 +45,12 @@ function VisualizeGhostField({
     return fields?.[Number(activeId)];
   }, [activeId, fields]);
 
+  // Strip Explore-style `_if` filters so the overlay matches live SelectRow
+  // (avg_if(`span.op:db`,span.duration) → avg / span.duration).
+  const parsedDraggingFunction = parseConditionalAggregate(
+    stringFields?.[Number(activeId)] ?? ''
+  );
+
   const draggableMatchingAggregate = useMemo(() => {
     let matchingAggregate: any;
     if (
@@ -54,14 +58,12 @@ function VisualizeGhostField({
       FieldValueKind.FUNCTION in draggingField!
     ) {
       matchingAggregate = aggregates.find(
-        option =>
-          option.value.meta.name ===
-          parseFunction(stringFields?.[Number(activeId)] ?? '')?.name
+        option => option.value.meta.name === parsedDraggingFunction?.name
       );
     }
 
     return matchingAggregate;
-  }, [draggingField, aggregates, stringFields, activeId]);
+  }, [draggingField, aggregates, parsedDraggingFunction?.name]);
 
   const draggableHasColumnParameter = useMemo(() => {
     const isApdexOrUserMisery =
@@ -92,12 +94,7 @@ function VisualizeGhostField({
   return (
     <Ghost>
       <FieldRow>
-        <DragAndReorderButton
-          aria-label={t('Drag to reorder')}
-          icon={<IconGrabbable size="xs" />}
-          size="zero"
-          borderless
-        />
+        <StyledDragReorderButton />
         <FieldBar>
           {draggingField?.kind === FieldValueKind.EQUATION ? (
             <StyledArithmeticInput
@@ -116,18 +113,11 @@ function VisualizeGhostField({
                   disabled
                   options={[
                     {
-                      label:
-                        parseFunction(fields?.map(generateFieldAsString)[activeId]!)
-                          ?.name ?? '',
-                      value:
-                        parseFunction(fields?.map(generateFieldAsString)[activeId]!)
-                          ?.name ?? '',
+                      label: parsedDraggingFunction?.name ?? '',
+                      value: parsedDraggingFunction?.name ?? '',
                     },
                   ]}
-                  value={
-                    parseFunction(fields?.map(generateFieldAsString)[activeId]!)?.name ??
-                    ''
-                  }
+                  value={parsedDraggingFunction?.name ?? ''}
                   onChange={() => {}}
                 />
                 {draggableHasColumnParameter && (
@@ -138,22 +128,17 @@ function VisualizeGhostField({
                       {
                         label:
                           draggingField?.kind === FieldValueKind.FUNCTION
-                            ? (parseFunction(
-                                fields?.map(generateFieldAsString)[activeId]!
-                              )?.arguments[0] ?? '')
+                            ? (parsedDraggingFunction?.arguments[0] ?? '')
                             : draggingField?.field,
                         value:
                           draggingField?.kind === FieldValueKind.FUNCTION
-                            ? (parseFunction(
-                                fields?.map(generateFieldAsString)[activeId]!
-                              )?.arguments[0] ?? '')
+                            ? (parsedDraggingFunction?.arguments[0] ?? '')
                             : draggingField?.field!,
                       },
                     ]}
                     value={
                       draggingField?.kind === FieldValueKind.FUNCTION
-                        ? (parseFunction(fields?.map(generateFieldAsString)[activeId]!)
-                            ?.arguments[0] ?? '')
+                        ? (parsedDraggingFunction?.arguments[0] ?? '')
                         : draggingField?.field
                     }
                     onChange={() => {}}
@@ -194,8 +179,8 @@ function VisualizeGhostField({
             </Fragment>
           )}
         </FieldBar>
-        <FieldExtras isChartWidget={isChartWidget || isBigNumberWidget}>
-          {!isChartWidget && !isBigNumberWidget && (
+        <FieldExtras compact={isTimeSeriesWidget || isBigNumberWidget}>
+          {!isTimeSeriesWidget && !isBigNumberWidget && (
             <LegendAliasInput
               type="text"
               name="name"
@@ -204,8 +189,8 @@ function VisualizeGhostField({
               onChange={() => {}}
             />
           )}
-          <StyledDeleteButton
-            borderless
+          <Button
+            variant="transparent"
             icon={<IconDelete />}
             size="zero"
             disabled
@@ -218,28 +203,22 @@ function VisualizeGhostField({
   );
 }
 
-export default VisualizeGhostField;
-
 const Ghost = styled('div')`
   position: absolute;
-  background: ${p => p.theme.background};
-  padding: ${space(0.5)};
-  border-radius: ${p => p.theme.borderRadius};
+  background: ${p => p.theme.tokens.background.primary};
+  padding: ${p => p.theme.space.xs};
+  border-radius: ${p => p.theme.radius.md};
   box-shadow: 0 0 15px rgba(0, 0, 0, 0.15);
   opacity: 0.8;
   cursor: grabbing;
-  padding-right: ${space(2)};
   width: 100%;
 
   button {
     cursor: grabbing;
   }
-
-  @media (min-width: ${p => p.theme.breakpoints.small}) {
-    width: 710px;
-  }
 `;
 
-const DragAndReorderButton = styled(Button)`
+const StyledDragReorderButton = styled(DragReorderButton)`
   height: ${p => p.theme.form.md.height};
+  cursor: grabbing;
 `;

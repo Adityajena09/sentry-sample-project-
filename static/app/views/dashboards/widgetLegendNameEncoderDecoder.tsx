@@ -1,32 +1,31 @@
-import type {Series} from 'sentry/types/echarts';
-import type {Widget} from 'sentry/views/dashboards/types';
+import {
+  AGGREGATE_BASE,
+  parseFunction,
+  prettifyParsedFunction,
+} from 'sentry/utils/discover/fields';
 
-const SERIES_NAME_DELIMITER = ';';
+const SERIES_NAME_DELIMITER = '|~|';
 
-const WidgetLegendNameEncoderDecoder = {
+export const WidgetLegendNameEncoderDecoder = {
   encodeSeriesNameForLegend(seriesName: string, widgetId?: string) {
     return `${seriesName}${SERIES_NAME_DELIMITER}${widgetId}`;
   },
 
-  decodeSeriesNameForLegend(encodedSeriesName: string) {
-    return encodedSeriesName.split(SERIES_NAME_DELIMITER)[0];
-  },
-
-  // change timeseries names to SeriesName:widgetID
-  modifyTimeseriesNames(widget: Widget, timeseriesResults?: Series[]) {
-    if (!timeseriesResults) {
-      return undefined;
+  decodeSeriesNameForLegend(encodedSeriesName: string, skipPrettify = false) {
+    let seriesName = encodedSeriesName.split(SERIES_NAME_DELIMITER)[0];
+    if (!seriesName) {
+      return '';
     }
 
-    return timeseriesResults
-      ? timeseriesResults.map(series => {
-          return {
-            ...series,
-            seriesName: this.encodeSeriesNameForLegend(series.seriesName, widget.id),
-          };
-        })
-      : [];
+    // If the series name contains an aggregate function, prettify it
+    const functionMatch = seriesName.match(AGGREGATE_BASE);
+    if (!skipPrettify && functionMatch?.[0] && parseFunction(functionMatch[0])) {
+      seriesName = seriesName.replace(
+        functionMatch[0],
+        prettifyParsedFunction(parseFunction(functionMatch[0])!)
+      );
+    }
+
+    return seriesName;
   },
 };
-
-export default WidgetLegendNameEncoderDecoder;

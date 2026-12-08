@@ -1,30 +1,29 @@
 import {Fragment, useCallback, useRef, useState} from 'react';
 import styled from '@emotion/styled';
+import {IconWarning} from '@sentry/icons/warning';
 
-import ErrorPanel from 'sentry/components/charts/errorPanel';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import Placeholder from 'sentry/components/placeholder';
-import {IconWarning} from 'sentry/icons/iconWarning';
-import {space} from 'sentry/styles/space';
+import {ErrorPanel} from 'sentry/components/charts/errorPanel';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {Placeholder} from 'sentry/components/placeholder';
 import type {Organization} from 'sentry/types/organization';
 import {trackAnalytics} from 'sentry/utils/analytics';
-import getDynamicText from 'sentry/utils/getDynamicText';
+import {getDynamicText} from 'sentry/utils/getDynamicText';
 import {MEPDataProvider} from 'sentry/utils/performance/contexts/metricsEnhancedPerformanceDataContext';
-import useApi from 'sentry/utils/useApi';
-import getPerformanceWidgetContainer, {
-  type PerformanceWidgetContainerTypes,
-} from 'sentry/views/performance/landing/widgets/components/performanceWidgetContainer';
-
+import {useApi} from 'sentry/utils/useApi';
 import type {
   GenericPerformanceWidgetProps,
   WidgetDataConstraint,
   WidgetDataProps,
   WidgetDataResult,
   WidgetPropUnion,
-} from '../types';
-import type {PerformanceWidgetSetting} from '../widgetDefinitions';
+} from 'sentry/views/performance/landing/widgets/types';
+import type {PerformanceWidgetSetting} from 'sentry/views/performance/landing/widgets/widgetDefinitions';
 
 import {DataStateSwitch} from './dataStateSwitch';
+import {
+  PERFORMANCE_WIDGET_CONTAINERS,
+  type PerformanceWidgetContainerTypes,
+} from './performanceWidgetContainer';
 import {QueryHandler} from './queryHandler';
 import {WidgetHeader} from './widgetHeader';
 
@@ -33,15 +32,16 @@ export function GenericPerformanceWidget<T extends WidgetDataConstraint>(
   props: WidgetPropUnion<T>
 ) {
   // Use object keyed to chart setting so switching between charts of a similar type doesn't retain data with query components still having inflight requests.
-  const [allWidgetData, setWidgetData] = useState<{[chartSetting: string]: T}>({});
+  const [allWidgetData, setWidgetData] = useState<Record<string, T>>({});
   const widgetData = allWidgetData[props.chartSetting] ?? ({} as T);
   const widgetDataRef = useRef(widgetData);
 
   const setWidgetDataForKey = useCallback(
     (dataKey: string, result?: WidgetDataResult) => {
       const _widgetData = widgetDataRef.current;
-      const newWidgetData = {..._widgetData, [dataKey]: result} as T;
+      const newWidgetData = {..._widgetData, [dataKey]: result};
       widgetDataRef.current = newWidgetData;
+      // oxlint-disable-next-line react/memo-dependencies
       setWidgetData({[props.chartSetting]: newWidgetData});
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -53,6 +53,7 @@ export function GenericPerformanceWidget<T extends WidgetDataConstraint>(
       const newWidgetData = {..._widgetData};
       delete newWidgetData[dataKey];
       widgetDataRef.current = newWidgetData;
+      // oxlint-disable-next-line react/memo-dependencies
       setWidgetData({[props.chartSetting]: newWidgetData});
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -103,7 +104,7 @@ function trackDataComponentClicks(
   });
 }
 
-export function DataDisplay<T extends WidgetDataConstraint>(
+function DataDisplay<T extends WidgetDataConstraint>(
   props: GenericPerformanceWidgetProps<T> &
     WidgetDataProps<T> & {
       containerType: PerformanceWidgetContainerTypes;
@@ -112,9 +113,7 @@ export function DataDisplay<T extends WidgetDataConstraint>(
 ) {
   const {Visualizations, chartHeight, totalHeight, containerType, EmptyComponent} = props;
 
-  const Container = getPerformanceWidgetContainer({
-    containerType,
-  });
+  const Container = PERFORMANCE_WIDGET_CONTAINERS[containerType];
 
   const numberKeys = Object.keys(props.Queries).length;
   const missingDataKeys = Object.values(props.widgetData).length !== numberKeys;
@@ -180,26 +179,21 @@ function DefaultErrorComponent(props: {height: number}) {
       data-test-id="widget-state-is-errored"
       minHeight={`${props.height}px`}
     >
-      <IconWarning color="gray300" size="lg" />
+      <IconWarning variant="muted" size="lg" />
     </ErrorPanelWithMinHeight>
   );
 }
 
-const defaultGrid = {
-  left: 0,
-  right: 0,
-  top: space(2),
-  bottom: space(1),
-};
+const defaultGrid = {left: 0, right: 0, top: '16px', bottom: '8px'};
 
 const ErrorPanelWithMinHeight = styled(ErrorPanel)<{minHeight: string}>`
   min-height: ${p => p.minHeight};
 `;
 
 const ContentContainer = styled('div')<{bottomPadding?: boolean; noPadding?: boolean}>`
-  padding-left: ${p => (p.noPadding ? 0 : space(2))};
-  padding-right: ${p => (p.noPadding ? 0 : space(2))};
-  padding-bottom: ${p => (p.bottomPadding ? space(1) : 0)};
+  padding-left: ${p => (p.noPadding ? 0 : p.theme.space.xl)};
+  padding-right: ${p => (p.noPadding ? 0 : p.theme.space.xl)};
+  padding-bottom: ${p => (p.bottomPadding ? p.theme.space.md : 0)};
 `;
 
 const ContentBodyContainer = styled(ContentContainer)`

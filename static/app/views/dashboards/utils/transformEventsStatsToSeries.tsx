@@ -1,7 +1,7 @@
 import type {Series} from 'sentry/types/echarts';
 import type {EventsStats} from 'sentry/types/organization';
-import {DURATION_UNITS, SIZE_UNITS} from 'sentry/utils/discover/fieldRenderers';
 import {getAggregateAlias} from 'sentry/utils/discover/fields';
+import {DURATION_UNITS, SIZE_UNITS} from 'sentry/utils/discover/fieldUnits';
 
 export function transformEventsStatsToSeries(
   stats: EventsStats,
@@ -10,8 +10,7 @@ export function transformEventsStatsToSeries(
 ): Series {
   const unit = stats.meta?.units?.[getAggregateAlias(field)];
   // Scale series values to milliseconds or bytes depending on units from meta
-  // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-  const scale = (unit && (DURATION_UNITS[unit] ?? SIZE_UNITS[unit])) ?? 1;
+  const scale = Number((unit && (DURATION_UNITS[unit] ?? SIZE_UNITS[unit])) ?? 1);
   return {
     seriesName,
     data:

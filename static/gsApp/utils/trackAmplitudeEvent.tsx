@@ -1,11 +1,11 @@
 import * as Amplitude from '@amplitude/analytics-browser';
 
-import ConfigStore from 'sentry/stores/configStore';
+import {ConfigStore} from 'sentry/stores/configStore';
 
 // keep track of the last org id so we can update the group if it changes
 let lastOrganizationId: number | null = null;
 
-function trackAmplitudeEvent(
+export function trackAmplitudeEvent(
   event_type: string,
   organization_id: number | null | undefined,
   data: Record<PropertyKey, unknown>,
@@ -15,8 +15,12 @@ function trackAmplitudeEvent(
   if (!ConfigStore.get('enableAnalytics')) {
     return;
   }
+  // Amplitude is only initialized for authenticated users, see analyticsInitUser
   const user = ConfigStore.get('user');
-  Amplitude.setUserId(user?.id ?? null);
+  if (!user) {
+    return;
+  }
+  Amplitude.setUserId(user.id);
 
   // Most of the time an event will be in the context of an org, and if so, we must attach
   // the org to the event to make amplitude's org-reporting work. To reduce the possibility
@@ -33,5 +37,3 @@ function trackAmplitudeEvent(
   }
   Amplitude.track(event_type, data, eventOptions);
 }
-
-export default trackAmplitudeEvent;

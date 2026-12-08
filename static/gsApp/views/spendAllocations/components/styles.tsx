@@ -1,38 +1,39 @@
-import styled from '@emotion/styled';
+import {useTheme} from '@emotion/react';
 
-import {space} from 'sentry/styles/space';
+import {Container, Grid} from '@sentry/scraps/layout';
 
-export const Card = styled('div')`
-  background: ${p => p.theme.background};
-  border-radius: ${p => p.theme.borderRadius};
-  border: 1px ${p => 'solid ' + p.theme.border};
-  box-shadow: ${p => p.theme.dropShadowMedium};
-  margin: ${space(2)} 0;
-  padding: ${space(2)};
-`;
+export function Card({
+  children,
+  ...props
+}: {children: React.ReactNode} & React.ComponentProps<'div'>) {
+  const theme = useTheme();
+  return (
+    <Container
+      borderColor="primary"
+      radius="md"
+      background="primary"
+      style={{boxShadow: theme.shadow.medium}}
+      margin="xl 0"
+      padding="xl"
+      {...props}
+    >
+      {children}
+    </Container>
+  );
+}
 
-export const HalvedGrid = styled('div')`
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  align-items: center;
-  gap: ${space(4)};
-`;
-
-export const HalvedWithDivider = styled('div')`
-  display: grid;
-  grid-template-columns: 2fr 1fr 2fr;
-  align-items: center;
-  margin: 8px 0;
-`;
-
-export const Divider = styled('span')`
-  border-right: 1px solid ${p => p.theme.border};
-  margin: 0 ${space(1)};
-  height: ${space(3)};
-`;
-
-export const Centered = styled('div')`
-  display: flex;
-  align-items: center;
-  justify-content: center;
-`;
+export function HalvedGrid({
+  children,
+  ...gridProps
+}: {children: React.ReactNode} & React.ComponentProps<typeof Grid>) {
+  return (
+    <Grid
+      columns={{zero: '1fr', md: 'repeat(2, 1fr)'}}
+      gap="3xl"
+      align="center"
+      {...gridProps}
+    >
+      {children}
+    </Grid>
+  );
+}

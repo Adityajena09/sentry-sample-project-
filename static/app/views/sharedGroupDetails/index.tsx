@@ -1,117 +1,125 @@
-import {useLayoutEffect, useMemo} from 'react';
+import {useMemo} from 'react';
 import styled from '@emotion/styled';
+import {useQuery} from '@tanstack/react-query';
 
-import NotFound from 'sentry/components/errors/notFound';
-import {BorderlessEventEntries} from 'sentry/components/events/eventEntries';
-import Footer from 'sentry/components/footer';
-import Link from 'sentry/components/links/link';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import SentryDocumentTitle from 'sentry/components/sentryDocumentTitle';
+import sentryPattern from 'sentry-images/pattern/sentry-pattern.png';
+
+import {Container, Flex, Surface} from '@sentry/scraps/layout';
+import {Link} from '@sentry/scraps/link';
+import {Text} from '@sentry/scraps/text';
+
+import {NotFound} from 'sentry/components/errors/notFound';
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {LogoSentry} from 'sentry/components/logoSentry';
+import {SentryDocumentTitle} from 'sentry/components/sentryDocumentTitle';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {Group} from 'sentry/types/group';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
-import {useApiQuery} from 'sentry/utils/queryClient';
+import type {Organization, SharedViewOrganization} from 'sentry/types/organization';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {OrganizationContext} from 'sentry/utils/organizationContext';
+import {useParams} from 'sentry/utils/useParams';
 
-import {OrganizationContext} from '../organizationContext';
+import {SharedEventContent} from './sharedEventContent';
+import {SharedGroupHeader} from './sharedGroupHeader';
 
-import SharedGroupHeader from './sharedGroupHeader';
+// TODO(shared-issues): Give this endpoint its own response type instead of
+// treating the shared issue payload as a full Group.
+type SharedGroupDetailsResponse = Group & {
+  project: Group['project'] & {organization: SharedViewOrganization};
+};
 
-type Props = RouteComponentProps<{shareId: string; orgId?: string}>;
-
-function SharedGroupDetails({params}: Props) {
-  useLayoutEffect(() => {
-    document.body.classList.add('shared-group');
-    return () => {
-      document.body.classList.remove('shared-group');
-    };
-  }, []);
+export default function SharedGroupDetails() {
+  const {shareId, orgId} = useParams<{orgId: string | undefined; shareId: string}>();
 
   const orgSlug = useMemo(() => {
-    if (params.orgId) {
-      return params.orgId;
+    if (orgId) {
+      return orgId;
     }
     const {customerDomain} = window.__initialData || {};
     if (customerDomain?.subdomain) {
       return customerDomain.subdomain;
     }
     return null;
-  }, [params.orgId]);
+  }, [orgId]);
 
-  const {shareId} = params;
   const {
     data: group,
-    isPending,
+    isLoading,
     isError,
     refetch,
-  } = useApiQuery<Group>(
-    [
-      orgSlug
-        ? `/organizations/${orgSlug}/shared/issues/${shareId}/`
-        : `/shared/issues/${shareId}/`,
-    ],
-    {
-      staleTime: 0,
-    }
-  );
+  } = useQuery({
+    ...apiOptions.as<SharedGroupDetailsResponse>()(
+      '/organizations/$organizationIdOrSlug/shared/issues/$shareId/',
+      {path: {organizationIdOrSlug: orgSlug!, shareId}, staleTime: 0}
+    ),
+    enabled: !!orgSlug,
+  });
 
-  if (isPending) {
+  if (isLoading) {
     return <LoadingIndicator />;
-  }
-
-  if (!group) {
-    return <NotFound />;
   }
 
   if (isError) {
     return <LoadingError onRetry={refetch} />;
   }
 
-  // project.organization is not a real organization, it's just the slug and name
-  // Add the features array to avoid errors when using OrganizationContext
-  const org = {...group.project.organization, features: []};
+  if (!group || !orgSlug) {
+    return <NotFound />;
+  }
+
+  const org: SharedViewOrganization = {...group.project.organization, features: []};
 
   return (
     <SentryDocumentTitle noSuffix title={group?.title ?? 'Sentry'}>
-      <OrganizationContext.Provider value={org}>
-        <div className="app">
-          <div className="pattern-bg" />
-          <div className="container">
-            <div className="box box-modal">
-              <div className="box-header">
-                <Link className="logo" to="/">
-                  <span className="icon-sentry-logo-full" />
+      <OrganizationContext value={org as Organization}>
+        <PatternBackground />
+        <Container padding="3xl 0">
+          <Surface variant="overlay" elevation="medium" maxWidth="960px" margin="0 auto">
+            <Flex
+              align="center"
+              justify="between"
+              padding="xl 3xl"
+              background="secondary"
+              borderBottomColor="primary"
+              radius="md md 0 0"
+            >
+              <Link to="/" aria-label={t('Sentry')}>
+                <HeaderLogo height="20px" />
+              </Link>
+              {group.permalink && (
+                <Link to={group.permalink}>
+                  <Text variant="primary">{t('Details')}</Text>
                 </Link>
-                {group.permalink && (
-                  <Link className="details" to={group.permalink}>
-                    {t('Details')}
-                  </Link>
-                )}
-              </div>
-              <div className="box-content">
-                <SharedGroupHeader group={group} />
-                <Container className="group-overview event-details-container">
-                  <BorderlessEventEntries
-                    organization={org}
-                    group={group}
-                    event={group.latestEvent}
-                    project={group.project}
-                    isShare
-                  />
-                </Container>
-                <Footer />
-              </div>
-            </div>
-          </div>
-        </div>
-      </OrganizationContext.Provider>
+              )}
+            </Flex>
+            <SharedGroupHeader group={group} />
+            <Container padding="3xl">
+              <SharedEventContent
+                organization={org}
+                group={group}
+                event={group.latestEvent}
+                project={group.project}
+              />
+            </Container>
+          </Surface>
+        </Container>
+      </OrganizationContext>
     </SentryDocumentTitle>
   );
 }
 
-const Container = styled('div')`
-  padding: ${space(4)};
+const HeaderLogo = styled(LogoSentry)`
+  display: block;
+  color: ${p => p.theme.tokens.content.primary};
 `;
 
-export default SharedGroupDetails;
+const PatternBackground = styled('div')`
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: #f2f1f3 url(${sentryPattern});
+  background-size: 340px;
+  opacity: ${p => (p.theme.type === 'dark' ? 1 : 0.4)};
+  filter: ${p => (p.theme.type === 'dark' ? 'invert(1) brightness(0.6)' : 'none')};
+`;

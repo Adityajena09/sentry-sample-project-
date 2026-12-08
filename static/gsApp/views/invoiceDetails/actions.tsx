@@ -1,31 +1,24 @@
 import {Fragment, useEffect} from 'react';
-import styled from '@emotion/styled';
 
-import {
-  addErrorMessage,
-  addLoadingMessage,
-  addSuccessMessage,
-} from 'sentry/actionCreators/indicator';
-import {Button, LinkButton} from 'sentry/components/core/button';
-import {Input} from 'sentry/components/core/input';
+import {Button, LinkButton} from '@sentry/scraps/button';
+import {Input} from '@sentry/scraps/input';
+import {Flex, Grid} from '@sentry/scraps/layout';
+import {toast} from '@sentry/scraps/toast';
+
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {Organization} from 'sentry/types/organization';
 import {decodeScalar} from 'sentry/utils/queryString';
-import useApi from 'sentry/utils/useApi';
+import {useApi} from 'sentry/utils/useApi';
 import {useLocation} from 'sentry/utils/useLocation';
 
 import {openInvoicePaymentModal} from 'getsentry/actionCreators/modal';
+import {THREE_DS_REFERRER} from 'getsentry/constants';
 import type {Invoice} from 'getsentry/types';
-import trackGetsentryAnalytics from 'getsentry/utils/trackGetsentryAnalytics';
+import {trackGetsentryAnalytics} from 'getsentry/utils/trackGetsentryAnalytics';
 
-type Props = {
-  invoice: Invoice;
-  organization: Organization;
-  reloadInvoice: () => void;
-};
+type Props = {invoice: Invoice; organization: Organization; reloadInvoice: () => void};
 
-function InvoiceDetailsActions({organization, invoice, reloadInvoice}: Props) {
+export function InvoiceDetailsActions({organization, invoice, reloadInvoice}: Props) {
   const api = useApi();
   const location = useLocation();
 
@@ -37,29 +30,25 @@ function InvoiceDetailsActions({organization, invoice, reloadInvoice}: Props) {
     const formData = new FormData(form);
     formData.append('op', 'send_receipt');
 
-    const data = {};
+    const data: Record<string, FormDataEntryValue> = {};
     formData.forEach((value, key) => {
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
       data[key] = value;
     });
 
     try {
-      addLoadingMessage(t('Sending Email\u2026'));
+      toast.loading(t('Sending Email\u2026'));
       await api.requestPromise(
         `/customers/${invoice.customer.slug}/invoices/${invoice.id}/`,
-        {
-          method: 'POST',
-          data,
-        }
+        {method: 'POST', data}
       );
-      addSuccessMessage(t('Email sent successfully.'));
+      toast.success(t('Email sent successfully.'));
       form.reset();
     } catch (e) {
-      addErrorMessage(t('Could not send email.'));
+      toast.error(t('Could not send email.'));
     }
   }
 
-  function handlePayNow(event: React.MouseEvent<Element>) {
+  function handlePayNow(event: React.MouseEvent) {
     event.preventDefault();
     openInvoicePaymentModal({invoice, organization, reloadInvoice});
   }
@@ -67,79 +56,60 @@ function InvoiceDetailsActions({organization, invoice, reloadInvoice}: Props) {
   useEffect(() => {
     const queryReferrer = decodeScalar(location?.query?.referrer);
     if (invoice && queryReferrer) {
+      const isBillingFailure = queryReferrer.includes('billing-failure');
+      const needsAuthentication = queryReferrer === THREE_DS_REFERRER;
+
       // Open "Pay Now" modal and track clicks from payment failure emails
       if (
-        // There are multiple billing failure referrals and each should have analytics tracking
-        queryReferrer.includes('billing-failure') &&
+        (isBillingFailure || needsAuthentication) &&
         !invoice.isPaid &&
         !invoice.isClosed
       ) {
         openInvoicePaymentModal({invoice, organization, reloadInvoice});
-        trackGetsentryAnalytics('billing_failure.button_clicked', {
-          organization,
-          referrer: queryReferrer,
-        });
+        if (isBillingFailure) {
+          trackGetsentryAnalytics('billing_failure.button_clicked', {
+            organization,
+            referrer: queryReferrer,
+          });
+        }
       }
     }
   }, [invoice, organization, reloadInvoice, location.query.referrer]);
 
+  const isSelfServePartner =
+    'isSelfServePartner' in invoice.customer && invoice.customer.isSelfServePartner;
+  const showPayNowButton = !invoice.isPaid && !invoice.isClosed && !isSelfServePartner;
+
   return (
     <Fragment>
-      <ActionContainer className="no-print">
-        <EmailForm method="post" action="" onSubmit={handleSend}>
-          {invoice.isPaid && (
-            <Fragment>
-              <Input type="email" name="email" placeholder="you@example.com" />
-              <StyledButton type="submit" priority="primary">
-                {t('Email Receipt')}
-              </StyledButton>
-            </Fragment>
+      <Flex justify="end" align="start" className="no-print">
+        <Grid
+          flow={{zero: 'row', xl: 'column'}}
+          align="start"
+          gap="md"
+          width={{zero: '100%', xl: 'auto'}}
+          margin="0"
+        >
+          {gridProps => (
+            <form method="post" action="" onSubmit={handleSend} {...gridProps}>
+              {invoice.isPaid && (
+                <Fragment>
+                  <Input type="email" name="email" placeholder="you@example.com" />
+                  <Button type="submit" variant="primary">
+                    {t('Email Receipt')}
+                  </Button>
+                </Fragment>
+              )}
+              {showPayNowButton && (
+                <Button variant="primary" onClick={handlePayNow} data-test-id="pay-now">
+                  {t('Pay Now')}
+                </Button>
+              )}
+              <LinkButton href={invoice.receipt.url}>{t('Save PDF')}</LinkButton>
+            </form>
           )}
-          {!invoice.isPaid && !invoice.isClosed && (
-            <StyledButton
-              priority="primary"
-              onClick={handlePayNow}
-              data-test-id="pay-now"
-            >
-              {t('Pay Now')}
-            </StyledButton>
-          )}
-          <StyledLinkButton href={invoice.receipt.url}>{t('Save PDF')}</StyledLinkButton>
-        </EmailForm>
-      </ActionContainer>
+        </Grid>
+      </Flex>
     </Fragment>
   );
 }
-
-export default InvoiceDetailsActions;
-
-const ActionContainer = styled('div')`
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-end;
-`;
-
-const EmailForm = styled('form')`
-  display: grid;
-  grid-auto-flow: column;
-  align-items: start;
-  gap: ${space(1)};
-
-  /* override selector in PanelBody > form */
-  && {
-    margin: 0;
-  }
-
-  @media (max-width: ${p => p.theme.breakpoints.small}) {
-    grid-auto-flow: row;
-    width: 100%;
-  }
-`;
-
-const StyledButton = styled(Button)`
-  flex-shrink: 0;
-`;
-
-const StyledLinkButton = styled(LinkButton)`
-  flex-shrink: 0;
-`;

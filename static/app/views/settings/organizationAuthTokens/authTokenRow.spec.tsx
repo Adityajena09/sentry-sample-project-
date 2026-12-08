@@ -1,4 +1,5 @@
 import {ProjectFixture} from 'sentry-fixture/project';
+import {RouteComponentPropsFixture} from 'sentry-fixture/routeComponentPropsFixture';
 
 import {initializeOrg} from 'sentry-test/initializeOrg';
 import {
@@ -9,12 +10,15 @@ import {
 } from 'sentry-test/reactTestingLibrary';
 import {textWithMarkupMatcher} from 'sentry-test/utils';
 
-import OrganizationsStore from 'sentry/stores/organizationsStore';
-import type {OrgAuthToken} from 'sentry/types/user';
-import {OrganizationAuthTokensAuthTokenRow} from 'sentry/views/settings/organizationAuthTokens/authTokenRow';
+import {Table} from '@sentry/scraps/table';
 
-describe('OrganizationAuthTokensAuthTokenRow', function () {
-  const {organization, router} = initializeOrg();
+import {OrganizationsStore} from 'sentry/stores/organizationsStore';
+import type {OrgAuthToken} from 'sentry/types/user';
+
+import {OrganizationAuthTokensAuthTokenRow} from './authTokenRow';
+
+describe('OrganizationAuthTokensAuthTokenRow', () => {
+  const {organization} = initializeOrg();
 
   const revokeToken = jest.fn();
   const token: OrgAuthToken = {
@@ -31,24 +35,24 @@ describe('OrganizationAuthTokensAuthTokenRow', function () {
     token,
     revokeToken,
     projectLastUsed: undefined,
-    router,
-    location: router.location,
-    params: {orgId: organization.slug},
-    routes: router.routes,
+    ...RouteComponentPropsFixture({params: {orgId: organization.slug}}),
     route: {},
-    routeParams: router.params,
   };
 
-  beforeEach(function () {
+  beforeEach(() => {
     OrganizationsStore.addOrReplace(organization);
   });
 
-  afterEach(function () {
+  afterEach(() => {
     MockApiClient.clearMockResponses();
   });
 
-  it('shows token without last used information', function () {
-    render(<OrganizationAuthTokensAuthTokenRow {...defaultProps} />);
+  it('shows token without last used information', () => {
+    render(
+      <Table>
+        <OrganizationAuthTokensAuthTokenRow {...defaultProps} />
+      </Table>
+    );
 
     expect(screen.getByLabelText('Token preview')).toHaveTextContent(
       'sntrys_************XYZ1'
@@ -57,18 +61,19 @@ describe('OrganizationAuthTokensAuthTokenRow', function () {
     expect(screen.getByText('My Token')).toBeInTheDocument();
   });
 
-  describe('last used info', function () {
-    it('shows full last used info', function () {
+  describe('last used info', () => {
+    it('shows full last used info', () => {
       const props = {
         ...defaultProps,
         projectLastUsed: ProjectFixture(),
-        token: {
-          ...token,
-          dateLastUsed: new Date(),
-        },
+        token: {...token, dateLastUsed: new Date()},
       };
 
-      render(<OrganizationAuthTokensAuthTokenRow {...props} />);
+      render(
+        <Table>
+          <OrganizationAuthTokensAuthTokenRow {...props} />
+        </Table>
+      );
 
       expect(screen.getByLabelText('Token preview')).toHaveTextContent(
         'sntrys_************XYZ1'
@@ -81,16 +86,18 @@ describe('OrganizationAuthTokensAuthTokenRow', function () {
       expect(screen.getByText('My Token')).toBeInTheDocument();
     });
 
-    it('shows last used project only', function () {
+    it('shows last used project only', () => {
       const props = {
         ...defaultProps,
         projectLastUsed: ProjectFixture(),
-        token: {
-          ...token,
-        },
+        token: {...token},
       };
 
-      render(<OrganizationAuthTokensAuthTokenRow {...props} />);
+      render(
+        <Table>
+          <OrganizationAuthTokensAuthTokenRow {...props} />
+        </Table>
+      );
 
       expect(screen.getByLabelText('Token preview')).toHaveTextContent(
         'sntrys_************XYZ1'
@@ -101,16 +108,14 @@ describe('OrganizationAuthTokensAuthTokenRow', function () {
       expect(screen.getByText('My Token')).toBeInTheDocument();
     });
 
-    it('shows last used date only', function () {
-      const props = {
-        ...defaultProps,
-        token: {
-          ...token,
-          dateLastUsed: new Date(),
-        },
-      };
+    it('shows last used date only', () => {
+      const props = {...defaultProps, token: {...token, dateLastUsed: new Date()}};
 
-      render(<OrganizationAuthTokensAuthTokenRow {...props} />);
+      render(
+        <Table>
+          <OrganizationAuthTokensAuthTokenRow {...props} />
+        </Table>
+      );
 
       expect(screen.getByLabelText('Token preview')).toHaveTextContent(
         'sntrys_************XYZ1'
@@ -122,20 +127,25 @@ describe('OrganizationAuthTokensAuthTokenRow', function () {
     });
   });
 
-  describe('revoking', function () {
-    it('does not allow to revoke without access', function () {
-      const props = {
-        ...defaultProps,
-        revokeToken: undefined,
-      };
+  describe('revoking', () => {
+    it('does not allow to revoke without access', () => {
+      const props = {...defaultProps, revokeToken: undefined};
 
-      render(<OrganizationAuthTokensAuthTokenRow {...props} />);
+      render(
+        <Table>
+          <OrganizationAuthTokensAuthTokenRow {...props} />
+        </Table>
+      );
 
       expect(screen.getByRole('button', {name: 'Revoke My Token'})).toBeDisabled();
     });
 
-    it('allows to revoke', async function () {
-      render(<OrganizationAuthTokensAuthTokenRow {...defaultProps} />);
+    it('allows to revoke', async () => {
+      render(
+        <Table>
+          <OrganizationAuthTokensAuthTokenRow {...defaultProps} />
+        </Table>
+      );
       renderGlobalModal();
 
       expect(screen.getByRole('button', {name: 'Revoke My Token'})).toBeEnabled();
@@ -147,13 +157,14 @@ describe('OrganizationAuthTokensAuthTokenRow', function () {
       expect(revokeToken).toHaveBeenCalledWith(token);
     });
 
-    it('does not allow to revoke while revoking in progress', function () {
-      const props = {
-        ...defaultProps,
-        isRevoking: true,
-      };
+    it('does not allow to revoke while revoking in progress', () => {
+      const props = {...defaultProps, isRevoking: true};
 
-      render(<OrganizationAuthTokensAuthTokenRow {...props} />);
+      render(
+        <Table>
+          <OrganizationAuthTokensAuthTokenRow {...props} />
+        </Table>
+      );
 
       expect(screen.getByRole('button', {name: 'Revoke My Token'})).toBeDisabled();
     });

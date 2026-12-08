@@ -1,90 +1,75 @@
-import {PureComponent} from 'react';
 import styled from '@emotion/styled';
 
-import {openModal} from 'sentry/actionCreators/modal';
-import {SentryAppAvatar} from 'sentry/components/core/avatar/sentryAppAvatar';
-import Link from 'sentry/components/links/link';
+import {SentryAppAvatar} from '@sentry/scraps/avatar';
+import {Flex, Container} from '@sentry/scraps/layout';
+import {Link} from '@sentry/scraps/link';
+import {useModal} from '@sentry/scraps/modal';
+
 import {SentryAppPublishRequestModal} from 'sentry/components/modals/sentryAppPublishRequestModal/sentryAppPublishRequestModal';
-import PanelItem from 'sentry/components/panels/panelItem';
-import {space} from 'sentry/styles/space';
+import {PanelItem} from 'sentry/components/panels/panelItem';
 import type {SentryApp} from 'sentry/types/integrations';
 import type {Organization} from 'sentry/types/organization';
 
-import SentryApplicationRowButtons from './sentryApplicationRowButtons';
+import {SentryApplicationRowButtons} from './sentryApplicationRowButtons';
 
-type Props = {
+interface Props {
   app: SentryApp;
   onPublishSubmission: () => void;
   onRemoveApp: (app: SentryApp) => void;
   organization: Organization;
-};
+}
 
-export default class SentryApplicationRow extends PureComponent<Props> {
-  get isInternal() {
-    return this.props.app.status === 'internal';
-  }
+export function SentryApplicationRow({
+  app,
+  organization,
+  onPublishSubmission,
+  onRemoveApp,
+}: Props) {
+  const {openModal} = useModal();
 
-  hideStatus() {
-    // no publishing for internal apps so hide the status on the developer settings page
-    return this.isInternal;
-  }
+  const isInternal = app.status === 'internal';
 
-  renderStatus() {
-    const {app} = this.props;
-    if (this.hideStatus()) {
-      return null;
-    }
-    return <PublishStatus status={app.status} />;
-  }
+  // no publishing for internal apps so hide the status on the developer
+  // settings page
+  const hideStatus = isInternal;
 
-  handlePublish = () => {
-    const {app, onPublishSubmission} = this.props;
-
+  const handlePublish = () =>
     openModal(deps => (
       <SentryAppPublishRequestModal
-        organization={this.props.organization}
+        organization={organization}
         app={app}
         onPublishSubmission={onPublishSubmission}
         {...deps}
       />
     ));
-  };
 
-  render() {
-    const {app, organization, onRemoveApp} = this.props;
+  return (
+    <SentryAppItem data-test-id={app.slug}>
+      <StyledFlex>
+        <SentryAppAvatar sentryApp={app} size={36} />
+        <SentryAppBox>
+          <SentryAppName hideStatus={hideStatus}>
+            <Link to={`/settings/${organization.slug}/developer-settings/${app.slug}/`}>
+              {app.name}
+            </Link>
+          </SentryAppName>
+          <SentryAppDetails>
+            {!hideStatus && <PublishStatus status={app.status} />}
+          </SentryAppDetails>
+        </SentryAppBox>
 
-    return (
-      <SentryAppItem data-test-id={app.slug}>
-        <StyledFlex>
-          <SentryAppAvatar sentryApp={app} size={36} />
-          <SentryAppBox>
-            <SentryAppName hideStatus={this.hideStatus()}>
-              <Link to={`/settings/${organization.slug}/developer-settings/${app.slug}/`}>
-                {app.name}
-              </Link>
-            </SentryAppName>
-            <SentryAppDetails>{this.renderStatus()}</SentryAppDetails>
-          </SentryAppBox>
-
-          <Box>
-            <SentryApplicationRowButtons
-              organization={organization}
-              app={app}
-              onClickRemove={onRemoveApp}
-              onClickPublish={this.handlePublish}
-            />
-          </Box>
-        </StyledFlex>
-      </SentryAppItem>
-    );
-  }
+        <Container>
+          <SentryApplicationRowButtons
+            organization={organization}
+            app={app}
+            onClickRemove={onRemoveApp}
+            onClickPublish={handlePublish}
+          />
+        </Container>
+      </StyledFlex>
+    </SentryAppItem>
+  );
 }
-
-const Flex = styled('div')`
-  display: flex;
-`;
-
-const Box = styled('div')``;
 
 const SentryAppItem = styled(PanelItem)`
   flex-direction: column;
@@ -124,7 +109,9 @@ const PublishStatus = styled(({status, ...props}: PublishStatusProps) => (
   </CenterFlex>
 ))`
   color: ${(props: PublishStatusProps) =>
-    props.status === 'published' ? props.theme.success : props.theme.gray300};
+    props.status === 'published'
+      ? props.theme.tokens.content.success
+      : props.theme.colors.gray400};
   font-weight: light;
-  margin-right: ${space(0.75)};
+  margin-right: ${p => p.theme.space.sm};
 `;

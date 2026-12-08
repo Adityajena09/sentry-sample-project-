@@ -1,14 +1,12 @@
 import {Fragment} from 'react';
 
-import useOrganization from 'sentry/utils/useOrganization';
+import {useOrganization} from 'sentry/utils/useOrganization';
 
-import ContactBillingMembers from 'getsentry/views/contactBillingMembers';
+import {ContactBillingMembers} from 'getsentry/views/contactBillingMembers';
 
-type Props = {
-  children?: React.ReactNode;
-};
+type Props = {children: React.ReactNode};
 
-function SubscriptionContext(props: Props) {
+export function SubscriptionContext(props: Props) {
   const organization = useOrganization();
   return organization.access.includes('org:billing') ? (
     <Fragment>{props.children}</Fragment>
@@ -16,5 +14,3 @@ function SubscriptionContext(props: Props) {
     <ContactBillingMembers />
   );
 }
-
-export default SubscriptionContext;

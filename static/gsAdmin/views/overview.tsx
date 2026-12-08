@@ -1,46 +1,42 @@
 import {useState} from 'react';
 import styled from '@emotion/styled';
+import {IconSync} from '@sentry/icons/sync';
 import moment from 'moment-timezone';
 
-import {DocIntegrationAvatar} from 'sentry/components/core/avatar/docIntegrationAvatar';
-import {OrganizationAvatar} from 'sentry/components/core/avatar/organizationAvatar';
-import {SentryAppAvatar} from 'sentry/components/core/avatar/sentryAppAvatar';
-import {Tag} from 'sentry/components/core/badge/tag';
-import {Button} from 'sentry/components/core/button';
-import Link from 'sentry/components/links/link';
-import {Tooltip} from 'sentry/components/tooltip';
-import {IconSync} from 'sentry/icons';
-import {space} from 'sentry/styles/space';
+import {
+  DocIntegrationAvatar,
+  OrganizationAvatar,
+  SentryAppAvatar,
+} from '@sentry/scraps/avatar';
+import {Tag} from '@sentry/scraps/badge';
+import {Button, LinkButton} from '@sentry/scraps/button';
+import {Flex, Container, Grid} from '@sentry/scraps/layout';
+import {Link} from '@sentry/scraps/link';
+import {Table} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
+import {ResultGrid} from 'sentry/components/resultGrid';
 import type {DocIntegration} from 'sentry/types/integrations';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
 
-import CustomerContact from 'admin/components/customerContact';
-import CustomerStatus from 'admin/components/customerStatus';
-import PercentChange from 'admin/components/percentChange';
-import ResultGrid from 'admin/components/resultGrid';
-
-type Props = RouteComponentProps<unknown, unknown>;
-
-const Badge = styled('div')`
-  display: flex;
-  align-items: center;
-  gap: ${space(1)};
-`;
+import {CustomerContact} from 'admin/components/customerContact';
+import {CustomerStatus} from 'admin/components/customerStatus';
+import {PercentChange} from 'admin/components/percentChange';
 
 /**
  * DEPRECATION WARNING
  * THIS COMPONENT WILL SOON BE REMOVED
  */
 const getAppRow = (row: any) => [
-  <td key={`${row.name}-name`}>
-    <Badge>
+  <Table.RowCell key={`${row.name}-name`}>
+    <Flex align="center" gap="md">
       <SentryAppAvatar size={16} sentryApp={row} />
       {row.name}
-    </Badge>
-  </td>,
-  <td key={`${row.name}-value`} style={{textAlign: 'right'}}>
+    </Flex>
+  </Table.RowCell>,
+  <Table.RowCell key={`${row.name}-value`} justify="end">
     {row.installs.toLocaleString()}
-  </td>,
+  </Table.RowCell>,
 ];
 
 /**
@@ -48,40 +44,34 @@ const getAppRow = (row: any) => [
  * THIS COMPONENT WILL SOON BE REMOVED
  */
 const getDocIntegrationRow = (doc: DocIntegration) => [
-  <td key={`${doc.name}-name`}>
-    <Badge>
+  <Table.RowCell key={`${doc.name}-name`}>
+    <Flex align="center" gap="md">
       <DocIntegrationAvatar size={16} docIntegration={doc} />
       {doc.name}
-    </Badge>
-  </td>,
-  <td key={`${doc.name}-value`} style={{textAlign: 'right'}}>
+    </Flex>
+  </Table.RowCell>,
+  <Table.RowCell key={`${doc.name}-value`} justify="end">
     {doc.popularity}
-  </td>,
+  </Table.RowCell>,
 ];
 
 /**
  * DEPRECATION WARNING
  * THIS COMPONENT WILL SOON BE REMOVED
  */
-function SentryAppList(props: Props) {
+function SentryAppList() {
   return (
     <ResultGrid
       path="/_admin/"
       endpoint="/sentry-apps-stats/"
-      defaultParams={{
-        per_page: 10,
-      }}
+      defaultParams={{per_page: 10}}
       hasPagination={false}
-      method="GET"
       columns={[
-        <th key="apps">Name</th>,
-        <th key="installs" style={{width: 150, textAlign: 'right'}}>
-          Installs
-        </th>,
+        {key: 'apps', label: 'Name'},
+        {key: 'installs', label: 'Installs', width: 150, align: 'right'},
       ]}
       columnsForRow={getAppRow}
       inPanel
-      {...props}
     />
   );
 }
@@ -90,25 +80,19 @@ function SentryAppList(props: Props) {
  * DEPRECATION WARNING
  * THIS COMPONENT WILL SOON BE REMOVED
  */
-function DocIntegrationList(props: Props) {
+function DocIntegrationList() {
   return (
     <ResultGrid
       path="/_admin/"
       endpoint="/doc-integrations/"
-      defaultParams={{
-        per_page: 10,
-      }}
+      defaultParams={{per_page: 10}}
       hasPagination={false}
-      method="GET"
       columns={[
-        <th key="apps">Name</th>,
-        <th key="popularity" style={{width: 150, textAlign: 'right'}}>
-          Popularity
-        </th>,
+        {key: 'apps', label: 'Name'},
+        {key: 'popularity', label: 'Popularity', width: 150, align: 'right'},
       ]}
       columnsForRow={getDocIntegrationRow}
       inPanel
-      {...props}
     />
   );
 }
@@ -118,57 +102,55 @@ function DocIntegrationList(props: Props) {
  * THIS COMPONENT WILL SOON BE REMOVED
  */
 const getCustomerRow = (row: any) => [
-  <td key="customer">
+  <Table.RowCell key="customer">
     <CustomerName>
       <OrganizationAvatar size={36} organization={row} />
       <div>
         <strong>
           <Link to={`/_admin/customers/${row.slug}/`}>{row.name}</Link>
         </strong>
-        <small> — {row.slug}</small>
+        <Text size="xs"> — {row.slug}</Text>
       </div>
       <div>
-        <small>
+        <Text size="xs">
           {row.owner && (
             <span>
               <CustomerContact owner={row.owner} />
             </span>
           )}
-        </small>
-        {row.isGracePeriod && <Tag type="warning">Grace Period</Tag>}
-        {row.usageExceeded && <Tag type="warning">Capacity Limit</Tag>}
+        </Text>
         {row.isSuspended && (
           <Tooltip title={row.suspensionReason}>
-            <Tag type="error">Suspended</Tag>
+            <Tag variant="danger">Suspended</Tag>
           </Tooltip>
         )}
       </div>
     </CustomerName>
-  </td>,
-  <td key="events" style={{textAlign: 'center'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="events" direction="column" gap="xs">
     {row.stats.events24h.toLocaleString()}
-    <br />
-    <small>
+    <Text size="xs">
       <PercentChange current={row.stats.events24h} prev={row.stats.eventsPrev24h} />
-    </small>
-  </td>,
-  <td key="members" style={{textAlign: 'center'}}>
+    </Text>
+  </Table.RowCell>,
+  <Table.RowCell key="members" justify="center">
     {row.totalMembers.toLocaleString()}
-  </td>,
-  <td key="status" style={{textAlign: 'center'}}>
-    <CustomerStatus customer={row} />
-  </td>,
-  <td key="joined" style={{textAlign: 'right'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="status" justify="center">
+    <Text align="center">
+      <CustomerStatus customer={row} />
+    </Text>
+  </Table.RowCell>,
+  <Table.RowCell key="joined" direction="column" align="end" gap="xs">
     {moment(row.dateJoined).format('MMMM YYYY')}
-    <br />
-    <small>{moment(row.dateJoined).fromNow()}</small>
-  </td>,
+    <Text size="xs">{moment(row.dateJoined).fromNow()}</Text>
+  </Table.RowCell>,
 ];
 
 const CustomerName = styled('div')`
   display: grid;
   grid-template: max-content max-content / max-content 1fr;
-  gap: ${space(0.5)} ${space(1)};
+  gap: ${p => p.theme.space.xs} ${p => p.theme.space.md};
 
   > :first-child {
     grid-row: 1 / 3;
@@ -180,11 +162,11 @@ const CustomerName = styled('div')`
  * THIS COMPONENT WILL SOON BE REMOVED
  */
 
-function CustomersByVolume(props: Props) {
-  const [lastRefresh, setLastRefresh] = useState(new Date());
+function CustomersByVolume() {
+  const [lastRefresh, setLastRefresh] = useState(() => new Date());
 
   return (
-    <SectionFull>
+    <Container column="1 / 3">
       <SectionHeading>
         <span>
           Customers by Volume <small>(last 24h)</small>
@@ -202,32 +184,20 @@ function CustomersByVolume(props: Props) {
         key={lastRefresh.toString()}
         path="/_admin/"
         endpoint="/customers/"
-        defaultParams={{
-          per_page: 10,
-        }}
+        defaultParams={{per_page: 10}}
         defaultSort="events.24h"
         hasPagination={false}
-        method="GET"
         columns={[
-          <th key="customer">Customer</th>,
-          <th key="events" style={{width: 130, textAlign: 'center'}}>
-            Events (24h)
-          </th>,
-          <th key="members" style={{width: 100, textAlign: 'center'}}>
-            Members
-          </th>,
-          <th key="status" style={{width: 150, textAlign: 'center'}}>
-            Status
-          </th>,
-          <th key="joined" style={{width: 150, textAlign: 'right'}}>
-            Joined
-          </th>,
+          {key: 'customer', label: 'Customer'},
+          {key: 'events', label: 'Events (24h)', width: 130, align: 'center'},
+          {key: 'members', label: 'Members', width: 100, align: 'center'},
+          {key: 'status', label: 'Status', width: 150, align: 'center'},
+          {key: 'joined', label: 'Joined', width: 150, align: 'right'},
         ]}
         columnsForRow={getCustomerRow}
         inPanel
-        {...props}
       />
-    </SectionFull>
+    </Container>
   );
 }
 
@@ -235,29 +205,29 @@ function CustomersByVolume(props: Props) {
  * DEPRECATION WARNING
  * THIS COMPONENT WILL SOON BE REMOVED
  */
-function Overview(props: Props) {
+export function Overview() {
   return (
-    <OverviewContainer>
-      <CustomersByVolume {...props} />
+    <Grid marginTop="2xl" gap="0 xl" columns="1fr 1fr" flow="row">
+      <CustomersByVolume />
       <div>
         <SectionHeading>
           Integration Platform Apps{' '}
-          <Button size="xs" to="/_admin/sentry-apps/">
+          <LinkButton size="xs" to="/_admin/sentry-apps/">
             More
-          </Button>
+          </LinkButton>
         </SectionHeading>
-        <SentryAppList {...props} />
+        <SentryAppList />
       </div>
       <div>
         <SectionHeading>
           Document Integrations{' '}
-          <Button size="xs" to="/_admin/doc-integrations/">
+          <LinkButton size="xs" to="/_admin/doc-integrations/">
             More
-          </Button>
+          </LinkButton>
         </SectionHeading>
-        <DocIntegrationList {...props} />
+        <DocIntegrationList />
       </div>
-      <SectionFull>
+      <Container column="1 / 3">
         <SectionHeading>Signups</SectionHeading>
         <p>
           Go{' '}
@@ -266,28 +236,14 @@ function Overview(props: Props) {
           </a>
           .
         </p>
-      </SectionFull>
-    </OverviewContainer>
+      </Container>
+    </Grid>
   );
 }
-
-const OverviewContainer = styled('div')`
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  grid-auto-flow: row;
-  gap: 0 ${space(2)};
-  margin-top: ${space(3)};
-`;
-
-const SectionFull = styled('div')`
-  grid-column: 1 / 3;
-`;
 
 const SectionHeading = styled('h3')`
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: ${space(1)};
+  gap: ${p => p.theme.space.md};
 `;
-
-export default Overview;

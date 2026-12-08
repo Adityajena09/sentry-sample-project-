@@ -1,271 +1,398 @@
+import {useCallback, useEffect, useMemo, useState} from 'react';
 import styled from '@emotion/styled';
+import debounce from 'lodash/debounce';
+import {useQueryState} from 'nuqs';
 
-import Avatar from 'sentry/components/core/avatar';
-import {ProjectAvatar} from 'sentry/components/core/avatar/projectAvatar';
-import {Button} from 'sentry/components/core/button';
-import {DropdownMenu} from 'sentry/components/dropdownMenu';
-import GridEditable, {
-  COL_WIDTH_UNDEFINED,
-  type GridColumnHeader,
-  type GridColumnOrder,
-} from 'sentry/components/gridEditable';
-import Link from 'sentry/components/links/link';
-import {FormattedQuery} from 'sentry/components/searchQueryBuilder/formattedQuery';
-import {IconEllipsis} from 'sentry/icons';
+import {UserAvatar} from '@sentry/scraps/avatar';
+import {Container} from '@sentry/scraps/layout';
+import {Pagination, type CursorHandler} from '@sentry/scraps/pagination';
+import type {TableColumnConfig} from '@sentry/scraps/table';
+import {toast} from '@sentry/scraps/toast';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
+import {openSaveQueryModal} from 'sentry/actionCreators/modal';
+import {ActivityAvatar} from 'sentry/components/activity/item/avatar';
+import {SavedEntityTable} from 'sentry/components/savedEntityTable';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import {decodeSorts} from 'sentry/utils/queryString';
-import useOrganization from 'sentry/utils/useOrganization';
-import useProjects from 'sentry/utils/useProjects';
-import type {Mode} from 'sentry/views/explore/contexts/pageParamsContext/mode';
-import {getExploreMultiQueryUrl, getExploreUrl} from 'sentry/views/explore/utils';
-import type {ChartType} from 'sentry/views/insights/common/components/chart';
+import {trackAnalytics} from 'sentry/utils/analytics';
+import {getPaginationProps} from 'sentry/utils/pagination';
+import {parseAsScalar} from 'sentry/utils/url/parseAsScalar';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useDeleteQuery} from 'sentry/views/explore/hooks/useDeleteQuery';
+import {
+  getSavedQueryDatasetLabel,
+  getSavedQueryKey,
+  getSavedQueryTraceItemDataset,
+  isExploreSavedQuery,
+  useGetSavedQueries,
+  type CombinedSavedQuery,
+  type SortOption,
+} from 'sentry/views/explore/hooks/useGetSavedQueries';
+import {useFromSavedQuery} from 'sentry/views/explore/hooks/useSaveQuery';
+import {useStarQuery} from 'sentry/views/explore/hooks/useStarQuery';
+import {TraceItemDataset} from 'sentry/views/explore/types';
+import {
+  confirmDeleteSavedQuery,
+  getSavedQueryTraceItemUrl,
+  getYAxisDiscoverSavedQuery,
+} from 'sentry/views/explore/utils';
 
-import {useDeleteQuery} from '../hooks/useDeleteQuery';
-import {type SavedQuery, useGetSavedQueries} from '../hooks/useGetSavedQueries';
-
-const NO_VALUE = ' \u2014 ';
-
-const ORDER: Array<GridColumnOrder<keyof SavedQuery | 'options' | 'access'>> = [
-  {key: 'name', width: COL_WIDTH_UNDEFINED, name: t('Name')},
-  {key: 'projects', width: COL_WIDTH_UNDEFINED, name: t('Projects')},
-  {key: 'query', width: COL_WIDTH_UNDEFINED, name: t('Query')},
-  {key: 'createdBy', width: COL_WIDTH_UNDEFINED, name: t('Owner')},
-  {key: 'access', width: COL_WIDTH_UNDEFINED, name: t('Access')},
-  {key: 'lastVisited', width: COL_WIDTH_UNDEFINED, name: t('Last Viewed')},
-  {key: 'options', width: COL_WIDTH_UNDEFINED, name: ''},
-];
-
-type Column = GridColumnHeader<keyof SavedQuery | 'options' | 'access'>;
+import {ExploreParams} from './exploreParams';
 
 type Props = {
-  mode: 'owned' | 'shared';
+  title: string;
+  cursorKey?: string;
+  hideIfEmpty?: boolean;
+  mode?: 'owned' | 'shared' | 'all';
   perPage?: number;
+  searchQuery?: string;
+  sort?: SortOption;
 };
 
-export function SavedQueriesTable({mode, perPage}: Props) {
+export function SavedQueriesTable({
+  mode = 'all',
+  perPage,
+  cursorKey = 'cursor',
+  searchQuery,
+  sort = 'recentlyViewed',
+  title,
+  hideIfEmpty = false,
+}: Props) {
   const organization = useOrganization();
-  const {projects} = useProjects();
-  const {data, isLoading} = useGetSavedQueries({
-    sortBy: 'mostPopular',
-    exclude: mode === 'owned' ? 'shared' : 'owned', // Inverse because this is an exclusion
+  const [cursor, setCursor] = useQueryState(
+    cursorKey,
+    parseAsScalar.withOptions({history: 'push'})
+  );
+  const {data, isLoading, pageLinks, isFetched, isError} = useGetSavedQueries({
+    sortBy: ['starred', sort],
+    exclude: mode === 'owned' ? 'shared' : mode === 'shared' ? 'owned' : undefined, // Inverse because this is an exclusion
     perPage,
+    cursor: cursor ?? undefined,
+    query: searchQuery,
   });
-  const filteredData = data?.filter(row => row.query?.length > 0) ?? [];
+
+  const filteredData = data ?? [];
   const {deleteQuery} = useDeleteQuery();
-  const renderBodyCell = (col: Column, row: SavedQuery) => {
-    const query = row.query[0];
-    if (col.key === 'name') {
-      const link =
-        row.query.length > 1
-          ? getExploreMultiQueryUrl({
-              organization,
-              ...row,
-              queries: row.query.map(q => ({
-                ...q,
-                chartType: q.visualize[0]?.chartType as ChartType, // Multi Query View only supports a single visualize per query
-                yAxes: q.visualize[0]?.yAxes ?? [],
-                groupBys: q.groupby,
-                sortBys: decodeSorts(q.orderby),
-              })),
-              title: row.name,
-              mode: query.mode as Mode,
-              selection: {
-                datetime: {
-                  end: row.end,
-                  period: row.range,
-                  start: row.start,
-                  utc: null,
-                },
-                environments: row.environment,
-                projects: row.projects,
-              },
-            })
-          : getExploreUrl({
-              organization,
-              ...row,
-              ...query,
-              groupBy: query.groupby.length === 0 ? [''] : query.groupby,
-              query: query.query,
-              title: row.name,
-              mode: query.mode as Mode,
-              selection: {
-                datetime: {
-                  end: row.end,
-                  period: row.range,
-                  start: row.start,
-                  utc: null,
-                },
-                environments: row.environment,
-                projects: row.projects,
-              },
-            });
+  const {starQuery} = useStarQuery();
+  const {saveQueryFromSavedQuery, updateQueryFromSavedQuery} = useFromSavedQuery();
 
-      return (
-        <NoOverflow>
-          <Link to={link}>{row.name}</Link>
-        </NoOverflow>
-      );
-    }
-    if (col.key === 'options') {
-      return (
-        <Center>
-          <DropdownMenu
-            items={[
-              // TODO
-              {
-                key: 'rename',
-                label: t('Rename'),
-              },
-              {
-                key: 'share',
-                label: t('Share'),
-              },
-              {
-                key: 'duplicate',
-                label: t('Duplicate'),
-              },
-              {
-                key: 'delete',
-                label: t('Delete'),
-                onAction: () => deleteQuery(row.id),
-                priority: 'danger',
-              },
-            ]}
-            trigger={triggerProps => (
-              <DropdownTriggerWrapper>
-                <Button
-                  {...triggerProps}
-                  aria-label={t('Query actions')}
-                  size="xs"
-                  borderless
-                  onClick={e => {
-                    e.stopPropagation();
-                    e.preventDefault();
+  const [starredKeys, setStarredKeys] = useState<string[]>([]);
 
-                    triggerProps.onClick?.(e);
-                  }}
-                  icon={<IconEllipsis direction="down" size="sm" />}
-                  data-test-id="menu-trigger"
-                />
-              </DropdownTriggerWrapper>
-            )}
-          />
-        </Center>
-      );
+  useEffect(() => {
+    if (isFetched) {
+      // oxlint-disable-next-line react/set-state-in-effect
+      setStarredKeys(data?.filter(row => row.starred).map(getSavedQueryKey) ?? []);
     }
-    if (col.key === 'query') {
-      return (
-        <FormattedQueryWrapper>
-          <FormattedQuery query={query.query} />
-        </FormattedQueryWrapper>
-      );
-    }
-    if (col.key === 'createdBy') {
-      return (
-        <Center>
-          <Avatar user={row.createdBy} tooltip={row.createdBy.name} hasTooltip />
-        </Center>
-      );
-    }
-    if (col.key === 'projects') {
-      const rowProjects = row.projects
-        .map(p => projects.find(project => Number(project.id) === p))
-        .filter(p => p !== undefined)
-        .slice(0, 3);
+  }, [isFetched, data]);
 
-      return (
-        <Center>
-          <StackedProjectBadges>
-            {rowProjects.map(project => (
-              <ProjectAvatar
-                key={project.slug}
-                project={project}
-                tooltip={project.name}
-                hasTooltip
-              />
-            ))}
-          </StackedProjectBadges>
-        </Center>
+  const starQueryHandler = useCallback(
+    (query: CombinedSavedQuery, starred: boolean) => {
+      const key = getSavedQueryKey(query);
+      if (starred) {
+        setStarredKeys(prev => [...prev, key]);
+      } else {
+        setStarredKeys(prev => prev.filter(starredKey => starredKey !== key));
+      }
+
+      // Discover has no equivalent star analytics event, so only Explore rows report.
+      if (isExploreSavedQuery(query)) {
+        const dataset = getSavedQueryTraceItemDataset(query.dataset);
+        if (dataset === TraceItemDataset.SPANS) {
+          trackAnalytics('trace_explorer.star_query', {
+            save_type: starred ? 'star_query' : 'unstar_query',
+            ui_source: 'table',
+            organization,
+          });
+        } else if (dataset === TraceItemDataset.LOGS) {
+          trackAnalytics('logs.star_query', {
+            save_type: starred ? 'star_query' : 'unstar_query',
+            ui_source: 'table',
+            organization,
+          });
+        }
+      }
+
+      starQuery({queryId: Number(query.id), queryType: query.queryType}, starred).catch(
+        () => {
+          // If the starQuery call fails, we need to revert the starredKeys state
+          toast.error(t('Unable to star query'));
+          if (starred) {
+            setStarredKeys(prev => prev.filter(starredKey => starredKey !== key));
+          } else {
+            setStarredKeys(prev => [...prev, key]);
+          }
+        }
       );
-    }
-    if (col.key === 'lastVisited') {
-      return (
-        <Center>
-          {row.lastVisited ? new Date(row.lastVisited).toDateString() : NO_VALUE}
-        </Center>
-      );
-    }
-    // TODO
-    if (col.key === 'access') {
-      return <Center>{NO_VALUE}</Center>;
-    }
-    return <div>{row[col.key]}</div>;
+    },
+    [starQuery, organization]
+  );
+
+  const getHandleUpdateFromSavedQuery = useCallback(
+    (savedQuery: CombinedSavedQuery) => {
+      return ({name}: {name: string}) => {
+        return updateQueryFromSavedQuery({...savedQuery, name} as CombinedSavedQuery);
+      };
+    },
+    [updateQueryFromSavedQuery]
+  );
+
+  const duplicateQuery = async (savedQuery: CombinedSavedQuery) => {
+    await saveQueryFromSavedQuery({
+      ...savedQuery,
+      name: `${savedQuery.name} (Copy)`,
+    } as CombinedSavedQuery);
   };
 
-  const renderHeadCell = (col: Column) => {
-    if (col.key === 'projects' || col.key === 'createdBy') {
-      return <Center>{col.name}</Center>;
-    }
-    return <div>{col.name}</div>;
+  const handleCursor: CursorHandler = newCursor => {
+    void setCursor(newCursor ?? null);
   };
+
+  const debouncedOnClick = useMemo(
+    () =>
+      debounce(
+        (query: CombinedSavedQuery, starred: boolean) => {
+          if (starred) {
+            toast.loading(t('Unstarring query...'));
+            starQueryHandler(query, false);
+            toast.success(t('Query unstarred'));
+          } else {
+            toast.loading(t('Starring query...'));
+            starQueryHandler(query, true);
+            toast.success(t('Query starred'));
+          }
+        },
+        1000,
+        {leading: true}
+      ),
+    [starQueryHandler]
+  );
+
+  if (hideIfEmpty && filteredData.length === 0) {
+    return null;
+  }
 
   return (
-    <GridEditable
-      isLoading={isLoading}
-      data={filteredData}
-      grid={{renderBodyCell, renderHeadCell}}
-      columnOrder={ORDER}
-      columnSortBy={[]}
-      bodyStyle={{overflow: 'visible', zIndex: 'unset'}}
-    />
+    <Container containerType="inline-size">
+      <TableHeading>{title}</TableHeading>
+      <SavedEntityTable
+        columns={savedQueryColumns()}
+        pageSize={perPage}
+        isLoading={isLoading}
+        header={
+          <SavedEntityTable.Header>
+            <SavedEntityTable.HeaderCell />
+            <SavedEntityTable.HeaderCell divider={false}>
+              {t('Name')}
+            </SavedEntityTable.HeaderCell>
+            <SavedEntityTable.HeaderCell>{t('Type')}</SavedEntityTable.HeaderCell>
+            <SavedEntityTable.HeaderCell>{t('Project')}</SavedEntityTable.HeaderCell>
+            <SavedEntityTable.HeaderCell>{t('Envs')}</SavedEntityTable.HeaderCell>
+            <SavedEntityTable.HeaderCell>{t('Query')}</SavedEntityTable.HeaderCell>
+            <SavedEntityTable.HeaderCell>{t('Creator')}</SavedEntityTable.HeaderCell>
+            <SavedEntityTable.HeaderCell>{t('Last Viewed')}</SavedEntityTable.HeaderCell>
+            <SavedEntityTable.HeaderCell />
+          </SavedEntityTable.Header>
+        }
+        isEmpty={filteredData.length === 0}
+        isError={isError}
+        emptyMessage={t('No saved queries found')}
+      >
+        {filteredData.map((query, index) => {
+          const isExplore = isExploreSavedQuery(query);
+          const isPrebuilt = isExplore && Boolean(query.isPrebuilt);
+          const allowRegexOperators =
+            isExplore &&
+            getSavedQueryTraceItemDataset(query.dataset) === TraceItemDataset.LOGS;
+
+          return (
+            <SavedEntityTable.Row
+              key={getSavedQueryKey(query)}
+              isFirst={index === 0}
+              data-test-id={`table-row-${index}`}
+            >
+              <SavedEntityTable.Cell hasButton>
+                <SavedEntityTable.CellStar
+                  isStarred={starredKeys.includes(getSavedQueryKey(query))}
+                  onClick={() => debouncedOnClick(query, Boolean(query.starred))}
+                />
+              </SavedEntityTable.Cell>
+              <SavedEntityTable.Cell>
+                <SavedEntityTable.CellName
+                  to={getSavedQueryTraceItemUrl({savedQuery: query, organization})}
+                  title={query.name}
+                >
+                  {query.name}
+                </SavedEntityTable.CellName>
+              </SavedEntityTable.Cell>
+              <SavedEntityTable.Cell>
+                {isExploreSavedQuery(query)
+                  ? getSavedQueryDatasetLabel(query.dataset)
+                  : 'Errors'}
+              </SavedEntityTable.Cell>
+              <SavedEntityTable.Cell>
+                <SavedEntityTable.CellProjects projects={[...(query.projects ?? [])]} />
+              </SavedEntityTable.Cell>
+              <SavedEntityTable.Cell>
+                <SavedEntityTable.CellEnvironments
+                  environments={[...(query.environment ?? [])]}
+                />
+              </SavedEntityTable.Cell>
+              <SavedEntityTable.Cell>
+                {isExplore ? (
+                  <StyledExploreParams
+                    allowRegexOperators={allowRegexOperators}
+                    query={query.query[0].query}
+                    visualizes={query.query[0].visualize}
+                    groupBys={query.query[0].groupby}
+                    agent={query.agent}
+                    errorsOnly={query.errorsOnly}
+                  />
+                ) : (
+                  <StyledExploreParams
+                    query={query.query ?? ''}
+                    visualizes={getYAxisDiscoverSavedQuery(query)}
+                  />
+                )}
+              </SavedEntityTable.Cell>
+              <SavedEntityTable.Cell justify="center">
+                {isPrebuilt ? (
+                  <Tooltip title="Sentry">
+                    <ActivityAvatar type="system" size={20} />
+                  </Tooltip>
+                ) : query.createdBy ? (
+                  <UserAvatar user={query.createdBy} hasTooltip />
+                ) : null}
+              </SavedEntityTable.Cell>
+              <SavedEntityTable.Cell>
+                <SavedEntityTable.CellTimeSince date={query.lastVisited ?? ''} />
+              </SavedEntityTable.Cell>
+              <SavedEntityTable.Cell hasButton>
+                <SavedEntityTable.CellActions
+                  items={[
+                    ...(isPrebuilt
+                      ? []
+                      : [
+                          {
+                            key: 'rename',
+                            label: t('Rename'),
+                            onAction: () => {
+                              const traceItemDataset = isExplore
+                                ? getSavedQueryTraceItemDataset(query.dataset)
+                                : TraceItemDataset.ERRORS;
+                              if (traceItemDataset === TraceItemDataset.SPANS) {
+                                trackAnalytics('trace_explorer.save_query_modal', {
+                                  action: 'open',
+                                  save_type: 'rename_query',
+                                  ui_source: 'table',
+                                  organization,
+                                });
+                              } else if (traceItemDataset === TraceItemDataset.LOGS) {
+                                trackAnalytics('logs.save_query_modal', {
+                                  action: 'open',
+                                  save_type: 'rename_query',
+                                  ui_source: 'table',
+                                  organization,
+                                });
+                              }
+                              openSaveQueryModal({
+                                organization,
+                                saveQuery: getHandleUpdateFromSavedQuery(query),
+                                name: query.name,
+                                source: 'table',
+                                traceItemDataset,
+                              });
+                            },
+                          },
+                        ]),
+                    {
+                      key: 'duplicate',
+                      label: t('Duplicate'),
+                      onAction: async () => {
+                        toast.loading(t('Duplicating query...'));
+                        try {
+                          await duplicateQuery(query);
+                          toast.success(t('Query duplicated'));
+                        } catch (error) {
+                          toast.error(t('Unable to duplicate query'));
+                        }
+                      },
+                    },
+                    ...(isPrebuilt
+                      ? []
+                      : [
+                          {
+                            key: 'delete',
+                            label: t('Delete'),
+                            priority: 'danger' as const,
+                            onAction: () => {
+                              confirmDeleteSavedQuery({
+                                handleDelete: async () => {
+                                  toast.loading(t('Deleting query...'));
+                                  try {
+                                    await deleteQuery({
+                                      queryId: Number(query.id),
+                                      queryType: query.queryType,
+                                    });
+                                    toast.success(t('Query deleted'));
+                                  } catch (error) {
+                                    toast.error(t('Unable to delete query'));
+                                  }
+                                },
+                                savedQuery: query,
+                              });
+                            },
+                          },
+                        ]),
+                  ]}
+                />
+              </SavedEntityTable.Cell>
+            </SavedEntityTable.Row>
+          );
+        })}
+      </SavedEntityTable>
+      <Pagination {...getPaginationProps(pageLinks)} onCursor={handleCursor} />
+    </Container>
   );
 }
 
-const Center = styled('div')`
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-`;
+function savedQueryColumns(): TableColumnConfig[] {
+  return [
+    {key: 'star', width: '40px'},
+    {key: 'name', width: {zero: '30%', xl: '20%'}},
+    {
+      key: 'dataset',
+      visible: {xl: true},
+      width: 'max-content',
+    } satisfies TableColumnConfig,
+    {key: 'project', visible: {xl: true}, width: 'minmax(auto, 120px)'},
+    {key: 'envs', visible: {'3xl': true}, width: 'minmax(auto, 120px)'},
+    {key: 'query', width: 'minmax(0, 1fr)'},
+    {key: 'created-by', visible: {xl: true}, width: 'auto'},
+    {key: 'last-visited', visible: {'3xl': true}, width: 'auto'},
+    {key: 'actions', width: '48px'},
+  ];
+}
 
-const StackedProjectBadges = styled('div')`
-  display: flex;
-  align-items: center;
-  & * {
-    margin-left: 0;
-    margin-right: 0;
-    cursor: pointer !important;
-  }
-
-  & *:hover {
-    z-index: unset;
-  }
-
-  & > :not(:first-child) {
-    margin-left: -${space(0.5)};
-  }
-`;
-
-const DropdownTriggerWrapper = styled('div')`
-  width: 20px;
-`;
-
-const FormattedQueryWrapper = styled('div')`
-  display: flex;
-  align-items: center;
-  width: 100%;
+const StyledExploreParams = styled(ExploreParams)`
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex-wrap: nowrap;
+  margin-bottom: 0;
 
-  > div {
+  span {
+    flex-wrap: nowrap;
+    overflow: visible;
+  }
+
+  div {
     flex-wrap: nowrap;
   }
 `;
 
-const NoOverflow = styled('div')`
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+const TableHeading = styled('h2')`
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: ${p => p.theme.font.size.xl};
+  margin-top: ${p => p.theme.space['2xl']};
+  margin-bottom: ${p => p.theme.space.lg};
 `;

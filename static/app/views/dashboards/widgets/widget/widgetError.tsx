@@ -1,50 +1,57 @@
 import styled from '@emotion/styled';
+import {IconWarning} from '@sentry/icons/warning';
 
-import {IconWarning} from 'sentry/icons';
-import {space} from 'sentry/styles/space';
-import {DEEMPHASIS_COLOR_NAME} from 'sentry/views/dashboards/widgets/bigNumberWidget/settings';
-import type {StateProps} from 'sentry/views/dashboards/widgets/common/types';
+import {Stack} from '@sentry/scraps/layout';
+import {Text} from '@sentry/scraps/text';
 
-import {X_GUTTER, Y_GUTTER} from '../common/settings';
+import {t} from 'sentry/locale';
+import {DEEMPHASIS_VARIANT} from 'sentry/views/dashboards/widgets/bigNumberWidget/settings';
+import type {
+  ErrorPropWithResponseJSON,
+  StateProps,
+} from 'sentry/views/dashboards/widgets/common/types';
 
 interface WidgetErrorProps {
   error: StateProps['error'];
+  /**
+   * Optional content rendered beneath the error message, e.g. a button that
+   * lets the user retry or send feedback.
+   */
+  action?: React.ReactNode;
 }
 
-export function WidgetError({error}: WidgetErrorProps) {
+export function WidgetError({error, action}: WidgetErrorProps) {
   return (
     <Panel>
-      <NonShrinkingWarningIcon color={DEEMPHASIS_COLOR_NAME} size="md" />
-      <ErrorText>{error?.toString()}</ErrorText>
+      <NonShrinkingWarningIcon variant={DEEMPHASIS_VARIANT} size="md" />
+      <Stack align="start" gap="md">
+        <Text as="span" size={{zero: 'sm', '2xs': 'md'}}>
+          {typeof error === 'string'
+            ? error
+            : ((error as ErrorPropWithResponseJSON)?.responseJSON?.detail?.toString() ??
+              error?.message ??
+              t('Error loading data.'))}
+        </Text>
+        {action}
+      </Stack>
     </Panel>
   );
 }
 
-const Panel = styled('div')<{height?: string}>`
-  container-type: size;
+const Panel = styled('div')`
+  container-type: inline-size;
   container-name: error-panel;
 
-  position: absolute;
-  inset: 0;
-
-  padding: ${Y_GUTTER} ${X_GUTTER};
+  padding: ${p => p.theme.space.lg} ${p => p.theme.space.xl};
 
   display: flex;
-  gap: ${space(1)};
+  gap: ${p => p.theme.space.md};
 
   overflow: hidden;
 
-  color: ${p => p.theme[DEEMPHASIS_COLOR_NAME]};
+  color: ${p => p.theme.tokens.content[DEEMPHASIS_VARIANT]};
 `;
 
 const NonShrinkingWarningIcon = styled(IconWarning)`
   flex-shrink: 0;
-`;
-
-const ErrorText = styled('span')`
-  font-size: ${p => p.theme.fontSizeSmall};
-
-  @container error-panel (min-width: 360px) {
-    font-size: ${p => p.theme.fontSizeMedium};
-  }
 `;

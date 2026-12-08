@@ -1,9 +1,11 @@
-import Access from 'sentry/components/acl/access';
-import Confirm from 'sentry/components/confirm';
-import type {ButtonProps} from 'sentry/components/core/button';
-import {Button} from 'sentry/components/core/button';
-import {Tooltip} from 'sentry/components/tooltip';
-import {IconDelete} from 'sentry/icons';
+import {IconDelete} from '@sentry/icons/delete';
+
+import type {ButtonProps} from '@sentry/scraps/button';
+import {Button} from '@sentry/scraps/button';
+import {Confirm} from '@sentry/scraps/confirm';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
+import {Access} from 'sentry/components/acl/access';
 import {t} from 'sentry/locale';
 
 interface DebugIdBundleDeleteButtonProps {

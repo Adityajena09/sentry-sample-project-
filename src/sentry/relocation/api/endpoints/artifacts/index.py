@@ -6,10 +6,11 @@ from rest_framework.response import Response
 
 from sentry.api.api_owners import ApiOwner
 from sentry.api.api_publish_status import ApiPublishStatus
-from sentry.api.base import Endpoint, region_silo_endpoint
+from sentry.api.base import Endpoint, cell_silo_endpoint
 from sentry.api.exceptions import ResourceDoesNotExist, StaffRequired, SuperuserRequired
 from sentry.api.permissions import SuperuserOrStaffFeatureFlaggedPermission
 from sentry.auth.elevated_mode import has_elevated_mode
+from sentry.auth.principal import acting_user_id
 from sentry.auth.staff import has_staff_option
 from sentry.models.files.utils import get_relocation_storage
 from sentry.relocation.models.relocation import Relocation
@@ -21,7 +22,7 @@ ERR_NEED_RELOCATION_ADMIN = (
 logger = logging.getLogger(__name__)
 
 
-@region_silo_endpoint
+@cell_silo_endpoint
 class RelocationArtifactIndexEndpoint(Endpoint):
     owner = ApiOwner.HYBRID_CLOUD
     publish_status = {
@@ -40,7 +41,9 @@ class RelocationArtifactIndexEndpoint(Endpoint):
         :auth: required
         """
 
-        logger.info("relocations.artifact.index.get.start", extra={"caller": request.user.id})
+        logger.info(
+            "relocations.artifact.index.get.start", extra={"caller": acting_user_id(request.user)}
+        )
 
         # TODO(schew2381): Remove the superuser reference below after feature flag is removed.
         # Must be superuser/staff AND have a `UserPermission` of `relocation.admin` to see access!

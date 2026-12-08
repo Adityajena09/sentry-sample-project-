@@ -1,89 +1,76 @@
-import {SubscriptionFixture} from 'getsentry-test/fixtures/subscription';
-import {initializeOrg} from 'sentry-test/initializeOrg';
-import {render, screen} from 'sentry-test/reactTestingLibrary';
+import {OrganizationFixture} from 'sentry-fixture/organization';
 
-import {useLocation} from 'sentry/utils/useLocation';
-import usePageFilters from 'sentry/utils/usePageFilters';
+import {SubscriptionFixture} from 'getsentry-test/fixtures/subscription';
+import {render, screen} from 'sentry-test/reactTestingLibrary';
+import {resetMockDate, setMockDate} from 'sentry-test/utils';
+
+import {PageFiltersStore} from 'sentry/components/pageFilters/store';
+
+import {SubscriptionStore} from 'getsentry/stores/subscriptionStore';
 
 import {QuotaExceededAlert} from './quotaExceededAlert';
 
-jest.mock('sentry/utils/useLocation');
-jest.mock('sentry/utils/usePageFilters');
-
-describe('Renders QuotaExceededAlert correctly', function () {
-  const {organization} = initializeOrg();
-  const subscription = SubscriptionFixture({
-    organization,
-    onDemandPeriodEnd: '2024-12-30',
-    onDemandBudgets: {
-      enabled: true,
-    } as any,
-    planTier: 'am1' as any,
-    categories: {
-      spans: {
-        usageExceeded: true,
-      },
-    } as any,
-  });
-  beforeEach(function () {
-    jest.useFakeTimers();
-    jest.setSystemTime(new Date('2024-12-14'));
-    jest.mocked(usePageFilters).mockReturnValue({
-      isReady: true,
-      desyncedFilters: new Set(),
-      pinnedFilters: new Set(),
-      shouldPersist: true,
-      selection: {
-        datetime: {
-          period: '7d',
-          start: null,
-          end: null,
-          utc: false,
-        },
-        environments: [],
-        projects: [2],
-      },
-    });
-
-    jest.mocked(useLocation).mockReturnValue({
-      pathname: '',
-      search: '',
+describe('Renders QuotaExceededAlert correctly for spans', () => {
+  const organization = OrganizationFixture();
+  const initialRouterConfig = {
+    location: {
+      pathname: '/organizations/org-slug/performance/quota-exceeded-alert',
       query: {statsPeriod: '7d'},
-      hash: '',
-      state: undefined,
-      action: 'PUSH',
-      key: '',
+    },
+    route: '/organizations/:orgId/performance/quota-exceeded-alert',
+  };
+  const getSubscription = ({
+    spansUsageExceeded,
+    logsUsageExceeded,
+  }: {
+    logsUsageExceeded: boolean;
+    spansUsageExceeded: boolean;
+  }) => {
+    return SubscriptionFixture({
+      organization,
+      onDemandPeriodEnd: '2024-12-30',
+      onDemandBudgets: {enabled: true} as any,
+      categories: {
+        spans: {usageExceeded: spansUsageExceeded},
+        logBytes: {usageExceeded: logsUsageExceeded},
+      } as any,
+    });
+  };
+  beforeEach(() => {
+    setMockDate(new Date('2024-12-14').getTime());
+    PageFiltersStore.onInitializeUrlState({
+      projects: [2],
+      environments: [],
+      datetime: {period: '7d', start: null, end: null, utc: false},
     });
   });
 
-  afterEach(function () {
+  afterEach(() => {
     MockApiClient.clearMockResponses();
+    resetMockDate();
   });
 
-  it('renders alert when quota is exceeded', async function () {
+  it('renders alert when quota is exceeded for spans', async () => {
     // Mock performance usage stats endpoint
     MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/stats_v2/`,
       method: 'GET',
       body: {
-        groups: [
-          {
-            by: {
-              reason: 'span_usage_exceeded',
-            },
-            totals: {
-              'sum(quantity)': 1000,
-            },
-          },
-        ],
+        groups: [{by: {reason: 'span_usage_exceeded'}, totals: {'sum(quantity)': 1000}}],
       },
     });
 
-    render(<QuotaExceededAlert subscription={subscription} referrer="trace-view" />, {
+    SubscriptionStore.set(
+      organization.slug,
+      getSubscription({logsUsageExceeded: false, spansUsageExceeded: true})
+    );
+
+    render(<QuotaExceededAlert traceItemDataset="spans" referrer="trace-view" />, {
       organization,
+      initialRouterConfig,
     });
 
-    expect(await screen.findByText(/You[''\u2019]ve exceeded your/i)).toBeInTheDocument();
+    expect(await screen.findByText(/You['\u2019]ve exceeded your/i)).toBeInTheDocument();
 
     const onDemandTexts = screen.getAllByText(/on-demand budget/i);
     expect(onDemandTexts).toHaveLength(2);
@@ -95,13 +82,51 @@ describe('Renders QuotaExceededAlert correctly', function () {
     ).toBeInTheDocument();
     expect(screen.getByText(/Dec 31, 2024/)).toBeInTheDocument();
     expect(screen.getByText(/or adjust your date range prior to/)).toBeInTheDocument();
-    expect(screen.getByText(/Dec 07, 2024/)).toBeInTheDocument();
+    expect(screen.getByText(/Dec 7, 2024/)).toBeInTheDocument();
 
     expect(
       screen.getByRole('link', {name: /increase your on-demand budget/})
-    ).toHaveAttribute(
-      'href',
-      '/settings/billing/checkout/?referrer=trace-view&skipBundles=true'
+    ).toHaveAttribute('href', '/checkout/?referrer=trace-view&skipBundles=true');
+  });
+
+  it('renders alert when quota is exceeded for logs', async () => {
+    // Mock performance usage stats endpoint
+    MockApiClient.addMockResponse({
+      url: `/organizations/${organization.slug}/stats_v2/`,
+      method: 'GET',
+      body: {
+        groups: [
+          {by: {reason: 'log_bytes_usage_exceeded'}, totals: {'sum(quantity)': 1000}},
+        ],
+      },
+    });
+
+    SubscriptionStore.set(
+      organization.slug,
+      getSubscription({logsUsageExceeded: true, spansUsageExceeded: false})
     );
+
+    render(<QuotaExceededAlert traceItemDataset="logs" referrer="trace-view" />, {
+      organization,
+      initialRouterConfig,
+    });
+
+    expect(await screen.findByText(/You['\u2019]ve exceeded your/i)).toBeInTheDocument();
+
+    const onDemandTexts = screen.getAllByText(/on-demand budget/i);
+    expect(onDemandTexts).toHaveLength(2);
+
+    expect(
+      screen.getByText(
+        /during this date range and results will be skewed. We can’t collect more logs until/
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Dec 31, 2024/)).toBeInTheDocument();
+    expect(screen.getByText(/or adjust your date range prior to/)).toBeInTheDocument();
+    expect(screen.getByText(/Dec 7, 2024/)).toBeInTheDocument();
+
+    expect(
+      screen.getByRole('link', {name: /increase your on-demand budget/})
+    ).toHaveAttribute('href', '/checkout/?referrer=trace-view&skipBundles=true');
   });
 });

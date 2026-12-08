@@ -5,12 +5,12 @@ import {render, screen, within} from 'sentry-test/reactTestingLibrary';
 
 import {TermsAndConditions} from 'getsentry/views/legalAndCompliance/termsAndConditions';
 
-describe('TermsAndConditions', function () {
-  const {organization, router, routerProps} = initializeOrg({});
+describe('TermsAndConditions', () => {
+  const {organization, routerProps} = initializeOrg({});
   const subscription = SubscriptionFixture({organization});
   const policies = PoliciesFixture();
 
-  beforeEach(function () {
+  beforeEach(() => {
     MockApiClient.clearMockResponses();
     MockApiClient.addMockResponse({
       url: `/customers/${subscription.slug}/policies/`,
@@ -22,15 +22,15 @@ describe('TermsAndConditions', function () {
       method: 'GET',
     });
     MockApiClient.addMockResponse({
-      url: `/subscriptions/${organization.slug}/`,
+      url: `/customers/${organization.slug}/`,
       method: 'GET',
       body: subscription,
     });
   });
 
-  it('renders redesign changes', async function () {
+  it('renders redesign changes', async () => {
     render(<TermsAndConditions {...routerProps} subscription={subscription} />, {
-      router,
+      organization,
     });
     expect(await screen.findByText('Terms of Service')).toBeInTheDocument();
 

@@ -1,17 +1,18 @@
-import formatDuration from 'sentry/utils/duration/formatDuration';
-import {useQuery, type UseQueryResult} from 'sentry/utils/queryClient';
-import replayerStepper from 'sentry/utils/replays/replayerStepper';
-import type ReplayReader from 'sentry/utils/replays/replayReader';
+import {useQuery} from '@tanstack/react-query';
+import type {UseQueryResult} from '@tanstack/react-query';
+
+import {formatDuration} from 'sentry/utils/duration/formatDuration';
+import {replayerStepper} from 'sentry/utils/replays/replayerStepper';
+import type {ReplayReader} from 'sentry/utils/replays/replayReader';
 import {
   EventType,
   IncrementalSource,
   isRRWebChangeFrame,
   type RecordingFrame,
-  type ReplayFrame,
 } from 'sentry/utils/replays/types';
 
-type DiffMutation = Record<
-  number,
+export type DiffMutation = Record<
+  string,
   {
     adds: Record<string, unknown>;
     attributes: Record<string, unknown>;
@@ -36,7 +37,7 @@ async function extractDiffMutations({
   let hasFinishedVisiting = false;
   let lastFrame: null | RecordingFrame = null;
 
-  const startTimestampMs = replay.getReplay().started_at.getTime() ?? 0;
+  const startTimestampMs = replay.getReplay().started_at.getTime();
 
   const results = await replayerStepper<RecordingFrame, DiffMutation>({
     frames: replay.getRRWebFrames(),
@@ -63,7 +64,7 @@ async function extractDiffMutations({
     },
     onVisitFrame: (frame, collection, replayer) => {
       const mirror = replayer.getMirror();
-      if (lastFrame && lastFrame.type === EventType.FullSnapshot) {
+      if (lastFrame?.type === EventType.FullSnapshot) {
         const node = mirror.getNode(lastFrame.data.node.id) as Document | null;
         const item = collection.get(lastFrame);
         if (node && item) {
@@ -72,23 +73,19 @@ async function extractDiffMutations({
             precision: 'ms',
             style: 'hh:mm:ss.sss',
           });
-          // @ts-expect-error TS(7015): Element implicitly has an 'any' type because index... Remove this comment to see the full error message
-          item[formattedTimestamp].adds = {
-            document: {
-              html: node?.documentElement?.outerHTML,
-            },
+          item[formattedTimestamp]!.adds = {
+            document: {html: node?.documentElement?.outerHTML},
           };
         }
       } else if (
-        lastFrame &&
-        lastFrame.type === EventType.IncrementalSnapshot &&
+        lastFrame?.type === EventType.IncrementalSnapshot &&
         'source' in lastFrame.data &&
         lastFrame.data.source === IncrementalSource.Mutation
       ) {
-        const adds = {};
+        const adds: Record<string, unknown> = {};
         for (const add of lastFrame.data.adds) {
           const node = mirror.getNode(add.node.id) as HTMLElement | null;
-          if (!node || !node.outerHTML) {
+          if (!node?.outerHTML) {
             continue;
           }
           const selector = getSelectorForElem(node);
@@ -97,19 +94,15 @@ async function extractDiffMutations({
             continue;
           }
 
-          // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-          adds[selector] = {
-            document: node.outerHTML,
-          };
+          adds[selector] = {document: node.outerHTML};
         }
 
-        const attributes = {};
+        const attributes: Record<string, unknown> = {};
         for (const attr of lastFrame.data.attributes) {
           const node = mirror.getNode(attr.id) as HTMLElement | null;
-          if (!node || !node.outerHTML) {
+          if (!node?.outerHTML) {
             continue;
           }
-          // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
           attributes[getSelectorForElem(node)] = {
             tag: node.outerHTML.replace(node.innerHTML, '...'),
             changed: attr.attributes,
@@ -123,10 +116,8 @@ async function extractDiffMutations({
             precision: 'ms',
             style: 'hh:mm:ss.sss',
           });
-          // @ts-expect-error TS(7015): Element implicitly has an 'any' type because index... Remove this comment to see the full error message
-          item[formattedTimestamp].adds = adds;
-          // @ts-expect-error TS(7015): Element implicitly has an 'any' type because index... Remove this comment to see the full error message
-          item[formattedTimestamp].attributes = attributes;
+          item[formattedTimestamp]!.adds = adds;
+          item[formattedTimestamp]!.attributes = attributes;
         }
       }
 
@@ -153,10 +144,10 @@ async function extractDiffMutations({
         'source' in frame.data &&
         frame.data.source === IncrementalSource.Mutation
       ) {
-        const removes = {};
+        const removes: Record<string, unknown> = {};
         for (const removal of frame.data.removes) {
           const node = mirror.getNode(removal.id) as HTMLElement | null;
-          if (!node || !node.outerHTML) {
+          if (!node?.outerHTML) {
             continue;
           }
           const selector = getSelectorForElem(node);
@@ -167,10 +158,7 @@ async function extractDiffMutations({
             continue;
           }
 
-          // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-          removes[selector] = {
-            html: node.outerHTML,
-          };
+          removes[selector] = {html: node.outerHTML};
         }
 
         collection.set(frame, {
@@ -228,8 +216,7 @@ function getNameForElem(element: HTMLElement) {
 // Copy Full XPath => `/html/body/div[1]/div[2]/div/div`
 function getSelectorForElem(element: HTMLElement): string {
   const parts: string[] = [];
-  let elem: HTMLElement | null =
-    element.nodeType === Node.ELEMENT_NODE ? element : element.parentElement;
+  let elem = element.nodeType === Node.ELEMENT_NODE ? element : element.parentElement;
 
   while (elem) {
     parts.unshift(getNameForElem(elem));
@@ -247,11 +234,11 @@ interface Props {
   rightOffsetMs: number;
 }
 
-export default function useExtractDiffMutations({
+export function useExtractDiffMutations({
   leftOffsetMs,
   replay,
   rightOffsetMs,
-}: Props): UseQueryResult<Map<ReplayFrame, DiffMutation>> {
+}: Props): UseQueryResult<Map<RecordingFrame, DiffMutation>> {
   const startTimestampMs = replay.getReplay().started_at.getTime();
   const rangeStartTimestampMs = startTimestampMs + leftOffsetMs;
   const rangeEndTimestampMs = startTimestampMs + rightOffsetMs;
@@ -266,6 +253,6 @@ export default function useExtractDiffMutations({
     queryFn: () =>
       extractDiffMutations({replay, rangeStartTimestampMs, rangeEndTimestampMs}),
     enabled: true,
-    gcTime: Infinity,
+    staleTime: Infinity,
   });
 }

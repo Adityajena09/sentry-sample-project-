@@ -1,24 +1,17 @@
-import {Fragment, useMemo, useState} from 'react';
+import {Fragment, useCallback, useMemo, useState} from 'react';
+import {useQuery} from '@tanstack/react-query';
+import {createParser, parseAsString, useQueryStates} from 'nuqs';
 
-import GridEditable, {type GridColumnOrder} from 'sentry/components/gridEditable';
-import Pagination from 'sentry/components/pagination';
-import useQueryBasedColumnResize from 'sentry/components/replays/useQueryBasedColumnResize';
+import type {ColumnKey} from 'sentry/components/featureFlags/featureFlagsLogTable';
+import {FeatureFlagsLogTable} from 'sentry/components/featureFlags/featureFlagsLogTable';
+import {organizationFlagLogOptions} from 'sentry/components/featureFlags/hooks/useOrganizationFlagLog';
+import type {RawFlag} from 'sentry/components/featureFlags/utils';
+import type {GridColumnOrder} from 'sentry/components/tables/dataGrid';
+import {useQueryBasedColumnResize} from 'sentry/components/tables/dataGrid/useQueryBasedColumnResize';
 import {t} from 'sentry/locale';
-import {trackAnalytics} from 'sentry/utils/analytics';
-import {FIELD_FORMATTERS} from 'sentry/utils/discover/fieldRenderers';
-import {decodeScalar} from 'sentry/utils/queryString';
-import useLocationQuery from 'sentry/utils/url/useLocationQuery';
-import {useLocation} from 'sentry/utils/useLocation';
-import {useNavigate} from 'sentry/utils/useNavigate';
-import useOrganization from 'sentry/utils/useOrganization';
-import {
-  getFlagActionLabel,
-  type RawFlag,
-} from 'sentry/views/issueDetails/streamline/featureFlagUtils';
-import {useOrganizationFlagLog} from 'sentry/views/issueDetails/streamline/hooks/featureFlags/useOrganizationFlagLog';
-import TextBlock from 'sentry/views/settings/components/text/textBlock';
-
-type ColumnKey = 'provider' | 'flag' | 'action' | 'createdAt';
+import {selectJsonWithHeaders} from 'sentry/utils/api/apiOptions';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {TextBlock} from 'sentry/views/settings/components/text/textBlock';
 
 const BASE_COLUMNS: Array<GridColumnOrder<ColumnKey>> = [
   {key: 'provider', name: t('Provider')},
@@ -27,75 +20,54 @@ const BASE_COLUMNS: Array<GridColumnOrder<ColumnKey>> = [
   {key: 'createdAt', name: t('Date')},
 ];
 
-export function OrganizationFeatureFlagsAuditLogTable({
-  pageSize = 15,
-}: {
-  pageSize?: number;
-}) {
-  const organization = useOrganization();
-  const navigate = useNavigate();
-  const location = useLocation();
+// The default has to cover a blank `?sort=` as well as an absent key, which is
+// what the previous `decodeScalar(value, '-created_at')` did. A plain
+// `withDefault` only fills in an absent key, leaving `''` to be stripped below.
+const parseAsSortKey = createParser({
+  parse: (value: string) => value || null,
+  serialize: (value: string) => value,
+}).withDefault('-created_at');
 
-  const locationQuery = useLocationQuery({
-    fields: {
-      cursor: decodeScalar,
-      end: decodeScalar,
-      flag: decodeScalar,
-      sort: (value: any) => decodeScalar(value, '-created_at'),
-      start: decodeScalar,
-      statsPeriod: decodeScalar,
-      utc: decodeScalar,
-    },
-  });
+const auditLogParsers = {
+  cursor: parseAsString.withDefault(''),
+  end: parseAsString.withDefault(''),
+  flag: parseAsString.withDefault(''),
+  sort: parseAsSortKey,
+  start: parseAsString.withDefault(''),
+  statsPeriod: parseAsString.withDefault(''),
+  utc: parseAsString.withDefault(''),
+};
+
+export function OrganizationFeatureFlagsAuditLogTable() {
+  const organization = useOrganization();
+  const [locationQuery] = useQueryStates(auditLogParsers);
+
   const query = useMemo(() => {
     const filteredFields = Object.fromEntries(
       Object.entries(locationQuery).filter(([_key, val]) => val !== '')
     );
-    return {
-      ...filteredFields,
-      per_page: pageSize,
-      queryReferrer: 'featureFlagsSettings',
-    };
-  }, [locationQuery, pageSize]);
+    return {...filteredFields, per_page: 15, queryReferrer: 'featureFlagsSettings'};
+  }, [locationQuery]);
 
-  const {
-    data: responseData,
-    isPending,
-    error,
-    getResponseHeader,
-  } = useOrganizationFlagLog({
-    organization,
-    query,
+  const {data, isPending, error} = useQuery({
+    ...organizationFlagLogOptions({organization, query}),
+    select: selectJsonWithHeaders,
   });
-  const pageLinks = getResponseHeader?.('Link') ?? null;
+  const flags = data?.json;
+  const pageLinks = data?.headers.Link ?? null;
 
-  const [activeRowKey, setActiveRowKey] = useState<number | undefined>(undefined);
-
-  const renderBodyCell = (
-    column: GridColumnOrder<ColumnKey>,
-    dataRow: RawFlag,
-    _rowIndex: number,
-    _columnIndex: number
-  ) => {
-    switch (column.key) {
-      case 'flag':
-        return <code>{dataRow.flag}</code>;
-      case 'provider':
-        return dataRow.provider || t('unknown');
-      case 'createdAt':
-        return FIELD_FORMATTERS.date.renderFunc('createdAt', dataRow);
-      case 'action': {
-        return getFlagActionLabel(dataRow.action);
-      }
-      default:
-        return dataRow[column.key];
-    }
-  };
+  const [activeRowKey, setActiveRowKey] = useState<number | undefined>();
 
   const {columns, handleResizeColumn} = useQueryBasedColumnResize({
     columns: BASE_COLUMNS,
-    location,
   });
+
+  const handleMouseOver = useCallback((_dataRow: RawFlag, key: number) => {
+    setActiveRowKey(key);
+  }, []);
+  const handleMouseOut = useCallback(() => {
+    setActiveRowKey(undefined);
+  }, []);
 
   return (
     <Fragment>
@@ -105,43 +77,17 @@ export function OrganizationFeatureFlagsAuditLogTable({
           'Verify your webhook integration(s) by checking the audit logs below for recent changes to your feature flags.'
         )}
       </TextBlock>
-      <GridEditable
+      <FeatureFlagsLogTable
+        columns={columns}
+        flags={flags?.data ?? []}
+        isPending={isPending}
         error={error}
-        isLoading={isPending}
-        data={responseData?.data ?? []}
-        columnOrder={columns}
-        columnSortBy={[]}
-        grid={{
-          renderBodyCell,
-          onResizeColumn: handleResizeColumn,
-        }}
-        onRowMouseOver={(_dataRow, key) => {
-          setActiveRowKey(key);
-        }}
-        onRowMouseOut={() => {
-          setActiveRowKey(undefined);
-        }}
+        onRowMouseOver={handleMouseOver}
+        onRowMouseOut={handleMouseOut}
+        onResizeColumn={handleResizeColumn}
         highlightedRowKey={activeRowKey}
-        scrollable={false}
-        data-test-id="audit-log-table"
-      />
-
-      <Pagination
         pageLinks={pageLinks}
-        onCursor={(cursor, path, searchQuery) => {
-          trackAnalytics('flags.logs-paginated', {
-            direction: cursor?.endsWith(':1') ? 'prev' : 'next',
-            organization,
-            surface: 'settings',
-          });
-          navigate({
-            pathname: path,
-            query: {...searchQuery, cursor},
-          });
-        }}
       />
     </Fragment>
   );
 }
-
-export default OrganizationFeatureFlagsAuditLogTable;

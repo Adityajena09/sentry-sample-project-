@@ -1,17 +1,16 @@
 import type {ReactNode} from 'react';
 import {Fragment} from 'react';
 import styled from '@emotion/styled';
+import {IconArrow} from '@sentry/icons/arrow';
 
-import {IconArrow} from 'sentry/icons';
+import {DateTime} from '@sentry/scraps/dateTime';
+
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import {DataCategory} from 'sentry/types/core';
 import type {Organization} from 'sentry/types/organization';
-import {getFormattedDate} from 'sentry/utils/dates';
 
 import type {PreviewData, Subscription} from 'getsentry/types';
-import {formatReservedWithUnits} from 'getsentry/utils/billing';
-import {displayPriceWithCents} from 'getsentry/views/amCheckout/utils';
+import {displayPriceWithCents, formatReservedWithUnits} from 'getsentry/utils/billing';
 
 import type {Reservations} from './types';
 
@@ -22,7 +21,12 @@ type Props = {
   subscription: Subscription;
 };
 
-function PlanTable({organization, previewData, reservations, subscription}: Props) {
+export function PlanTable({
+  organization,
+  previewData,
+  reservations,
+  subscription,
+}: Props) {
   const hasBillingAccess = organization.access?.includes('org:billing');
 
   const planName = subscription.planDetails.name;
@@ -30,6 +34,7 @@ function PlanTable({organization, previewData, reservations, subscription}: Prop
 
   const {billedAmount, creditApplied, effectiveAt} = previewData;
 
+  // oxlint-disable-next-line react/purity
   const effectiveNow = new Date(effectiveAt).getTime() <= Date.now() + 3600;
 
   return (
@@ -46,7 +51,7 @@ function PlanTable({organization, previewData, reservations, subscription}: Prop
             abbr
           )}
           next={formatReservedWithUnits(
-            reservations.reservedErrors,
+            reservations.reservedErrors ?? null,
             DataCategory.ERRORS,
             abbr
           )}
@@ -61,7 +66,7 @@ function PlanTable({organization, previewData, reservations, subscription}: Prop
             abbr
           )}
           next={formatReservedWithUnits(
-            reservations.reservedTransactions,
+            reservations.reservedTransactions ?? null,
             DataCategory.TRANSACTIONS,
             abbr
           )}
@@ -83,7 +88,7 @@ function PlanTable({organization, previewData, reservations, subscription}: Prop
             abbr
           )}
           next={formatReservedWithUnits(
-            reservations.reservedAttachments,
+            reservations.reservedAttachments ?? null,
             DataCategory.ATTACHMENTS,
             abbr
           )}
@@ -107,12 +112,8 @@ function PlanTable({organization, previewData, reservations, subscription}: Prop
 
         <TableItem
           isTotal
-          prev={displayPriceWithCents({
-            cents: billedAmount,
-          })}
-          next={displayPriceWithCents({
-            cents: billedAmount,
-          })}
+          prev={displayPriceWithCents({cents: billedAmount})}
+          next={displayPriceWithCents({cents: billedAmount})}
         >
           {t('Total Due')}
         </TableItem>
@@ -122,7 +123,9 @@ function PlanTable({organization, previewData, reservations, subscription}: Prop
             <PlanLabel isTotal />
             <PlanValue isTotal>
               <EffectiveDate>
-                {tct('Effective on [date]', {date: getFormattedDate(effectiveAt, 'll')})}
+                {tct('Effective on [date]', {
+                  date: <DateTime date={effectiveAt} mode="time" />,
+                })}
               </EffectiveDate>
             </PlanValue>
           </Fragment>
@@ -157,7 +160,7 @@ function TableItem({
       <PlanLabel isTotal={isTotal}>{children}</PlanLabel>
       <PlanValue isTotal={isTotal}>
         {prev}
-        <IconArrow color="gray300" size="xs" direction="right" />
+        <IconArrow variant="muted" size="xs" direction="right" />
         <strong>{next}</strong>
       </PlanValue>
     </Fragment>
@@ -170,10 +173,12 @@ const Wrapper = styled('dl')`
 `;
 
 const PlanLabel = styled('dt')<{hasChanged?: boolean; isTotal?: boolean}>`
-  padding: ${p => (p.isTotal ? space(1) : `${space(0.5)} ${space(1)}`)};
+  padding: ${p =>
+    p.isTotal ? p.theme.space.md : `${p.theme.space.xs} ${p.theme.space.md}`};
 
   font-weight: ${p => (p.hasChanged || p.isTotal ? 'bold' : 'normal')};
-  background: ${p => (p.isTotal ? p.theme.purple100 : 'transparent')};
+  background: ${p =>
+    p.isTotal ? p.theme.tokens.background.transparent.accent.muted : 'transparent'};
 `;
 
 const PlanValue = styled(PlanLabel)`
@@ -182,13 +187,11 @@ const PlanValue = styled(PlanLabel)`
   & > svg {
     position: relative;
     top: 1px;
-    margin-inline: ${space(0.5)};
+    margin-inline: ${p => p.theme.space.xs};
   }
 `;
 
 const EffectiveDate = styled('span')`
-  font-size: ${p => p.theme.fontSizeExtraSmall};
+  font-size: ${p => p.theme.font.size.xs};
   text-align: right;
 `;
-
-export default PlanTable;

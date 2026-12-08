@@ -1,25 +1,22 @@
 import {OrganizationFixture} from 'sentry-fixture/organization';
 import {ProjectFixture} from 'sentry-fixture/project';
 
-import {render, screen} from 'sentry-test/reactTestingLibrary';
-import selectEvent from 'sentry-test/selectEvent';
+import {render, screen, within} from 'sentry-test/reactTestingLibrary';
+import {selectEvent} from 'sentry-test/selectEvent';
 
-import ProjectsStore from 'sentry/stores/projectsStore';
-import DiscoverLanding from 'sentry/views/discover/landing';
+import {ProjectsStore} from 'sentry/stores/projectsStore';
+import {OrganizationContext} from 'sentry/utils/organizationContext';
 
-import {OrganizationContext} from '../organizationContext';
+import DiscoverLanding from './landing';
 
-describe('Discover > Landing', function () {
+describe('Discover > Landing', () => {
   const eventTitle = 'Oh no something bad';
   const features = ['discover-basic', 'discover-query'];
 
-  beforeEach(function () {
+  beforeEach(() => {
     ProjectsStore.loadInitialData([ProjectFixture()]);
 
-    MockApiClient.addMockResponse({
-      url: '/organizations/org-slug/projects/',
-      body: [],
-    });
+    MockApiClient.addMockResponse({url: '/organizations/org-slug/projects/', body: []});
     MockApiClient.addMockResponse({
       url: '/organizations/org-slug/eventsv2/',
       body: {
@@ -51,13 +48,7 @@ describe('Discover > Landing', function () {
         title: 'Oh no something bad',
         message: 'It was not good',
         dateCreated: '2019-05-23T22:12:48+00:00',
-        entries: [
-          {
-            type: 'message',
-            message: 'bad stuff',
-            data: {},
-          },
-        ],
+        entries: [{type: 'message', message: 'bad stuff', data: {}}],
         tags: [{key: 'browser', value: 'Firefox'}],
       },
     });
@@ -73,19 +64,19 @@ describe('Discover > Landing', function () {
     });
   });
 
-  it('denies access on missing feature', function () {
+  it('denies access on missing feature', () => {
     render(<DiscoverLanding />);
 
     expect(screen.getByText("You don't have access to this feature")).toBeInTheDocument();
   });
 
-  it('has the right sorts', async function () {
+  it('has the right sorts', async () => {
     const org = OrganizationFixture({features});
 
     render(
-      <OrganizationContext.Provider value={org}>
+      <OrganizationContext value={org}>
         <DiscoverLanding />
-      </OrganizationContext.Provider>
+      </OrganizationContext>
     );
 
     const expectedSorts = [
@@ -112,14 +103,24 @@ describe('Discover > Landing', function () {
     const org = OrganizationFixture({features});
 
     render(
-      <OrganizationContext.Provider value={org}>
+      <OrganizationContext value={org}>
         <DiscoverLanding />
-      </OrganizationContext.Provider>
+      </OrganizationContext>
     );
 
-    expect(await screen.findByText('Discover')).toHaveAttribute(
+    const discoverCrumb = await screen.findByRole('link', {name: 'Errors'});
+
+    expect(discoverCrumb).toHaveAttribute(
       'href',
-      '/organizations/org-slug/discover/homepage/'
+      '/organizations/org-slug/explore/errors/'
     );
+
+    // 'Saved Queries' heads the page, so it is not repeated in the trail.
+    expect(
+      screen.getByRole('heading', {name: 'Saved Queries', level: 1})
+    ).toBeInTheDocument();
+    expect(
+      within(discoverCrumb.closest('ol')!).queryByText('Saved Queries')
+    ).not.toBeInTheDocument();
   });
 });

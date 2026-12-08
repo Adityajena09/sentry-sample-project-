@@ -1,65 +1,58 @@
 import {useEffect} from 'react';
-import type {Location} from 'history';
+import {useQuery, useQueryClient} from '@tanstack/react-query';
+import type {Query} from 'history';
 
-import type {Client} from 'sentry/api';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import PageFiltersContainer from 'sentry/components/organizations/pageFilters/container';
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {PageFiltersContainer} from 'sentry/components/pageFilters/container';
 import {
   getDatetimeFromState,
   normalizeDateTimeString,
-} from 'sentry/components/organizations/pageFilters/parse';
-import {getPageFilterStorage} from 'sentry/components/organizations/pageFilters/persistence';
-import type {PageFilters} from 'sentry/types/core';
-import type {InjectedRouter} from 'sentry/types/legacyReactRouter';
-import type {Organization, SavedQuery} from 'sentry/types/organization';
-import EventView from 'sentry/utils/discover/eventView';
-import {type ApiQueryKey, useApiQuery, useQueryClient} from 'sentry/utils/queryClient';
+} from 'sentry/components/pageFilters/parse';
+import {getPageFilterStorage} from 'sentry/components/pageFilters/persistence';
+import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
+import {
+  AiQueryProvider,
+  useAiQueryContext,
+} from 'sentry/components/searchQueryBuilder/askSeerCombobox/aiQueryContext';
+import {DataCategory} from 'sentry/types/dataCategory';
+import type {SavedQuery} from 'sentry/types/organization';
+import {EventView} from 'sentry/utils/discover/eventView';
+import {DiscoverDatasets, SavedQueryDatasets} from 'sentry/utils/discover/types';
+import {useApi} from 'sentry/utils/useApi';
+import {useDatePageFilterProps} from 'sentry/utils/useDatePageFilterProps';
 import {useLocation} from 'sentry/utils/useLocation';
+import {useMaxPickableDays} from 'sentry/utils/useMaxPickableDays';
 import {useNavigate} from 'sentry/utils/useNavigate';
-import useOrganization from 'sentry/utils/useOrganization';
-import usePrevious from 'sentry/utils/usePrevious';
-import withApi from 'sentry/utils/withApi';
-import withOrganization from 'sentry/utils/withOrganization';
-import withPageFilters from 'sentry/utils/withPageFilters';
-import {getSavedQueryWithDataset} from 'sentry/views/discover/savedQuery/utils';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {usePrevious} from 'sentry/utils/usePrevious';
+import {useGlobalAlerts} from 'sentry/views/app/globalAlerts';
 
-import {Results} from './results';
+import {DEFAULT_EVENT_VIEW_MAP} from './results/data';
+import {getSavedQueryWithDataset} from './savedQuery/utils';
+import {Results, makeDiscoverHomepageOptions} from './results';
 
-type Props = {
-  api: Client;
-  loading: boolean;
-  location: Location;
-  organization: Organization;
-  router: InjectedRouter;
-  selection: PageFilters;
-  setSavedQuery: (savedQuery: SavedQuery) => void;
-};
-
-function makeDiscoverHomepageQueryKey(organization: Organization): ApiQueryKey {
-  return [`/organizations/${organization.slug}/discover/homepage/`];
-}
-
-function Homepage(props: Props) {
+function Homepage() {
+  const {addAlert} = useGlobalAlerts();
   const organization = useOrganization();
+  const api = useApi();
   const queryClient = useQueryClient();
   const location = useLocation();
   const navigate = useNavigate();
-  const {data, isLoading, isError, refetch} = useApiQuery<SavedQuery>(
-    makeDiscoverHomepageQueryKey(organization),
-    {
-      staleTime: 0,
-      enabled: organization.features.includes('discover-query'),
-    }
-  );
+  const {selection} = usePageFilters();
+  const {getRunIdForAnalytics} = useAiQueryContext();
+  const {data, isLoading, isError, refetch} = useQuery({
+    ...makeDiscoverHomepageOptions(organization),
+    enabled: organization.features.includes('discover-query'),
+  });
 
-  const savedQuery = organization.features.includes(
-    'performance-discover-dataset-selector'
-  )
-    ? getSavedQueryWithDataset(data)
-    : data;
+  const savedQuery = getSavedQueryWithDataset(data);
 
   const previousSavedQuery = usePrevious(savedQuery);
+
+  const shouldHideThisTransactionsQuery =
+    savedQuery?.queryDataset === SavedQueryDatasets.TRANSACTIONS ||
+    savedQuery?.dataset === DiscoverDatasets.TRANSACTIONS;
 
   useEffect(() => {
     const hasFetchedSavedQuery = !previousSavedQuery && savedQuery;
@@ -70,11 +63,22 @@ function Homepage(props: Props) {
       savedQuery &&
       ((hasFetchedSavedQuery && !hasValidEventViewInURL) || sidebarClicked)
     ) {
-      const eventView = EventView.fromSavedQuery(savedQuery);
+      let query: Query = {};
       const pageFilterState = getPageFilterStorage(organization.slug);
-      let query = {
-        ...eventView.generateQueryStringObject(),
-      };
+      let dataset = savedQuery?.queryDataset;
+
+      if (shouldHideThisTransactionsQuery) {
+        // use default error view instead of homepage
+        const defaultEventView = EventView.fromNewQueryWithLocation(
+          DEFAULT_EVENT_VIEW_MAP[SavedQueryDatasets.ERRORS],
+          location
+        );
+        query = {...defaultEventView.generateQueryStringObject()};
+        dataset = SavedQueryDatasets.ERRORS;
+      } else {
+        const eventView = EventView.fromSavedQuery(savedQuery);
+        query = {...eventView.generateQueryStringObject()};
+      }
 
       // Handle locked filters explicitly because we can't expect
       // PageFilterContainer to properly overwrite stored filters
@@ -100,18 +104,16 @@ function Homepage(props: Props) {
         });
       }
 
-      navigate(
-        {
-          ...location,
-          query: {
-            ...query,
-            queryDataset: savedQuery?.queryDataset,
-          },
-        },
-        {replace: true}
-      );
+      navigate({...location, query: {...query, queryDataset: dataset}}, {replace: true});
     }
-  }, [savedQuery, location, previousSavedQuery, navigate, organization.slug]);
+  }, [
+    savedQuery,
+    location,
+    previousSavedQuery,
+    navigate,
+    organization.slug,
+    shouldHideThisTransactionsQuery,
+  ]);
 
   if (isLoading) {
     return <LoadingIndicator />;
@@ -122,26 +124,40 @@ function Homepage(props: Props) {
   }
 
   const setSavedQuery = (newSavedQuery?: SavedQuery) => {
-    queryClient.setQueryData(makeDiscoverHomepageQueryKey(organization), newSavedQuery);
+    queryClient.setQueryData(
+      makeDiscoverHomepageOptions(organization).queryKey,
+      previous =>
+        newSavedQuery === undefined
+          ? previous
+          : {...previous, headers: previous?.headers ?? {}, json: newSavedQuery}
+    );
   };
 
   return (
     <Results
-      {...props}
-      savedQuery={savedQuery}
+      addAlert={addAlert}
+      getAiQueryRunId={getRunIdForAnalytics}
+      api={api}
       loading={isLoading}
+      location={location}
+      navigate={navigate}
+      organization={organization}
+      selection={selection}
       setSavedQuery={setSavedQuery}
       isHomepage
+      savedQuery={savedQuery}
     />
   );
 }
 
-function HomepageContainer(props: Props) {
+export default function HomepageContainer() {
+  const maxPickableDays = useMaxPickableDays({dataCategories: [DataCategory.ERRORS]});
+  const datePageFilterProps = useDatePageFilterProps(maxPickableDays);
   return (
-    <PageFiltersContainer skipInitializeUrlParams>
-      <Homepage {...props} />
+    <PageFiltersContainer skipInitializeUrlParams {...datePageFilterProps}>
+      <AiQueryProvider strategy="Errors">
+        <Homepage />
+      </AiQueryProvider>
     </PageFiltersContainer>
   );
 }
-
-export default withApi(withOrganization(withPageFilters(HomepageContainer)));

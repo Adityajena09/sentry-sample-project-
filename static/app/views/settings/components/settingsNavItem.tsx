@@ -1,14 +1,17 @@
-import type {ReactElement} from 'react';
-import {Fragment} from 'react';
+import {Fragment, type ReactElement} from 'react';
 import styled from '@emotion/styled';
+import {mergeProps} from '@react-aria/utils';
 
-import {Badge} from 'sentry/components/core/badge';
-import {FeatureBadge} from 'sentry/components/core/badge/featureBadge';
-import HookOrDefault from 'sentry/components/hookOrDefault';
-import {SecondaryNav} from 'sentry/components/nav/secondary';
-import {Tooltip} from 'sentry/components/tooltip';
+import {Badge} from '@sentry/scraps/badge';
+import {Flex} from '@sentry/scraps/layout';
+import {Text} from '@sentry/scraps/text';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
+import {OverrideOrDefault} from 'sentry/components/overrideOrDefault';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import {SecondaryNavigation} from 'sentry/views/navigation/secondary/components';
+import {useSettingsScope} from 'sentry/views/settings/useSettingsScope';
+import {useSettingsV3} from 'sentry/views/settings/useSettingsV3';
 
 type Props = {
   label: React.ReactNode;
@@ -19,50 +22,66 @@ type Props = {
   onClick?: (e: React.MouseEvent) => void;
 };
 
-const LabelHook = HookOrDefault({
-  hookName: 'sidebar:item-label',
+const LabelHook = OverrideOrDefault({
+  overrideName: 'sidebar:item-label',
   defaultComponent: ({children}) => <Fragment>{children}</Fragment>,
 });
 
+export function SettingsNavItem({badge, label, id, to, index, ...props}: Props) {
+  const settingsV3 = useSettingsV3();
+  const {scope} = useSettingsScope();
+  const badgeElement = badge ? <SettingsNavBadge badge={badge} /> : null;
+
+  return (
+    <SecondaryNavigation.ListItem>
+      <Flex
+        align="center"
+        height={settingsV3 ? '32px' : undefined}
+        justify={settingsV3 ? 'start' : undefined}
+      >
+        {flexProps => (
+          <SecondaryNavigation.Link
+            {...mergeProps(flexProps, props)}
+            to={to}
+            end={index}
+            leadingItems={settingsV3 ? badgeElement : null}
+            trailingItems={settingsV3 ? null : badgeElement}
+            analyticsItemName={id ? `settings_${id}` : undefined}
+            analyticsParams={scope ? {settings_scope: scope} : undefined}
+          >
+            <Text density={settingsV3 ? 'fixed' : undefined} variant="inherit">
+              <LabelHook id={id}>{label}</LabelHook>
+            </Text>
+          </SecondaryNavigation.Link>
+        )}
+      </Flex>
+    </SecondaryNavigation.ListItem>
+  );
+}
+
 function SettingsNavBadge({badge}: {badge: string | number | null | ReactElement}) {
   if (badge === 'new' || badge === 'beta' || badge === 'alpha') {
-    return <FeatureBadge type={badge} variant="short" />;
+    return <SecondaryNavigation.FeatureBadge type={badge} />;
   }
   if (badge === 'warning') {
     return (
-      <Tooltip title={t('This setting needs review')} position="right">
-        <StyledBadge type="warning">{badge}</StyledBadge>
+      <Tooltip title={t('This setting needs review')} position="top">
+        <StyledBadge variant="warning">{badge}</StyledBadge>
       </Tooltip>
     );
   }
   if (typeof badge === 'string' || typeof badge === 'number') {
-    return <StyledBadge type="default">{badge}</StyledBadge>;
+    return <StyledBadge variant="muted">{badge}</StyledBadge>;
   }
 
   return badge;
 }
 
-function SettingsNavItem({badge, label, id, to, index, ...props}: Props) {
-  return (
-    <SecondaryNav.Item
-      to={to}
-      end={index}
-      trailingItems={badge ? <SettingsNavBadge badge={badge} /> : null}
-      analyticsItemName={id ? `settings_${id}` : undefined}
-      {...props}
-    >
-      <LabelHook id={id}>{label}</LabelHook>
-    </SecondaryNav.Item>
-  );
-}
-
 const StyledBadge = styled(Badge)`
-  font-weight: ${p => p.theme.fontWeightNormal};
+  font-weight: ${p => p.theme.font.weight.sans.regular};
   height: auto;
   line-height: 1;
-  font-size: ${p => p.theme.fontSizeExtraSmall};
-  padding: 3px ${space(0.75)};
+  font-size: ${p => p.theme.font.size.xs};
+  padding: 3px ${p => p.theme.space.sm};
   vertical-align: middle;
 `;
-
-export default SettingsNavItem;

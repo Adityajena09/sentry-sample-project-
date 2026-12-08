@@ -1,4 +1,3 @@
-/* eslint-disable jest/no-disabled-tests */
 import {OrganizationFixture} from 'sentry-fixture/organization';
 
 import {BillingConfigFixture} from 'getsentry-test/fixtures/billingConfig';
@@ -7,41 +6,74 @@ import {
   InvoicedSubscriptionFixture,
   SubscriptionFixture,
 } from 'getsentry-test/fixtures/subscription';
+import {PlanTier} from 'getsentry-test/planTier';
 import {
+  fireEvent,
   renderGlobalModal,
   screen,
   userEvent,
+  waitFor,
   within,
 } from 'sentry-test/reactTestingLibrary';
-import selectEvent from 'sentry-test/selectEvent';
+import {selectEvent} from 'sentry-test/selectEvent';
 
 import {DataCategory} from 'sentry/types/core';
 
-import triggerProvisionSubscription from 'admin/components/provisionSubscriptionAction';
+import {triggerProvisionSubscription} from 'admin/components/provisionSubscriptionAction';
 import {RESERVED_BUDGET_QUOTA} from 'getsentry/constants';
-import {OnDemandBudgetMode, PlanTier} from 'getsentry/types';
+import {OnDemandBudgetMode} from 'getsentry/types';
 
-describe('provisionSubscriptionAction', function () {
+describe('provisionSubscriptionAction', () => {
   const onSuccess = jest.fn();
   const mockOrg = OrganizationFixture();
   const mockSub = SubscriptionFixture({organization: mockOrg});
   const mockBillingConfig = BillingConfigFixture(PlanTier.ALL);
 
+  // The tests fill in over a hundred number fields. Looking them up by label
+  // skips computing the role of every element in this large form each time.
   function getSpinbutton(name: string) {
-    return screen.getByRole('spinbutton', {name});
+    return screen.getByLabelText(name);
+  }
+
+  function getAllSpinbuttons(startsWith: string) {
+    return screen.getAllByLabelText(new RegExp(startsWith));
   }
 
   async function clickCheckbox(name: string | RegExp) {
-    await userEvent.click(screen.getByRole('checkbox', {name}), {
+    await userEvent.click(await screen.findByRole('checkbox', {name, hidden: true}), {
       delay: null,
       skipHover: true,
+      pointerEventsCheck: 0,
     });
   }
 
-  async function typeNum(name: string, value: string) {
-    await userEvent.clear(getSpinbutton(name));
-    await userEvent.click(getSpinbutton(name), {delay: null, skipHover: true});
-    await userEvent.paste(value);
+  function typeNum(field: HTMLElement, value: string, clearField: boolean) {
+    if (clearField) {
+      // Instead of clearing, clicking and updating. Directly update the field to the value which is more performant.
+      fireEvent.change(field, {target: {value}});
+      return;
+    }
+
+    // Append to existing value
+    const currentValue = (field as HTMLInputElement).value || '';
+    const newValue = currentValue + value;
+    fireEvent.change(field, {target: {value: newValue}});
+  }
+
+  function typeNumForMatchingFields(
+    startsWith: string,
+    value: string,
+    clearField = true
+  ) {
+    const matchingFields = getAllSpinbuttons(startsWith);
+    for (const field of matchingFields) {
+      typeNum(field, value, clearField);
+    }
+  }
+
+  function typeNumForField(name: string, value: string, clearField = true) {
+    const field = getSpinbutton(name);
+    typeNum(field, value, clearField);
   }
 
   async function loadModal() {
@@ -50,11 +82,11 @@ describe('provisionSubscriptionAction', function () {
     return modal;
   }
 
-  beforeEach(function () {
+  beforeEach(() => {
     MockApiClient.clearMockResponses();
   });
 
-  it('renders modal with form', async function () {
+  it('renders modal with form', async () => {
     triggerProvisionSubscription({
       subscription: mockSub,
       orgId: '',
@@ -71,11 +103,11 @@ describe('provisionSubscriptionAction', function () {
     expect(getSpinbutton('Price for PCSS')).toBeInTheDocument();
     expect(getSpinbutton('Annual Contract Value')).toBeInTheDocument();
 
-    await selectEvent.openMenu(screen.getByRole('textbox', {name: 'Plan'}));
+    await selectEvent.openMenu(screen.getByRole('combobox', {name: 'Plan'}));
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am3)'
+      screen.getByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am3_business_ent)'
     );
 
     // renders category-specific fields when a plan is selected
@@ -83,28 +115,28 @@ describe('provisionSubscriptionAction', function () {
     expect(screen.getAllByText(/Soft Cap Type/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Price for/).length).toBeGreaterThan(1);
 
-    await selectEvent.openMenu(screen.getByRole('textbox', {name: 'Billing Interval'}));
+    await selectEvent.openMenu(screen.getByRole('combobox', {name: 'Billing Interval'}));
 
     ['Annual', 'Monthly'].forEach(plan =>
-      expect(screen.getByRole('menuitemradio', {name: plan})).toBeInTheDocument()
+      expect(screen.getByRole('option', {name: plan})).toBeInTheDocument()
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Interval'}),
+      screen.getByRole('combobox', {name: 'Billing Interval'}),
       'Annual'
     );
 
-    await selectEvent.openMenu(screen.getByRole('textbox', {name: 'Billing Type'}));
+    await selectEvent.openMenu(screen.getByRole('combobox', {name: 'Billing Type'}));
 
     ['Invoiced', 'Credit Card'].forEach(plan =>
-      expect(screen.getByRole('menuitemradio', {name: plan})).toBeInTheDocument()
+      expect(screen.getByRole('option', {name: plan})).toBeInTheDocument()
     );
 
     await selectEvent.openMenu(
-      screen.getByRole('textbox', {name: 'Soft Cap Type Errors'})
+      screen.getByRole('combobox', {name: 'Soft Cap Type Errors'})
     );
     ['On Demand', 'True Forward'].forEach(softCapType =>
-      expect(screen.getByRole('menuitemradio', {name: softCapType})).toBeInTheDocument()
+      expect(screen.getByRole('option', {name: softCapType})).toBeInTheDocument()
     );
 
     expect(screen.getByLabelText('Start Date')).toBeRequired();
@@ -120,7 +152,7 @@ describe('provisionSubscriptionAction', function () {
     ).toBeInTheDocument();
   });
 
-  it('shows SKUs based on plan chosen', async function () {
+  it('shows SKUs based on plan chosen', async () => {
     triggerProvisionSubscription({
       subscription: mockSub,
       orgId: '',
@@ -131,8 +163,8 @@ describe('provisionSubscriptionAction', function () {
     loadModal();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am2)'
+      screen.getByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am2_business_ent)'
     );
 
     expect(screen.getByLabelText('Reserved Performance Units')).toBeInTheDocument();
@@ -143,8 +175,8 @@ describe('provisionSubscriptionAction', function () {
     expect(screen.queryByLabelText('Price for Spans')).not.toBeInTheDocument();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am3)'
+      screen.getByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am3_business_ent)'
     );
 
     // enable span fields, disable performance unit fields
@@ -160,7 +192,7 @@ describe('provisionSubscriptionAction', function () {
     expect(screen.getByLabelText('Price for Spans')).toBeInTheDocument();
   });
 
-  it('select coterm disables effectiveAt and atPeriodEnd', async function () {
+  it('select coterm disables effectiveAt and atPeriodEnd', async () => {
     triggerProvisionSubscription({
       subscription: mockSub,
       orgId: '',
@@ -177,10 +209,10 @@ describe('provisionSubscriptionAction', function () {
         name: /Apply Changes at the End of the Current Billing/,
       })
     ).toBeDisabled();
-    expect(screen.getByRole('textbox', {name: 'Billing Interval'})).toBeDisabled();
+    expect(screen.getByRole('combobox', {name: 'Billing Interval'})).toBeDisabled();
   });
 
-  it('select atPeriodEnd disables coterm and effectiveAt', async function () {
+  it('select atPeriodEnd disables coterm and effectiveAt', async () => {
     triggerProvisionSubscription({
       subscription: mockSub,
       orgId: '',
@@ -197,7 +229,7 @@ describe('provisionSubscriptionAction', function () {
     ).toBeDisabled();
   });
 
-  it('hides manually invoiced on-demand fields when credit card type is selected', async function () {
+  it('hides manually invoiced on-demand fields when credit card type is selected', async () => {
     triggerProvisionSubscription({
       subscription: mockSub,
       orgId: '',
@@ -209,7 +241,7 @@ describe('provisionSubscriptionAction', function () {
     const container = modal.baseElement;
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      screen.getByRole('combobox', {name: 'Billing Type'}),
       'Credit Card'
     );
 
@@ -233,7 +265,7 @@ describe('provisionSubscriptionAction', function () {
     ).not.toBeInTheDocument();
   });
 
-  it('shows manually invoiced on-demand type field when invoiced type is selected', async function () {
+  it('shows manually invoiced on-demand type field when invoiced type is selected', async () => {
     triggerProvisionSubscription({
       subscription: mockSub,
       orgId: '',
@@ -245,31 +277,31 @@ describe('provisionSubscriptionAction', function () {
     const container = modal.baseElement;
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      screen.getByRole('combobox', {name: 'Billing Type'}),
       'Invoiced'
     );
 
     expect(
-      within(container).getByLabelText('On-Demand Max Spend Setting')
+      within(container).getByLabelText('Pay-as-you-go Max Spend Setting')
     ).toBeInTheDocument();
     expect(
-      within(container).queryByLabelText('On-Demand Cost-Per-Event Errors')
+      within(container).queryByLabelText('Pay-as-you-go Cost-Per-Event Errors')
     ).not.toBeInTheDocument();
     expect(
-      within(container).queryByLabelText('On-Demand Cost-Per-Event Performance Units')
+      within(container).queryByLabelText('Pay-as-you-go Cost-Per-Event Performance Units')
     ).not.toBeInTheDocument();
     expect(
-      within(container).queryByLabelText('On-Demand Cost-Per-Event Replays')
+      within(container).queryByLabelText('Pay-as-you-go Cost-Per-Event Replays')
     ).not.toBeInTheDocument();
     expect(
-      within(container).queryByLabelText('On-Demand Cost-Per-Event Attachments')
+      within(container).queryByLabelText('Pay-as-you-go Cost-Per-Event Attachments')
     ).not.toBeInTheDocument();
     expect(
-      within(container).queryByLabelText('On-Demand Cost-Per-Event Cron Monitors')
+      within(container).queryByLabelText('Pay-as-you-go Cost-Per-Event Cron Monitors')
     ).not.toBeInTheDocument();
   });
 
-  it('shows or hides on-demand CPE fields based on setting', async function () {
+  it('shows or hides on-demand CPE fields based on setting', async () => {
     triggerProvisionSubscription({
       subscription: mockSub,
       orgId: '',
@@ -281,12 +313,12 @@ describe('provisionSubscriptionAction', function () {
     const container = modal.baseElement;
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am3)'
+      screen.getByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am3_business_ent)'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      screen.getByRole('combobox', {name: 'Billing Type'}),
       'Invoiced'
     );
     expect(
@@ -294,23 +326,23 @@ describe('provisionSubscriptionAction', function () {
     ).not.toBeInTheDocument();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'On-Demand Max Spend Setting'}),
+      screen.getByRole('combobox', {name: 'Pay-as-you-go Max Spend Setting'}),
       'Shared'
     );
     expect(
-      (await within(container).findAllByLabelText(/On-Demand Cost-Per-Event/)).length
+      (await within(container).findAllByLabelText(/Pay-as-you-go Cost-Per-Event/)).length
     ).toBeGreaterThan(0);
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'On-Demand Max Spend Setting'}),
+      screen.getByRole('combobox', {name: 'Pay-as-you-go Max Spend Setting'}),
       'Disable'
     );
     expect(
-      within(container).queryByLabelText(/On-Demand Cost-Per-Event/)
+      within(container).queryByLabelText(/Pay-as-you-go Cost-Per-Event/)
     ).not.toBeInTheDocument();
   });
 
-  it('disables soft cap fields when enabling on-demand', async function () {
+  it('disables soft cap fields when enabling on-demand', async () => {
     triggerProvisionSubscription({
       subscription: mockSub,
       orgId: '',
@@ -320,19 +352,19 @@ describe('provisionSubscriptionAction', function () {
 
     loadModal();
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am3)'
+      screen.getByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am3_business_ent)'
     );
     const enabledSoftCapFields = screen.getAllByLabelText(/Soft Cap Type/);
     expect(enabledSoftCapFields.length).toBeGreaterThan(0);
     enabledSoftCapFields.forEach(field => expect(field).toBeEnabled());
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      screen.getByRole('combobox', {name: 'Billing Type'}),
       'Invoiced'
     );
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'On-Demand Max Spend Setting'}),
+      screen.getByRole('combobox', {name: 'Pay-as-you-go Max Spend Setting'}),
       'Shared'
     );
     const disabledSoftCapFields = screen.getAllByLabelText(/Soft Cap Type/);
@@ -340,7 +372,7 @@ describe('provisionSubscriptionAction', function () {
     disabledSoftCapFields.forEach(field => expect(field).toBeDisabled());
   });
 
-  it('does not disable soft cap fields when on-demand is disabled', async function () {
+  it('does not disable soft cap fields when on-demand is disabled', async () => {
     triggerProvisionSubscription({
       subscription: mockSub,
       orgId: '',
@@ -350,15 +382,15 @@ describe('provisionSubscriptionAction', function () {
 
     loadModal();
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am3)'
+      screen.getByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am3_business_ent)'
     );
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      screen.getByRole('combobox', {name: 'Billing Type'}),
       'Invoiced'
     );
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'On-Demand Max Spend Setting'}),
+      screen.getByRole('combobox', {name: 'Pay-as-you-go Max Spend Setting'}),
       'Disable'
     );
     const enabledSoftCapFields = screen.getAllByLabelText(/Soft Cap Type/);
@@ -366,11 +398,10 @@ describe('provisionSubscriptionAction', function () {
     enabledSoftCapFields.forEach(field => expect(field).toBeEnabled());
   });
 
-  it('renders spans fields based on selected plan', async function () {
+  it('renders spans fields based on selected plan', async () => {
     triggerProvisionSubscription({
       subscription: mockSub,
       orgId: '',
-      canProvisionDsPlan: true,
       onSuccess,
       billingConfig: mockBillingConfig,
     });
@@ -379,59 +410,30 @@ describe('provisionSubscriptionAction', function () {
     const container = modal.baseElement;
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am3)'
+      screen.getByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am3_business_ent)'
     );
 
     expect(within(container).queryByText(/accepted spans/i)).not.toBeInTheDocument();
     expect(within(container).queryByText(/stored spans/i)).not.toBeInTheDocument();
-    expect(within(container).queryByText(/reserved cost-per-/i)).not.toBeInTheDocument();
     expect(
-      within(container).queryByText(/reserved spans budget/i)
+      within(container).queryByText(/reserved cost-per-event stored spans/i)
+    ).not.toBeInTheDocument();
+    expect(
+      within(container).queryByText(/reserved cost-per-event accepted spans/i)
+    ).not.toBeInTheDocument();
+    expect(
+      within(container).queryByText(/dynamic sampling arr/i)
     ).not.toBeInTheDocument();
     expect(within(container).getByLabelText('Reserved Spans')).toBeInTheDocument();
     expect(within(container).getByLabelText('Soft Cap Type Spans')).toBeInTheDocument();
     expect(within(container).getByLabelText('Price for Spans')).toBeInTheDocument();
-
-    await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) with Dynamic Sampling (am3)'
-    );
-
-    expect(
-      within(container).getByLabelText('Reserved Accepted Spans')
-    ).toBeInTheDocument();
-    expect(
-      within(container).getByLabelText('Soft Cap Type Accepted Spans')
-    ).toBeInTheDocument();
-    expect(
-      within(container).getByLabelText('Price for Accepted Spans')
-    ).toBeInTheDocument();
-    expect(
-      within(container).queryByText('Reserved Spans Budget')
-    ).not.toBeInTheDocument();
-    expect(within(container).getByLabelText('Reserved Stored Spans')).toBeInTheDocument();
-    expect(
-      within(container).getByLabelText('Soft Cap Type Stored Spans')
-    ).toBeInTheDocument();
-    expect(
-      within(container).getByLabelText('Price for Stored Spans')
-    ).toBeInTheDocument();
-
-    await typeNum('Reserved Cost-Per-Event Accepted Spans', '1');
-    await typeNum('Reserved Cost-Per-Event Stored Spans', '2');
-    expect(
-      within(container).getByLabelText('Price for Accepted Spans (Reserved Spans Budget)')
-    ).toBeInTheDocument();
-    expect(within(container).getByLabelText('Price for Stored Spans')).toHaveValue(0);
-    expect(within(container).getByLabelText('Price for Stored Spans')).toBeDisabled();
   });
 
-  it('reserved CPE fields are cleared when non-DS plan is selected', async function () {
+  it('reserved CPE fields are cleared when another plan is selected', async () => {
     triggerProvisionSubscription({
       subscription: mockSub,
       orgId: '',
-      canProvisionDsPlan: true,
       onSuccess,
       billingConfig: mockBillingConfig,
     });
@@ -439,36 +441,30 @@ describe('provisionSubscriptionAction', function () {
     loadModal();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) with Dynamic Sampling (am3)'
+      screen.getByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am3_business_ent)'
     );
-    expect(screen.getByLabelText('Reserved Cost-Per-Event Accepted Spans')).toBeEnabled();
-    expect(screen.getByLabelText('Reserved Cost-Per-Event Stored Spans')).toBeEnabled();
+    expect(screen.getByLabelText('Reserved Cost-Per-Event Issue Fixes')).toBeEnabled();
+    expect(screen.getByLabelText('Reserved Cost-Per-Event Issue Scans')).toBeEnabled();
 
-    await typeNum('Reserved Cost-Per-Event Accepted Spans', '1');
-    await typeNum('Reserved Cost-Per-Event Stored Spans', '2');
+    typeNumForField('Reserved Cost-Per-Event Issue Fixes', '1');
+    typeNumForField('Reserved Cost-Per-Event Issue Scans', '2');
 
-    expect(screen.getByLabelText('Reserved Accepted Spans')).toBeDisabled();
-    expect(screen.getByLabelText('Reserved Accepted Spans')).toHaveValue(-2);
-    expect(screen.getByLabelText('Reserved Stored Spans')).toBeDisabled();
-    expect(screen.getByLabelText('Reserved Stored Spans')).toHaveValue(-2);
+    expect(screen.getByLabelText('Reserved Issue Fixes')).toBeDisabled();
+    expect(screen.getByLabelText('Reserved Issue Fixes')).toHaveValue(-2);
+    expect(screen.getByLabelText('Reserved Issue Scans')).toBeDisabled();
+    expect(screen.getByLabelText('Reserved Issue Scans')).toHaveValue(-2);
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am3)'
+      screen.getByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am2_business_ent)'
     );
-    expect(
-      screen.queryByLabelText('Reserved Cost-Per-Event Accepted Spans')
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByLabelText('Reserved Cost-Per-Event Stored Spans')
-    ).not.toBeInTheDocument();
-    expect(screen.getByLabelText('Reserved Spans')).toBeEnabled();
-    expect(screen.queryByLabelText('Reserved Accepted Spans')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Reserved Stored Spans')).not.toBeInTheDocument();
+    // the reserved CPEs were reset, so the reserved fields are editable again
+    expect(screen.getByLabelText('Reserved Issue Fixes')).toBeEnabled();
+    expect(screen.getByLabelText('Reserved Issue Scans')).toBeEnabled();
   });
 
-  it('prefills the form based on the enterprise subscription', async function () {
+  it('prefills the form based on the enterprise subscription', async () => {
     const mockInvoicedSub = InvoicedSubscriptionFixture({
       organization: mockOrg,
       plan: 'am3_business_ent_auf',
@@ -503,12 +499,82 @@ describe('provisionSubscriptionAction', function () {
 
     loadModal();
 
-    expect(await screen.findByText('Enterprise (Business) (am3)')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Enterprise (Business) (am3_business_ent)')
+    ).toBeInTheDocument();
     expect(screen.getByText('Annual')).toBeInTheDocument();
     expect(screen.getByText('Invoiced')).toBeInTheDocument();
     expect(screen.getByText('Shared')).toBeInTheDocument();
     expect(screen.getByDisplayValue('100000')).toBeInTheDocument();
     expect(screen.getByDisplayValue('500000')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('20000')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('40000')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('60000')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('0.84')).toBeInTheDocument();
+  });
+
+  it('prefills the form based on an annual billing platform enterprise subscription', async () => {
+    const packageUid = '00000000-0000-4000-8000-000000000001';
+    const monthlyPlanId = `${packageUid}-1`;
+    const annualPlanId = `${packageUid}-12`;
+    const legacyMonthlyPlan = mockBillingConfig.planList.find(
+      plan => plan.id === 'am3_business_ent'
+    )!;
+    const legacyAnnualPlan = mockBillingConfig.planList.find(
+      plan => plan.id === 'am3_business_ent_auf'
+    )!;
+    const platformBillingConfig = BillingConfigFixture(PlanTier.AM3);
+    platformBillingConfig.planList = [
+      {...legacyMonthlyPlan, id: monthlyPlanId},
+      {...legacyAnnualPlan, id: annualPlanId},
+    ];
+
+    const legacySub = InvoicedSubscriptionFixture({
+      organization: mockOrg,
+      plan: 'am3_business_ent_auf',
+      customPrice: 60_000_00,
+      customPricePcss: 40_000_00,
+      isManaged: true,
+      onDemandInvoicedManual: true,
+      onDemandBudgets: {
+        enabled: true,
+        budgetMode: OnDemandBudgetMode.SHARED,
+        onDemandSpendUsed: 0,
+        sharedMaxBudget: 1000,
+      },
+      supportsOnDemand: true,
+      categories: {
+        errors: MetricHistoryFixture({
+          reserved: 100_000,
+          paygCpe: 84,
+          customPrice: 20_000_00,
+        }),
+      },
+    });
+    const platformSub = {
+      ...legacySub,
+      plan: annualPlanId,
+      planDetails: {...legacySub.planDetails, id: annualPlanId},
+    };
+    expect(platformSub.billingInterval).toBe('annual');
+
+    triggerProvisionSubscription({
+      subscription: platformSub,
+      orgId: '',
+      onSuccess,
+      billingConfig: platformBillingConfig,
+    });
+
+    loadModal();
+
+    expect(
+      await screen.findByText(`Enterprise (Business) (${monthlyPlanId})`)
+    ).toBeInTheDocument();
+    expect(screen.getByText('Annual')).toBeInTheDocument();
+    expect(screen.getByText('Invoiced')).toBeInTheDocument();
+    expect(screen.getByText('Shared')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', {name: 'Managed Subscription'})).toBeChecked();
+    expect(screen.getByDisplayValue('100000')).toBeInTheDocument();
     expect(screen.getByDisplayValue('20000')).toBeInTheDocument();
     expect(screen.getByDisplayValue('40000')).toBeInTheDocument();
     expect(screen.getByDisplayValue('60000')).toBeInTheDocument();
@@ -531,8 +597,8 @@ describe('provisionSubscriptionAction', function () {
     expect(getSpinbutton('Price for PCSS')).toBeDisabled();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am1)'
+      screen.getByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am1_business_ent)'
     );
 
     expect(getSpinbutton('Annual Contract Value')).toBeEnabled();
@@ -542,9 +608,10 @@ describe('provisionSubscriptionAction', function () {
   });
 
   it('calls api with correct am1 args', async () => {
+    const am1Sub = SubscriptionFixture({organization: mockOrg, plan: 'am1_f'});
     triggerProvisionSubscription({
-      subscription: mockSub,
-      orgId: mockSub.slug,
+      subscription: am1Sub,
+      orgId: am1Sub.slug,
       onSuccess,
       billingConfig: mockBillingConfig,
     });
@@ -552,45 +619,36 @@ describe('provisionSubscriptionAction', function () {
     loadModal();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am1)'
+      screen.getByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am1_business_ent)'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Interval'}),
+      screen.getByRole('combobox', {name: 'Billing Interval'}),
       'Annual'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      screen.getByRole('combobox', {name: 'Billing Type'}),
       'Invoiced'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Soft Cap Type Errors'}),
+      screen.getByRole('combobox', {name: 'Soft Cap Type Errors'}),
       'On Demand'
     );
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Soft Cap Type Replays'}),
+      screen.getByRole('combobox', {name: 'Soft Cap Type Replays'}),
       'True Forward'
     );
-
-    await clickCheckbox('Managed Subscription');
     await clickCheckbox('Apply Changes To Current Subscription');
-    await typeNum('Reserved Errors', '2000000');
-    await typeNum('Reserved Transactions', '1000000');
-    await typeNum('Reserved Replays', '500');
-    await typeNum('Reserved Cron Monitors', '250');
-    await typeNum('Reserved Uptime Monitors', '250');
-    await typeNum('Reserved Attachments (in GB)', '50');
-    await typeNum('Price for Errors', '3000');
-    await typeNum('Price for Transactions', '1000');
-    await typeNum('Price for Replays', '0');
-    await typeNum('Price for Cron Monitors', '400');
-    await typeNum('Price for Uptime Monitors', '0');
-    await typeNum('Price for Attachments', '50');
-    await typeNum('Price for PCSS', '500');
-    await typeNum('Annual Contract Value', '4950');
+    typeNumForField('Reserved Transactions', '200000');
+    typeNumForField('Reserved Issue Fixes', '0');
+    typeNumForField('Reserved Issue Scans', '0');
+    typeNumForMatchingFields('Price for', '0', false);
+    typeNumForField('Price for Errors', '3000');
+    typeNumForField('Price for Transactions', '1000');
+    typeNumForField('Annual Contract Value', '4000');
 
     const updateMock = MockApiClient.addMockResponse({
       url: `/customers/${mockOrg.slug}/provision-subscription/`,
@@ -607,45 +665,62 @@ describe('provisionSubscriptionAction', function () {
         data: {
           billingInterval: 'annual',
           coterm: true,
-          customPrice: 495000,
-          customPriceAttachments: 5000,
+          customPrice: 400000,
+          customPriceAttachments: 0,
           customPriceErrors: 300000,
-          customPricePcss: 50000,
-          customPriceTransactions: 100000,
-          customPriceMonitorSeats: 40000,
-          customPriceUptime: 0,
+          customPriceInstallableBuilds: 0,
+          customPriceMonitorSeats: 0,
+          customPricePcss: 0,
           customPriceReplays: 0,
+          customPriceSeerAutofix: 0,
+          customPriceSeerScanner: 0,
+          customPriceSizeAnalyses: 0,
+          customPriceTransactions: 100000,
+          customPriceUptime: 0,
           managed: true,
           onDemandInvoicedManual: 'DISABLE',
           plan: 'am1_business_ent',
-          reservedAttachments: 50,
-          reservedErrors: 2000000,
-          reservedTransactions: 1000000,
-          reservedMonitorSeats: 250,
-          reservedUptime: 250,
-          reservedReplays: 500,
+          reservedAttachments: 1,
+          reservedBudgets: [],
+          reservedErrors: 5000,
+          reservedInstallableBuilds: 0,
+          reservedMonitorSeats: 1,
+          reservedReplays: 50,
+          reservedSeerAutofix: 0,
+          reservedSeerScanner: 0,
+          reservedSizeAnalyses: 100,
+          reservedTransactions: 200000,
+          reservedUptime: 1,
           retainOnDemandBudget: false,
-          type: 'invoiced',
-          softCapTypeErrors: 'ON_DEMAND',
-          softCapTypeTransactions: null,
-          softCapTypeReplays: 'TRUE_FORWARD',
-          softCapTypeMonitorSeats: null,
-          softCapTypeUptime: null,
           softCapTypeAttachments: null,
+          softCapTypeErrors: 'ON_DEMAND',
+          softCapTypeInstallableBuilds: null,
+          softCapTypeMonitorSeats: null,
+          softCapTypeReplays: 'TRUE_FORWARD',
+          softCapTypeSeerAutofix: null,
+          softCapTypeSeerScanner: null,
+          softCapTypeSizeAnalyses: null,
+          softCapTypeTransactions: null,
+          softCapTypeUptime: null,
           trueForward: {
-            errors: false,
-            transactions: false,
-            replays: true,
-            monitorSeats: false,
-            uptime: false,
             attachments: false,
+            errors: false,
+            installableBuilds: false,
+            monitorSeats: false,
+            replays: true,
+            seerAutofix: false,
+            seerScanner: false,
+            sizeAnalyses: false,
+            transactions: false,
+            uptime: false,
           },
+          type: 'invoiced',
         },
       })
     );
-  });
+  }, 15_000);
 
-  it.skip('retains on-demand budget when toggled', async () => {
+  it('retains on-demand budget when toggled', async () => {
     const am2Sub = SubscriptionFixture({
       organization: mockOrg,
       plan: 'am2_f',
@@ -666,53 +741,32 @@ describe('provisionSubscriptionAction', function () {
       billingConfig: mockBillingConfig,
     });
 
-    await loadModal();
+    loadModal();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am2)'
+      await screen.findByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am2_business_ent)'
     );
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Interval'}),
+      await screen.findByRole('combobox', {name: 'Billing Interval'}),
       'Annual'
     );
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      await screen.findByRole('combobox', {name: 'Billing Type'}),
       'Invoiced'
     );
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'On-Demand Max Spend Setting'}),
+      await screen.findByRole('combobox', {name: 'On-Demand Max Spend Setting'}),
       'Shared'
     );
     await clickCheckbox('Retain On-Demand Budget');
     await clickCheckbox('Apply Changes To Current Subscription');
-    await userEvent.type(screen.getByLabelText('Start Date'), '2020-10-25');
-    await typeNum('Reserved Errors', '2000000');
-    await typeNum('Reserved Performance Units', '1000000');
-    await typeNum('Reserved Replays', '75000');
-    await typeNum('Reserved Cron Monitors', '250');
-    await typeNum('Reserved Uptime Monitors', '250');
-    await typeNum('Reserved Attachments (in GB)', '50');
-    await typeNum('Reserved Profile Hours', '0');
-    await typeNum('Reserved Ui Profile Hours', '0');
-    await typeNum('On-Demand Cost-Per-Event Errors', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Performance Units', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Replays', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Cron Monitors', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Uptime Monitors', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Attachments', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Profile Hours', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Ui Profile Hours', '0.1');
-    await typeNum('Price for Errors', '3000');
-    await typeNum('Price for Performance Units', '1000');
-    await typeNum('Price for Replays', '1500');
-    await typeNum('Price for Cron Monitors', '400');
-    await typeNum('Price for Uptime Monitors', '0');
-    await typeNum('Price for Attachments', '50');
-    await typeNum('Price for Profile Hours', '0');
-    await typeNum('Price for Ui Profile Hours', '0');
-    await typeNum('Price for PCSS', '500');
-    await typeNum('Annual Contract Value', '6450');
+    await userEvent.type(await screen.findByLabelText('Start Date'), '2020-10-25');
+    typeNumForField('Reserved Issue Fixes', '0');
+    typeNumForField('Reserved Issue Scans', '0');
+    typeNumForMatchingFields('On-Demand Cost-Per-Event', '0.1');
+    typeNumForMatchingFields('Price for', '0', false);
+    typeNumForField('Annual Contract Value', '0');
 
     const updateMock = MockApiClient.addMockResponse({
       url: `/customers/${mockOrg.slug}/provision-subscription/`,
@@ -720,70 +774,98 @@ describe('provisionSubscriptionAction', function () {
       body: {},
     });
 
-    await userEvent.click(screen.getByRole('button', {name: 'Submit'}));
+    await userEvent.click(await screen.findByRole('button', {name: 'Submit'}));
 
-    expect(updateMock).toHaveBeenCalledWith(
-      `/customers/${mockOrg.slug}/provision-subscription/`,
-      expect.objectContaining({
-        method: 'POST',
-        data: {
-          billingInterval: 'annual',
-          coterm: true,
-          customPrice: 645000,
-          customPriceAttachments: 5000,
-          customPriceErrors: 300000,
-          customPriceMonitorSeats: 40000,
-          customPriceUptime: 0,
-          customPricePcss: 50000,
-          customPriceReplays: 150000,
-          customPriceTransactions: 100000,
-          customPriceProfileDuration: 0,
-          customPriceProfileDurationUI: 0,
-          managed: true,
-          onDemandInvoicedManual: 'SHARED',
-          plan: 'am2_business_ent',
-          paygCpeErrors: 10000000,
-          paygCpeMonitorSeats: 10000000,
-          paygCpeReplays: 10000000,
-          paygCpeTransactions: 10000000,
-          paygCpeUptime: 10000000,
-          paygCpeProfileDuration: 10000000,
-          paygCpeProfileDurationUI: 10000000,
-          paygCpeAttachments: 10000000,
-          reservedAttachments: 50,
-          reservedErrors: 2000000,
-          reservedMonitorSeats: 250,
-          reservedUptime: 250,
-          reservedReplays: 75000,
-          reservedTransactions: 1000000,
-          reservedProfileDuration: 0,
-          reservedProfileDurationUI: 0,
-          retainOnDemandBudget: true,
-          softCapTypeAttachments: null,
-          softCapTypeErrors: null,
-          softCapTypeMonitorSeats: null,
-          softCapTypeUptime: null,
-          softCapTypeReplays: null,
-          softCapTypeTransactions: null,
-          softCapTypeProfileDuration: null,
-          softCapTypeProfileDurationUI: null,
-          trueForward: {
-            attachments: false,
-            errors: false,
-            monitorSeats: false,
-            uptime: false,
-            replays: false,
-            transactions: false,
-            profileDuration: false,
-            profileDurationUI: false,
+    await waitFor(() => {
+      expect(updateMock).toHaveBeenCalledWith(
+        `/customers/${mockOrg.slug}/provision-subscription/`,
+        expect.objectContaining({
+          method: 'POST',
+          data: {
+            billingInterval: 'annual',
+            coterm: true,
+            customPrice: 0,
+            customPriceAttachments: 0,
+            customPriceErrors: 0,
+            customPriceInstallableBuilds: 0,
+            customPriceLogBytes: 0,
+            customPriceMonitorSeats: 0,
+            customPricePcss: 0,
+            customPriceProfileDuration: 0,
+            customPriceProfileDurationUI: 0,
+            customPriceReplays: 0,
+            customPriceSeerAutofix: 0,
+            customPriceSeerScanner: 0,
+            customPriceSizeAnalyses: 0,
+            customPriceTransactions: 0,
+            customPriceUptime: 0,
+            managed: true,
+            onDemandInvoicedManual: 'SHARED',
+            paygCpeAttachments: 10000000,
+            paygCpeErrors: 10000000,
+            paygCpeInstallableBuilds: 10000000,
+            paygCpeLogBytes: 10000000,
+            paygCpeMonitorSeats: 10000000,
+            paygCpeProfileDuration: 10000000,
+            paygCpeProfileDurationUI: 10000000,
+            paygCpeReplays: 10000000,
+            paygCpeSeerAutofix: 10000000,
+            paygCpeSeerScanner: 10000000,
+            paygCpeSizeAnalyses: 10000000,
+            paygCpeTransactions: 10000000,
+            paygCpeUptime: 10000000,
+            plan: 'am2_business_ent',
+            reservedAttachments: 1,
+            reservedBudgets: [],
+            reservedErrors: 5000,
+            reservedInstallableBuilds: 0,
+            reservedLogBytes: 5,
+            reservedMonitorSeats: 1,
+            reservedProfileDuration: 0,
+            reservedProfileDurationUI: 0,
+            reservedReplays: 50,
+            reservedSeerAutofix: 0,
+            reservedSeerScanner: 0,
+            reservedSizeAnalyses: 100,
+            reservedTransactions: 10000,
+            reservedUptime: 1,
+            retainOnDemandBudget: true,
+            softCapTypeAttachments: null,
+            softCapTypeErrors: null,
+            softCapTypeInstallableBuilds: null,
+            softCapTypeLogBytes: null,
+            softCapTypeMonitorSeats: null,
+            softCapTypeProfileDuration: null,
+            softCapTypeProfileDurationUI: null,
+            softCapTypeReplays: null,
+            softCapTypeSeerAutofix: null,
+            softCapTypeSeerScanner: null,
+            softCapTypeSizeAnalyses: null,
+            softCapTypeTransactions: null,
+            softCapTypeUptime: null,
+            trueForward: {
+              attachments: false,
+              errors: false,
+              installableBuilds: false,
+              monitorSeats: false,
+              profileDuration: false,
+              profileDurationUI: false,
+              replays: false,
+              seerAutofix: false,
+              seerScanner: false,
+              sizeAnalyses: false,
+              transactions: false,
+              uptime: false,
+              logBytes: false,
+            },
+            type: 'invoiced',
           },
-          type: 'invoiced',
-        },
-      })
-    );
-  }, 10_000);
+        })
+      );
+    });
+  }, 15_000);
 
-  it.skip('removes retain on-demand budget toggle when plan changes', async () => {
+  it('removes retain on-demand budget toggle when plan changes', async () => {
     const am2Sub = SubscriptionFixture({
       organization: mockOrg,
       plan: 'am2_f',
@@ -808,71 +890,45 @@ describe('provisionSubscriptionAction', function () {
     const container = modal.baseElement;
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      await screen.findByRole('combobox', {name: 'Billing Type'}),
       'Invoiced'
     );
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'On-Demand Max Spend Setting'}),
+      await screen.findByRole('combobox', {name: 'Pay-as-you-go Max Spend Setting'}),
       'Shared'
     );
 
     expect(
-      within(container).getByLabelText('Retain On-Demand Budget')
+      within(container).getByLabelText('Retain Pay-as-you-go Budget')
     ).toBeInTheDocument();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'On-Demand Max Spend Setting'}),
+      await screen.findByRole('combobox', {name: 'Pay-as-you-go Max Spend Setting'}),
       'Per Category'
     );
 
     expect(
-      within(container).queryByLabelText('Retain On-Demand Budget')
+      within(container).queryByLabelText('Retain Pay-as-you-go Budget')
     ).not.toBeInTheDocument();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am2)'
+      await screen.findByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am2_business_ent)'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Interval'}),
+      await screen.findByRole('combobox', {name: 'Billing Interval'}),
       'Annual'
-    );
-
-    await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
-      'Invoiced'
     );
 
     await clickCheckbox('Managed Subscription');
     await clickCheckbox('Apply Changes To Current Subscription');
-    await userEvent.type(screen.getByLabelText('Start Date'), '2020-10-25');
-    await typeNum('Reserved Errors', '2000000');
-    await typeNum('Reserved Performance Units', '1000000');
-    await typeNum('Reserved Replays', '75000');
-    await typeNum('Reserved Cron Monitors', '250');
-    await typeNum('Reserved Uptime Monitors', '250');
-    await typeNum('Reserved Attachments (in GB)', '50');
-    await typeNum('Reserved Profile Hours', '0');
-    await typeNum('Reserved Ui Profile Hours', '0');
-    await typeNum('On-Demand Cost-Per-Event Errors', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Performance Units', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Replays', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Cron Monitors', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Uptime Monitors', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Attachments', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Profile Hours', '0.1');
-    await typeNum('On-Demand Cost-Per-Event Ui Profile Hours', '0.1');
-    await typeNum('Price for Errors', '3000');
-    await typeNum('Price for Performance Units', '1000');
-    await typeNum('Price for Replays', '1500');
-    await typeNum('Price for Cron Monitors', '400');
-    await typeNum('Price for Uptime Monitors', '0');
-    await typeNum('Price for Attachments', '50');
-    await typeNum('Price for Profile Hours', '0');
-    await typeNum('Price for Ui Profile Hours', '0');
-    await typeNum('Price for PCSS', '500');
-    await typeNum('Annual Contract Value', '6450');
+    await userEvent.type(await screen.findByLabelText('Start Date'), '2020-10-25');
+    typeNumForField('Reserved Issue Fixes', '0');
+    typeNumForField('Reserved Issue Scans', '0');
+    typeNumForMatchingFields('On-Demand Cost-Per-Event', '0.1');
+    typeNumForMatchingFields('Price for', '0', false);
+    typeNumForField('Annual Contract Value', '0');
 
     const updateMock = MockApiClient.addMockResponse({
       url: `/customers/${mockOrg.slug}/provision-subscription/`,
@@ -880,7 +936,7 @@ describe('provisionSubscriptionAction', function () {
       body: {},
     });
 
-    await userEvent.click(screen.getByRole('button', {name: 'Submit'}));
+    await userEvent.click(await screen.findByRole('button', {name: 'Submit'}));
 
     expect(updateMock).toHaveBeenCalledWith(
       `/customers/${mockOrg.slug}/provision-subscription/`,
@@ -889,61 +945,87 @@ describe('provisionSubscriptionAction', function () {
         data: {
           billingInterval: 'annual',
           coterm: true,
-          customPrice: 645000,
-          customPriceAttachments: 5000,
-          customPriceErrors: 300000,
-          customPriceMonitorSeats: 40000,
-          customPriceUptime: 0,
-          customPricePcss: 50000,
-          customPriceReplays: 150000,
-          customPriceTransactions: 100000,
+          customPrice: 0,
+          customPriceAttachments: 0,
+          customPriceErrors: 0,
+          customPriceInstallableBuilds: 0,
+          customPriceLogBytes: 0,
+          customPriceMonitorSeats: 0,
+          customPricePcss: 0,
           customPriceProfileDuration: 0,
           customPriceProfileDurationUI: 0,
+          customPriceReplays: 0,
+          customPriceSeerAutofix: 0,
+          customPriceSeerScanner: 0,
+          customPriceSizeAnalyses: 0,
+          customPriceTransactions: 0,
+          customPriceUptime: 0,
           managed: true,
           onDemandInvoicedManual: 'PER_CATEGORY',
-          plan: 'am2_business_ent',
+          paygCpeAttachments: 10000000,
           paygCpeErrors: 10000000,
+          paygCpeInstallableBuilds: 10000000,
+          paygCpeLogBytes: 10000000,
           paygCpeMonitorSeats: 10000000,
-          paygCpeReplays: 10000000,
-          paygCpeTransactions: 10000000,
-          paygCpeUptime: 10000000,
           paygCpeProfileDuration: 10000000,
           paygCpeProfileDurationUI: 10000000,
-          paygCpeAttachments: 10000000,
-          reservedAttachments: 50,
-          reservedErrors: 2000000,
-          reservedMonitorSeats: 250,
-          reservedUptime: 250,
-          reservedReplays: 75000,
-          reservedTransactions: 1000000,
+          paygCpeReplays: 10000000,
+          paygCpeSeerAutofix: 10000000,
+          paygCpeSeerScanner: 10000000,
+          paygCpeSizeAnalyses: 10000000,
+          paygCpeTransactions: 10000000,
+          paygCpeUptime: 10000000,
+          plan: 'am2_business_ent',
+          reservedAttachments: 1,
+          reservedBudgets: [],
+          reservedErrors: 5000,
+          reservedInstallableBuilds: 0,
+          reservedLogBytes: 5,
+          reservedMonitorSeats: 1,
           reservedProfileDuration: 0,
           reservedProfileDurationUI: 0,
+          reservedReplays: 50,
+          reservedSeerAutofix: 0,
+          reservedSeerScanner: 0,
+          reservedSizeAnalyses: 100,
+          reservedTransactions: 10000,
+          reservedUptime: 1,
           retainOnDemandBudget: false,
           softCapTypeAttachments: null,
           softCapTypeErrors: null,
+          softCapTypeInstallableBuilds: null,
+          softCapTypeLogBytes: null,
           softCapTypeMonitorSeats: null,
-          softCapTypeUptime: null,
-          softCapTypeReplays: null,
-          softCapTypeTransactions: null,
           softCapTypeProfileDuration: null,
           softCapTypeProfileDurationUI: null,
+          softCapTypeReplays: null,
+          softCapTypeSeerAutofix: null,
+          softCapTypeSeerScanner: null,
+          softCapTypeSizeAnalyses: null,
+          softCapTypeTransactions: null,
+          softCapTypeUptime: null,
           trueForward: {
             attachments: false,
             errors: false,
+            installableBuilds: false,
             monitorSeats: false,
-            uptime: false,
-            replays: false,
-            transactions: false,
             profileDuration: false,
             profileDurationUI: false,
+            replays: false,
+            seerAutofix: false,
+            seerScanner: false,
+            sizeAnalyses: false,
+            transactions: false,
+            uptime: false,
+            logBytes: false,
           },
           type: 'invoiced',
         },
       })
     );
-  }, 10000);
+  }, 15_000);
 
-  it.skip('calls api with correct am2 args', async () => {
+  it('calls api with correct am2 args', async () => {
     const am2Sub = SubscriptionFixture({organization: mockOrg, plan: 'am2_f'});
     triggerProvisionSubscription({
       subscription: am2Sub,
@@ -955,66 +1037,45 @@ describe('provisionSubscriptionAction', function () {
     loadModal();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am2)'
+      await screen.findByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am2_business_ent)'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Interval'}),
+      await screen.findByRole('combobox', {name: 'Billing Interval'}),
       'Annual'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      await screen.findByRole('combobox', {name: 'Billing Type'}),
       'Invoiced'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'On-Demand Max Spend Setting'}),
-      'Disable'
+      await screen.findByRole('combobox', {name: 'Soft Cap Type Errors'}),
+      'True Forward'
     );
-
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Soft Cap Type Errors'}),
+      await screen.findByRole('combobox', {name: 'Soft Cap Type Replays'}),
+      'On Demand'
+    );
+    await selectEvent.select(
+      await screen.findByRole('combobox', {name: 'Soft Cap Type Cron Monitors'}),
+      'On Demand'
+    );
+    await selectEvent.select(
+      await screen.findByRole('combobox', {name: 'Soft Cap Type Uptime Monitors'}),
       'True Forward'
     );
 
-    await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Soft Cap Type Replays'}),
-      'True Forward'
-    );
-
-    await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Soft Cap Type Cron Monitors'}),
-      'True Forward'
-    );
-
-    await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Soft Cap Type Uptime Monitors'}),
-      'True Forward'
-    );
-
-    await clickCheckbox('Managed Subscription');
     await clickCheckbox('Apply Changes To Current Subscription');
-    await userEvent.type(screen.getByLabelText('Start Date'), '2020-10-25');
-    await typeNum('Reserved Errors', '2000000');
-    await typeNum('Reserved Performance Units', '1000000');
-    await typeNum('Reserved Replays', '75000');
-    await typeNum('Reserved Cron Monitors', '250');
-    await typeNum('Reserved Uptime Monitors', '250');
-    await typeNum('Reserved Attachments (in GB)', '50');
-    await typeNum('Reserved Profile Hours', '0');
-    await typeNum('Reserved Ui Profile Hours', '0');
-    await typeNum('Price for Errors', '3000');
-    await typeNum('Price for Performance Units', '1000');
-    await typeNum('Price for Replays', '1500');
-    await typeNum('Price for Cron Monitors', '400');
-    await typeNum('Price for Uptime Monitors', '0');
-    await typeNum('Price for Attachments', '50');
-    await typeNum('Price for Profile Hours', '0');
-    await typeNum('Price for Ui Profile Hours', '0');
-    await typeNum('Price for PCSS', '500');
-    await typeNum('Annual Contract Value', '6450');
+    typeNumForField('Reserved Performance Units', '600000');
+    typeNumForField('Reserved Issue Fixes', '0');
+    typeNumForField('Reserved Issue Scans', '0');
+    typeNumForMatchingFields('Price for', '0', false);
+    typeNumForField('Price for Errors', '3000');
+    typeNumForField('Price for Uptime Monitors', '1000');
+    typeNumForField('Annual Contract Value', '4000');
 
     const updateMock = MockApiClient.addMockResponse({
       url: `/customers/${mockOrg.slug}/provision-subscription/`,
@@ -1022,7 +1083,7 @@ describe('provisionSubscriptionAction', function () {
       body: {},
     });
 
-    await userEvent.click(screen.getByRole('button', {name: 'Submit'}));
+    await userEvent.click(await screen.findByRole('button', {name: 'Submit'}));
 
     expect(updateMock).toHaveBeenCalledWith(
       `/customers/${mockOrg.slug}/provision-subscription/`,
@@ -1031,53 +1092,74 @@ describe('provisionSubscriptionAction', function () {
         data: {
           billingInterval: 'annual',
           coterm: true,
-          customPrice: 645000,
-          customPriceAttachments: 5000,
+          customPrice: 400000,
+          customPriceAttachments: 0,
           customPriceErrors: 300000,
-          customPricePcss: 50000,
-          customPriceReplays: 150000,
-          customPriceMonitorSeats: 40000,
-          customPriceUptime: 0,
-          customPriceTransactions: 100000,
+          customPriceInstallableBuilds: 0,
+          customPriceLogBytes: 0,
+          customPriceMonitorSeats: 0,
+          customPricePcss: 0,
           customPriceProfileDuration: 0,
           customPriceProfileDurationUI: 0,
+          customPriceReplays: 0,
+          customPriceSeerAutofix: 0,
+          customPriceSeerScanner: 0,
+          customPriceSizeAnalyses: 0,
+          customPriceTransactions: 0,
+          customPriceUptime: 100000,
           managed: true,
           onDemandInvoicedManual: 'DISABLE',
           plan: 'am2_business_ent',
-          reservedAttachments: 50,
-          reservedErrors: 2_000_000,
-          reservedReplays: 75_000,
-          reservedMonitorSeats: 250,
-          reservedUptime: 250,
-          reservedTransactions: 1_000_000,
+          reservedAttachments: 1,
+          reservedBudgets: [],
+          reservedErrors: 5000,
+          reservedInstallableBuilds: 0,
+          reservedLogBytes: 5,
+          reservedMonitorSeats: 1,
           reservedProfileDuration: 0,
           reservedProfileDurationUI: 0,
+          reservedReplays: 50,
+          reservedSeerAutofix: 0,
+          reservedSeerScanner: 0,
+          reservedSizeAnalyses: 100,
+          reservedTransactions: 600000,
+          reservedUptime: 1,
           retainOnDemandBudget: false,
-          type: 'invoiced',
-          softCapTypeErrors: 'TRUE_FORWARD',
-          softCapTypeTransactions: null,
-          softCapTypeReplays: 'TRUE_FORWARD',
-          softCapTypeMonitorSeats: 'TRUE_FORWARD',
-          softCapTypeUptime: 'TRUE_FORWARD',
           softCapTypeAttachments: null,
+          softCapTypeErrors: 'TRUE_FORWARD',
+          softCapTypeInstallableBuilds: null,
+          softCapTypeLogBytes: null,
+          softCapTypeMonitorSeats: 'ON_DEMAND',
           softCapTypeProfileDuration: null,
           softCapTypeProfileDurationUI: null,
+          softCapTypeReplays: 'ON_DEMAND',
+          softCapTypeSeerAutofix: null,
+          softCapTypeSeerScanner: null,
+          softCapTypeSizeAnalyses: null,
+          softCapTypeTransactions: null,
+          softCapTypeUptime: 'TRUE_FORWARD',
           trueForward: {
-            errors: true,
-            transactions: false,
-            replays: true,
-            monitorSeats: true,
-            uptime: true,
             attachments: false,
+            errors: true,
+            installableBuilds: false,
+            monitorSeats: false,
             profileDuration: false,
             profileDurationUI: false,
+            replays: false,
+            seerAutofix: false,
+            seerScanner: false,
+            sizeAnalyses: false,
+            transactions: false,
+            uptime: true,
+            logBytes: false,
           },
+          type: 'invoiced',
         },
       })
     );
-  }, 10_000);
+  }, 15_000);
 
-  it.skip('calls api with correct am3 args', async () => {
+  it('calls api with correct am3 args', async () => {
     const am3Sub = SubscriptionFixture({organization: mockOrg, plan: 'am3_f'});
     triggerProvisionSubscription({
       subscription: am3Sub,
@@ -1089,66 +1171,49 @@ describe('provisionSubscriptionAction', function () {
     await loadModal();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am3)'
+      await screen.findByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am3_business_ent)'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Interval'}),
+      await screen.findByRole('combobox', {name: 'Billing Interval'}),
       'Annual'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      await screen.findByRole('combobox', {name: 'Billing Type'}),
       'Invoiced'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'On-Demand Max Spend Setting'}),
-      'Disable'
+      await screen.findByRole('combobox', {name: 'Soft Cap Type Errors'}),
+      'On Demand'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Soft Cap Type Errors'}),
+      await screen.findByRole('combobox', {name: 'Soft Cap Type Replays'}),
       'True Forward'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Soft Cap Type Replays'}),
-      'True Forward'
+      await screen.findByRole('combobox', {name: 'Soft Cap Type Spans'}),
+      'On Demand'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Soft Cap Type Cron Monitors'}),
+      await screen.findByRole('combobox', {name: 'Soft Cap Type Uptime Monitors'}),
       'True Forward'
     );
 
-    await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Soft Cap Type Uptime Monitors'}),
-      'True Forward'
-    );
-
-    await clickCheckbox('Managed Subscription');
     await clickCheckbox('Apply Changes To Current Subscription');
-    await userEvent.type(screen.getByLabelText('Start Date'), '2020-10-25');
-    await typeNum('Reserved Errors', '2000000');
-    await typeNum('Reserved Spans', '10000000');
-    await typeNum('Reserved Replays', '75000');
-    await typeNum('Reserved Cron Monitors', '250');
-    await typeNum('Reserved Uptime Monitors', '250');
-    await typeNum('Reserved Attachments (in GB)', '50');
-    await typeNum('Reserved Profile Hours', '0');
-    await typeNum('Reserved Ui Profile Hours', '0');
-    await typeNum('Price for Errors', '3000');
-    await typeNum('Price for Spans', '1000');
-    await typeNum('Price for Replays', '1500');
-    await typeNum('Price for Cron Monitors', '400');
-    await typeNum('Price for Uptime Monitors', '0');
-    await typeNum('Price for Attachments', '50');
-    await typeNum('Price for Profile Hours', '0');
-    await typeNum('Price for Ui Profile Hours', '0');
-    await typeNum('Price for PCSS', '500');
-    await typeNum('Annual Contract Value', '6450');
+    typeNumForField('Reserved Errors', '500000');
+    typeNumForField('Reserved Attachments (in GB)', '10');
+    typeNumForField('Reserved Issue Fixes', '0');
+    typeNumForField('Reserved Issue Scans', '0');
+    typeNumForMatchingFields('Price for', '0', false);
+    typeNumForField('Price for Spans', '2000');
+    typeNumForField('Price for Replays', '4000');
+    typeNumForField('Annual Contract Value', '6000');
 
     const updateMock = MockApiClient.addMockResponse({
       url: `/customers/${mockOrg.slug}/provision-subscription/`,
@@ -1156,7 +1221,133 @@ describe('provisionSubscriptionAction', function () {
       body: {},
     });
 
-    await userEvent.click(screen.getByRole('button', {name: 'Submit'}));
+    await userEvent.click(await screen.findByRole('button', {name: 'Submit'}));
+
+    await waitFor(() => {
+      expect(updateMock).toHaveBeenCalledWith(
+        `/customers/${mockOrg.slug}/provision-subscription/`,
+        expect.objectContaining({
+          method: 'POST',
+          data: {
+            billingInterval: 'annual',
+            coterm: true,
+            customPrice: 600000,
+            customPriceAttachments: 0,
+            customPriceErrors: 0,
+            customPriceInstallableBuilds: 0,
+            customPriceLogBytes: 0,
+            customPriceMonitorSeats: 0,
+            customPricePcss: 0,
+            customPriceProfileDuration: 0,
+            customPriceProfileDurationUI: 0,
+            customPriceReplays: 400000,
+            customPriceSeerAutofix: 0,
+            customPriceSeerScanner: 0,
+            customPriceSizeAnalyses: 0,
+            customPriceSpans: 200000,
+            customPriceUptime: 0,
+            managed: true,
+            onDemandInvoicedManual: 'DISABLE',
+            plan: 'am3_business_ent',
+            reservedAttachments: 10,
+            reservedBudgets: [],
+            reservedErrors: 500000,
+            reservedInstallableBuilds: 0,
+            reservedLogBytes: 5,
+            reservedMonitorSeats: 1,
+            reservedProfileDuration: 0,
+            reservedProfileDurationUI: 0,
+            reservedReplays: 50,
+            reservedSeerAutofix: 0,
+            reservedSeerScanner: 0,
+            reservedSizeAnalyses: 100,
+            reservedSpans: 10000000,
+            reservedUptime: 1,
+            retainOnDemandBudget: false,
+            softCapTypeAttachments: null,
+            softCapTypeErrors: 'ON_DEMAND',
+            softCapTypeInstallableBuilds: null,
+            softCapTypeLogBytes: null,
+            softCapTypeMonitorSeats: null,
+            softCapTypeProfileDuration: null,
+            softCapTypeProfileDurationUI: null,
+            softCapTypeReplays: 'TRUE_FORWARD',
+            softCapTypeSeerAutofix: null,
+            softCapTypeSeerScanner: null,
+            softCapTypeSizeAnalyses: null,
+            softCapTypeSpans: 'ON_DEMAND',
+            softCapTypeUptime: 'TRUE_FORWARD',
+            trueForward: {
+              attachments: false,
+              errors: false,
+              installableBuilds: false,
+              monitorSeats: false,
+              profileDuration: false,
+              profileDurationUI: false,
+              replays: true,
+              seerAutofix: false,
+              seerScanner: false,
+              sizeAnalyses: false,
+              spans: false,
+              uptime: true,
+              logBytes: false,
+            },
+            type: 'invoiced',
+          },
+        })
+      );
+    });
+  }, 15_000);
+
+  it('calls api with correct seer reserved budget args', async () => {
+    const am3Sub = SubscriptionFixture({organization: mockOrg, plan: 'am3_f'});
+    triggerProvisionSubscription({
+      subscription: am3Sub,
+      orgId: am3Sub.slug,
+      onSuccess,
+      billingConfig: mockBillingConfig,
+    });
+
+    await loadModal();
+
+    await selectEvent.select(
+      await screen.findByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am3_business_ent)'
+    );
+
+    await selectEvent.select(
+      await screen.findByRole('combobox', {name: 'Billing Interval'}),
+      'Annual'
+    );
+
+    await selectEvent.select(
+      await screen.findByRole('combobox', {name: 'Billing Type'}),
+      'Invoiced'
+    );
+
+    await selectEvent.select(
+      await screen.findByRole('combobox', {name: 'Pay-as-you-go Max Spend Setting'}),
+      'Disable'
+    );
+
+    await clickCheckbox('Apply Changes To Current Subscription');
+    typeNumForField('Reserved Replays', '75000');
+    typeNumForField('Reserved Uptime Monitors', '250');
+    typeNumForField('Reserved Cost-Per-Event Issue Fixes', '1');
+    typeNumForField('Reserved Cost-Per-Event Issue Scans', '0.5');
+    typeNumForMatchingFields('Price for', '0', false);
+    typeNumForField('Price for Issue Fixes (Seer ARR)', '12000');
+    typeNumForField('Price for PCSS', '500');
+    typeNumForField('Annual Contract Value', '12500');
+    typeNumForField('Seer Budget', '24000');
+
+    const updateMock = MockApiClient.addMockResponse({
+      url: `/customers/${mockOrg.slug}/provision-subscription/`,
+      method: 'POST',
+      body: {},
+    });
+
+    await userEvent.click(await screen.findByRole('button', {name: 'Submit'}));
 
     expect(updateMock).toHaveBeenCalledWith(
       `/customers/${mockOrg.slug}/provision-subscription/`,
@@ -1165,111 +1356,143 @@ describe('provisionSubscriptionAction', function () {
         data: {
           billingInterval: 'annual',
           coterm: true,
-          customPrice: 645000,
-          customPriceAttachments: 5000,
-          customPriceErrors: 300000,
+          customPrice: 1250000,
+          customPriceAttachments: 0,
+          customPriceErrors: 0,
+          customPriceInstallableBuilds: 0,
+          customPriceLogBytes: 0,
+          customPriceMonitorSeats: 0,
           customPricePcss: 50000,
-          customPriceReplays: 150000,
-          customPriceMonitorSeats: 40000,
-          customPriceUptime: 0,
-          customPriceSpans: 100000,
           customPriceProfileDuration: 0,
           customPriceProfileDurationUI: 0,
+          customPriceReplays: 0,
+          customPriceSeerAutofix: 1200000,
+          customPriceSeerScanner: 0,
+          customPriceSizeAnalyses: 0,
+          customPriceSpans: 0,
+          customPriceUptime: 0,
           managed: true,
           onDemandInvoicedManual: 'DISABLE',
           plan: 'am3_business_ent',
-          reservedAttachments: 50,
-          reservedErrors: 2_000_000,
-          reservedReplays: 75_000,
-          reservedMonitorSeats: 250,
-          reservedUptime: 250,
-          reservedSpans: 10_000_000,
+          reservedAttachments: 1,
+          reservedBudgets: [
+            {budget: 2400000, categories: ['seerAutofix', 'seerScanner']},
+          ],
+          reservedCpeSeerAutofix: 100000000,
+          reservedCpeSeerScanner: 50000000,
+          reservedErrors: 50000,
+          reservedInstallableBuilds: 0,
+          reservedLogBytes: 5,
+          reservedMonitorSeats: 1,
           reservedProfileDuration: 0,
           reservedProfileDurationUI: 0,
+          reservedReplays: 75000,
+          reservedSeerAutofix: -2,
+          reservedSeerScanner: -2,
+          reservedSizeAnalyses: 100,
+          reservedSpans: 10000000,
+          reservedUptime: 250,
           retainOnDemandBudget: false,
-          type: 'invoiced',
-          softCapTypeErrors: 'TRUE_FORWARD',
-          softCapTypeSpans: null,
-          softCapTypeReplays: 'TRUE_FORWARD',
-          softCapTypeMonitorSeats: 'TRUE_FORWARD',
-          softCapTypeUptime: 'TRUE_FORWARD',
           softCapTypeAttachments: null,
+          softCapTypeErrors: null,
+          softCapTypeInstallableBuilds: null,
+          softCapTypeLogBytes: null,
+          softCapTypeMonitorSeats: null,
           softCapTypeProfileDuration: null,
           softCapTypeProfileDurationUI: null,
+          softCapTypeReplays: null,
+          softCapTypeSeerAutofix: null,
+          softCapTypeSeerScanner: null,
+          softCapTypeSizeAnalyses: null,
+          softCapTypeSpans: null,
+          softCapTypeUptime: null,
           trueForward: {
-            errors: true,
-            spans: false,
-            replays: true,
-            monitorSeats: true,
-            uptime: true,
             attachments: false,
+            errors: false,
+            installableBuilds: false,
+            monitorSeats: false,
             profileDuration: false,
             profileDurationUI: false,
+            replays: false,
+            seerAutofix: false,
+            seerScanner: false,
+            sizeAnalyses: false,
+            spans: false,
+            uptime: false,
+            logBytes: false,
           },
+          type: 'invoiced',
         },
       })
     );
-  }, 10_000);
+  }, 15_000);
 
-  it.skip('calls api with correct am3 dynamic sampling args', async () => {
+  it('shows seer budget when both seer reserved CPE fields are set', async () => {
     const am3Sub = SubscriptionFixture({organization: mockOrg, plan: 'am3_f'});
     triggerProvisionSubscription({
       subscription: am3Sub,
       orgId: am3Sub.slug,
       onSuccess,
-      canProvisionDsPlan: true,
       billingConfig: mockBillingConfig,
     });
 
     await loadModal();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) with Dynamic Sampling (am3)'
+      await screen.findByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am3_business_ent)'
+    );
+
+    expect(screen.queryByLabelText('Seer Budget')).not.toBeInTheDocument();
+
+    typeNumForField('Reserved Cost-Per-Event Issue Fixes', '1');
+    expect(screen.queryByLabelText('Seer Budget')).not.toBeInTheDocument();
+
+    typeNumForField('Reserved Cost-Per-Event Issue Scans', '0.5');
+    expect(screen.getByLabelText('Seer Budget')).toBeInTheDocument();
+  });
+
+  it('calls api with seer reserved budget args with 0 values', async () => {
+    const am3Sub = SubscriptionFixture({organization: mockOrg, plan: 'am3_f'});
+    triggerProvisionSubscription({
+      subscription: am3Sub,
+      orgId: am3Sub.slug,
+      onSuccess,
+      billingConfig: mockBillingConfig,
+    });
+
+    await loadModal();
+
+    await selectEvent.select(
+      await screen.findByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am3_business_ent)'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Interval'}),
+      await screen.findByRole('combobox', {name: 'Billing Interval'}),
       'Annual'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      await screen.findByRole('combobox', {name: 'Billing Type'}),
       'Invoiced'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'On-Demand Max Spend Setting'}),
+      await screen.findByRole('combobox', {name: 'Pay-as-you-go Max Spend Setting'}),
       'Disable'
     );
 
-    await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Soft Cap Type Accepted Spans'}),
-      'True Forward'
-    );
-
-    await clickCheckbox('Managed Subscription');
     await clickCheckbox('Apply Changes To Current Subscription');
-    await userEvent.type(screen.getByLabelText('Start Date'), '2020-10-25');
-    await typeNum('Reserved Errors', '2000000');
-    await typeNum('Reserved Replays', '75000');
-    await typeNum('Reserved Cron Monitors', '250');
-    await typeNum('Reserved Uptime Monitors', '250');
-    await typeNum('Reserved Attachments (in GB)', '50');
-    await typeNum('Reserved Profile Hours', '0');
-    await typeNum('Reserved Ui Profile Hours', '0');
-    await typeNum('Reserved Cost-Per-Event Accepted Spans', '1');
-    await typeNum('Reserved Cost-Per-Event Stored Spans', '2');
-    await typeNum('Price for Errors', '3000');
-    await typeNum('Price for Accepted Spans (Reserved Spans Budget)', '12000'); // custom price for stored spans is auto-filled to 0
-    await typeNum('Price for Replays', '1500');
-    await typeNum('Price for Cron Monitors', '400');
-    await typeNum('Price for Uptime Monitors', '0');
-    await typeNum('Price for Attachments', '50');
-    await typeNum('Price for Profile Hours', '0');
-    await typeNum('Price for Ui Profile Hours', '0');
-    await typeNum('Price for PCSS', '500');
-    await typeNum('Annual Contract Value', '17450');
+    typeNumForField('Reserved Replays', '75000');
+    typeNumForField('Reserved Uptime Monitors', '250');
+    typeNumForField('Reserved Cost-Per-Event Issue Fixes', '0');
+    typeNumForField('Reserved Cost-Per-Event Issue Scans', '0');
+    typeNumForMatchingFields('Price for', '0', false);
+    typeNumForField('Price for Issue Fixes (Seer ARR)', '0');
+    typeNumForField('Price for PCSS', '500');
+    typeNumForField('Annual Contract Value', '500');
+    typeNumForField('Seer Budget', '24000');
 
     const updateMock = MockApiClient.addMockResponse({
       url: `/customers/${mockOrg.slug}/provision-subscription/`,
@@ -1277,7 +1500,7 @@ describe('provisionSubscriptionAction', function () {
       body: {},
     });
 
-    await userEvent.click(screen.getByRole('button', {name: 'Submit'}));
+    await userEvent.click(await screen.findByRole('button', {name: 'Submit'}));
 
     expect(updateMock).toHaveBeenCalledWith(
       `/customers/${mockOrg.slug}/provision-subscription/`,
@@ -1286,65 +1509,76 @@ describe('provisionSubscriptionAction', function () {
         data: {
           billingInterval: 'annual',
           coterm: true,
-          customPrice: 17450_00,
-          customPriceAttachments: 5000,
-          customPriceErrors: 300000,
+          customPrice: 50000,
+          customPriceAttachments: 0,
+          customPriceErrors: 0,
+          customPriceInstallableBuilds: 0,
+          customPriceLogBytes: 0,
+          customPriceMonitorSeats: 0,
           customPricePcss: 50000,
-          customPriceReplays: 150000,
-          customPriceMonitorSeats: 40000,
-          customPriceUptime: 0,
-          customPriceSpans: 1200000,
-          customPriceSpansIndexed: 0,
           customPriceProfileDuration: 0,
           customPriceProfileDurationUI: 0,
+          customPriceReplays: 0,
+          customPriceSeerAutofix: 0,
+          customPriceSeerScanner: 0,
+          customPriceSizeAnalyses: 0,
+          customPriceSpans: 0,
+          customPriceUptime: 0,
           managed: true,
           onDemandInvoicedManual: 'DISABLE',
-          plan: 'am3_business_ent_ds',
-          reservedAttachments: 50,
-          reservedErrors: 2_000_000,
-          reservedReplays: 75_000,
-          reservedMonitorSeats: 250,
-          reservedUptime: 250,
+          plan: 'am3_business_ent',
+          reservedAttachments: 1,
+          // CPE value of 0 does not create a reserved budget
+          reservedBudgets: [],
+          reservedErrors: 50000,
+          reservedInstallableBuilds: 0,
+          reservedLogBytes: 5,
+          reservedMonitorSeats: 1,
           reservedProfileDuration: 0,
           reservedProfileDurationUI: 0,
-          reservedSpans: RESERVED_BUDGET_QUOTA,
-          reservedSpansIndexed: RESERVED_BUDGET_QUOTA,
-          reservedCpeSpans: 100_000_000,
-          reservedCpeSpansIndexed: 200_000_000,
-          reservedBudgets: [
-            {
-              categories: ['spans', 'spansIndexed'],
-              budget: 1200000,
-            },
-          ],
+          reservedReplays: 75000,
+          // CPE value of 0 does not modify the reserved field from its initial value
+          reservedSeerAutofix: 0,
+          reservedSeerScanner: 0,
+          reservedSizeAnalyses: 100,
+          reservedSpans: 10000000,
+          reservedUptime: 250,
           retainOnDemandBudget: false,
-          type: 'invoiced',
-          softCapTypeErrors: null,
-          softCapTypeSpans: 'TRUE_FORWARD',
-          softCapTypeSpansIndexed: null,
-          softCapTypeReplays: null,
-          softCapTypeMonitorSeats: null,
-          softCapTypeUptime: null,
           softCapTypeAttachments: null,
+          softCapTypeErrors: null,
+          softCapTypeInstallableBuilds: null,
+          softCapTypeLogBytes: null,
+          softCapTypeMonitorSeats: null,
           softCapTypeProfileDuration: null,
           softCapTypeProfileDurationUI: null,
+          softCapTypeReplays: null,
+          softCapTypeSeerAutofix: null,
+          softCapTypeSeerScanner: null,
+          softCapTypeSizeAnalyses: null,
+          softCapTypeSpans: null,
+          softCapTypeUptime: null,
           trueForward: {
-            errors: false,
-            spans: true,
-            spansIndexed: false,
-            replays: false,
-            monitorSeats: false,
-            uptime: false,
             attachments: false,
+            errors: false,
+            installableBuilds: false,
+            monitorSeats: false,
             profileDuration: false,
             profileDurationUI: false,
+            replays: false,
+            seerAutofix: false,
+            seerScanner: false,
+            sizeAnalyses: false,
+            spans: false,
+            uptime: false,
+            logBytes: false,
           },
+          type: 'invoiced',
         },
       })
     );
-  }, 10_000);
+  }, 15_000);
 
-  it.skip('calls api with correct manually invoiced on-demand args', async () => {
+  it('calls api with correct manually invoiced on-demand args', async () => {
     const am2Sub = SubscriptionFixture({organization: mockOrg, plan: 'am2_f'});
     triggerProvisionSubscription({
       subscription: am2Sub,
@@ -1352,183 +1586,134 @@ describe('provisionSubscriptionAction', function () {
       onSuccess,
       billingConfig: mockBillingConfig,
     });
-    jest.spyOn(console, 'error').mockImplementation(jest.fn());
 
     await loadModal();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am2)'
+      await screen.findByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am2_business_ent)'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Interval'}),
+      await screen.findByRole('combobox', {name: 'Billing Interval'}),
       'Annual'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      await screen.findByRole('combobox', {name: 'Billing Type'}),
       'Invoiced'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'On-Demand Max Spend Setting'}),
+      await screen.findByRole('combobox', {name: 'On-Demand Max Spend Setting'}),
       'Shared'
     );
 
-    await clickCheckbox('Managed Subscription');
     await clickCheckbox('Apply Changes To Current Subscription');
-    await userEvent.type(screen.getByLabelText('Start Date'), '2020-10-25');
-    await typeNum('Reserved Errors', '2000000');
-    await typeNum('Reserved Performance Units', '1000000');
-    await typeNum('Reserved Replays', '75000');
-    await typeNum('Reserved Cron Monitors', '250');
-    await typeNum('Reserved Uptime Monitors', '250');
-    await typeNum('Reserved Attachments (in GB)', '50');
-    await typeNum('Reserved Profile Hours', '0');
-    await typeNum('Reserved Ui Profile Hours', '0');
-    await typeNum('Price for Errors', '3000');
-    await typeNum('Price for Performance Units', '1000');
-    await typeNum('Price for Replays', '1500');
-    await typeNum('Price for Cron Monitors', '400');
-    await typeNum('Price for Uptime Monitors', '0');
-    await typeNum('Price for Attachments', '50');
-    await typeNum('Price for Profile Hours', '0');
-    await typeNum('Price for Ui Profile Hours', '0');
-    await typeNum('Price for PCSS', '500');
-    await typeNum('Annual Contract Value', '6450');
-    await typeNum('On-Demand Cost-Per-Event Errors', '0.5');
-    await typeNum('On-Demand Cost-Per-Event Performance Units', '0.0111');
-    await typeNum('On-Demand Cost-Per-Event Replays', '1');
-    await typeNum('On-Demand Cost-Per-Event Cron Monitors', '0.0001');
-    await typeNum('On-Demand Cost-Per-Event Uptime Monitors', '0.0001');
-    await typeNum('On-Demand Cost-Per-Event Attachments', '0.0002');
-    await typeNum('On-Demand Cost-Per-Event Profile Hours', '0.0001');
-    await typeNum('On-Demand Cost-Per-Event Ui Profile Hours', '0.0001');
+    typeNumForMatchingFields('Price for', '0', false);
+    typeNumForField('Annual Contract Value', '0');
+    typeNumForMatchingFields('On-Demand Cost-Per-Event', '0.0001', false);
+    typeNumForField('Reserved Issue Fixes', '0');
+    typeNumForField('Reserved Issue Scans', '0');
+    typeNumForField('On-Demand Cost-Per-Event Errors', '0.5');
+    typeNumForField('On-Demand Cost-Per-Event Performance Units', '0.0111');
+    typeNumForField('On-Demand Cost-Per-Event Replays', '1');
     const updateMock = MockApiClient.addMockResponse({
       url: `/customers/${mockOrg.slug}/provision-subscription/`,
       method: 'POST',
       body: {},
     });
 
-    await userEvent.click(screen.getByRole('button', {name: 'Submit'}));
+    await userEvent.click(await screen.findByRole('button', {name: 'Submit'}));
 
-    expect(updateMock).toHaveBeenCalledWith(
-      `/customers/${mockOrg.slug}/provision-subscription/`,
-      expect.objectContaining({
-        method: 'POST',
-        data: {
-          billingInterval: 'annual',
-          coterm: true,
-          customPrice: 645000,
-          customPriceAttachments: 5000,
-          customPriceErrors: 300000,
-          customPricePcss: 50000,
-          customPriceReplays: 150000,
-          customPriceMonitorSeats: 40000,
-          customPriceUptime: 0,
-          customPriceTransactions: 100000,
-          customPriceProfileDuration: 0,
-          customPriceProfileDurationUI: 0,
-          managed: true,
-          paygCpeErrors: 50000000,
-          paygCpeTransactions: 1110000,
-          paygCpeReplays: 100000000,
-          paygCpeAttachments: 20000,
-          paygCpeProfileDuration: 10000,
-          paygCpeProfileDurationUI: 10000,
-          paygCpeMonitorSeats: 10000,
-          paygCpeUptime: 10000,
-          onDemandInvoicedManual: 'SHARED',
-          plan: 'am2_business_ent',
-          reservedAttachments: 50,
-          reservedErrors: 2_000_000,
-          reservedReplays: 75_000,
-          reservedMonitorSeats: 250,
-          reservedUptime: 250,
-          reservedTransactions: 1_000_000,
-          reservedProfileDuration: 0,
-          reservedProfileDurationUI: 0,
-          retainOnDemandBudget: false,
-          type: 'invoiced',
-          softCapTypeErrors: null,
-          softCapTypeTransactions: null,
-          softCapTypeReplays: null,
-          softCapTypeMonitorSeats: null,
-          softCapTypeUptime: null,
-          softCapTypeAttachments: null,
-          softCapTypeProfileDuration: null,
-          softCapTypeProfileDurationUI: null,
-          trueForward: {
-            errors: false,
-            transactions: false,
-            profileDuration: false,
-            profileDurationUI: false,
-            replays: false,
-            monitorSeats: false,
-            uptime: false,
-            attachments: false,
+    await waitFor(() => {
+      expect(updateMock).toHaveBeenCalledWith(
+        `/customers/${mockOrg.slug}/provision-subscription/`,
+        expect.objectContaining({
+          method: 'POST',
+          data: {
+            billingInterval: 'annual',
+            coterm: true,
+            customPrice: 0,
+            customPriceAttachments: 0,
+            customPriceErrors: 0,
+            customPriceInstallableBuilds: 0,
+            customPriceLogBytes: 0,
+            customPriceMonitorSeats: 0,
+            customPricePcss: 0,
+            customPriceProfileDuration: 0,
+            customPriceProfileDurationUI: 0,
+            customPriceReplays: 0,
+            customPriceSeerAutofix: 0,
+            customPriceSeerScanner: 0,
+            customPriceSizeAnalyses: 0,
+            customPriceTransactions: 0,
+            customPriceUptime: 0,
+            managed: true,
+            onDemandInvoicedManual: 'SHARED',
+            paygCpeAttachments: 10000,
+            paygCpeErrors: 50000000,
+            paygCpeInstallableBuilds: 10000,
+            paygCpeLogBytes: 10000,
+            paygCpeMonitorSeats: 10000,
+            paygCpeProfileDuration: 10000,
+            paygCpeProfileDurationUI: 10000,
+            paygCpeReplays: 100000000,
+            paygCpeSeerAutofix: 10000,
+            paygCpeSeerScanner: 10000,
+            paygCpeSizeAnalyses: 10000,
+            paygCpeTransactions: 1110000,
+            paygCpeUptime: 10000,
+            plan: 'am2_business_ent',
+            reservedAttachments: 1,
+            reservedBudgets: [],
+            reservedErrors: 5000,
+            reservedInstallableBuilds: 0,
+            reservedLogBytes: 5,
+            reservedMonitorSeats: 1,
+            reservedProfileDuration: 0,
+            reservedProfileDurationUI: 0,
+            reservedReplays: 50,
+            reservedSeerAutofix: 0,
+            reservedSeerScanner: 0,
+            reservedSizeAnalyses: 100,
+            reservedTransactions: 10000,
+            reservedUptime: 1,
+            retainOnDemandBudget: false,
+            softCapTypeAttachments: null,
+            softCapTypeErrors: null,
+            softCapTypeInstallableBuilds: null,
+            softCapTypeLogBytes: null,
+            softCapTypeMonitorSeats: null,
+            softCapTypeProfileDuration: null,
+            softCapTypeProfileDurationUI: null,
+            softCapTypeReplays: null,
+            softCapTypeSeerAutofix: null,
+            softCapTypeSeerScanner: null,
+            softCapTypeSizeAnalyses: null,
+            softCapTypeTransactions: null,
+            softCapTypeUptime: null,
+            trueForward: {
+              attachments: false,
+              errors: false,
+              installableBuilds: false,
+              logBytes: false,
+              monitorSeats: false,
+              profileDuration: false,
+              profileDurationUI: false,
+              replays: false,
+              seerAutofix: false,
+              seerScanner: false,
+              sizeAnalyses: false,
+              transactions: false,
+              uptime: false,
+            },
+            type: 'invoiced',
           },
-        },
-      })
-    );
-  }, 10_000);
-
-  it('calls api with correct mm2 args', async () => {
-    triggerProvisionSubscription({
-      subscription: mockSub,
-      orgId: mockSub.slug,
-      onSuccess,
-      billingConfig: mockBillingConfig,
+        })
+      );
     });
-
-    loadModal();
-
-    await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Business (mm2)'
-    );
-
-    await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Interval'}),
-      'Annual'
-    );
-
-    await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
-      'Invoiced'
-    );
-
-    await clickCheckbox('Managed Subscription');
-    await clickCheckbox('Apply Changes To Current Subscription');
-    await typeNum('Reserved Errors', '2000000');
-    await typeNum('Annual Contract Value', '4550');
-
-    const updateMock = MockApiClient.addMockResponse({
-      url: `/customers/${mockOrg.slug}/provision-subscription/`,
-      method: 'POST',
-      body: {},
-    });
-
-    await userEvent.click(screen.getByRole('button', {name: 'Submit'}));
-
-    expect(updateMock).toHaveBeenCalledWith(
-      `/customers/${mockOrg.slug}/provision-subscription/`,
-      expect.objectContaining({
-        method: 'POST',
-        data: {
-          billingInterval: 'annual',
-          customPrice: 455000,
-          coterm: true,
-          managed: true,
-          plan: 'mm2_a',
-          reservedErrors: 2000000,
-          retainOnDemandBudget: false,
-          type: 'invoiced',
-        },
-      })
-    );
-  });
+  }, 15_000);
 
   it('returns submit error on incorrect custom price', async () => {
     triggerProvisionSubscription({
@@ -1541,43 +1726,49 @@ describe('provisionSubscriptionAction', function () {
     loadModal();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am1)'
+      await screen.findByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am1_business_ent)'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Interval'}),
+      await screen.findByRole('combobox', {name: 'Billing Interval'}),
       'Annual'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      await screen.findByRole('combobox', {name: 'Billing Type'}),
       'Invoiced'
     );
 
     await clickCheckbox('Managed Subscription');
     await userEvent.type(screen.getByLabelText('Start Date'), '2020-10-25');
-    await typeNum('Reserved Errors', '2000000');
-    await typeNum('Reserved Transactions', '1000000');
-    await typeNum('Reserved Cron Monitors', '250');
-    await typeNum('Reserved Uptime Monitors', '250');
-    await typeNum('Reserved Replays', '500');
-    await typeNum('Reserved Attachments (in GB)', '50');
-    await typeNum('Price for Errors', '3000');
-    await typeNum('Price for Replays', '0');
-    await typeNum('Price for Cron Monitors', '400');
-    await typeNum('Price for Uptime Monitors', '0');
-    await typeNum('Price for Transactions', '1000');
-    await typeNum('Price for Attachments', '50');
-    await typeNum('Price for PCSS', '500');
-    await typeNum('Annual Contract Value', '5050');
+    typeNumForField('Reserved Errors', '2000000');
+    typeNumForField('Reserved Transactions', '1000000');
+    typeNumForField('Reserved Cron Monitors', '250');
+    typeNumForField('Reserved Uptime Monitors', '250');
+    typeNumForField('Reserved Replays', '500');
+    typeNumForField('Reserved Attachments (in GB)', '50');
+    typeNumForField('Reserved Issue Fixes', '0');
+    typeNumForField('Reserved Issue Scans', '0');
+    typeNumForField('Price for Errors', '3000');
+    typeNumForField('Price for Replays', '0');
+    typeNumForField('Price for Cron Monitors', '400');
+    typeNumForField('Price for Uptime Monitors', '0');
+    typeNumForField('Price for Transactions', '1000');
+    typeNumForField('Price for Attachments', '50');
+    typeNumForField('Price for Issue Fixes', '0');
+    typeNumForField('Price for Issue Scans', '0');
+    typeNumForField('Price for PCSS', '500');
+    typeNumForField('Price for Size Analysis Builds', '0');
+    typeNumForField('Price for Build Distribution Installs', '0');
+    typeNumForField('Annual Contract Value', '5050');
 
     await userEvent.click(screen.getByRole('button', {name: 'Submit'}));
 
     expect(
       screen.getByText('Custom Price must be equal to sum of SKU prices')
     ).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it('returns api error', async () => {
     triggerProvisionSubscription({
@@ -1590,48 +1781,52 @@ describe('provisionSubscriptionAction', function () {
     loadModal();
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Plan'}),
-      'Enterprise (Business) (am1)'
+      await screen.findByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am1_business_ent)'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Interval'}),
+      await screen.findByRole('combobox', {name: 'Billing Interval'}),
       'Annual'
     );
 
     await selectEvent.select(
-      screen.getByRole('textbox', {name: 'Billing Type'}),
+      await screen.findByRole('combobox', {name: 'Billing Type'}),
       'Invoiced'
     );
 
     await clickCheckbox('Managed Subscription');
-    await userEvent.type(screen.getByLabelText('Start Date'), '2020-10-25');
-    await typeNum('Reserved Errors', '2000000');
-    await typeNum('Reserved Transactions', '1000000');
-    await typeNum('Reserved Replays', '500');
-    await typeNum('Reserved Cron Monitors', '250');
-    await typeNum('Reserved Uptime Monitors', '250');
-    await typeNum('Reserved Attachments (in GB)', '50');
-    await typeNum('Price for Errors', '3000');
-    await typeNum('Price for Transactions', '1000');
-    await typeNum('Price for Replays', '0');
-    await typeNum('Price for Cron Monitors', '400');
-    await typeNum('Price for Uptime Monitors', '0');
-    await typeNum('Price for Attachments', '50');
-    await typeNum('Price for PCSS', '500');
-    await typeNum('Annual Contract Value', '4950');
+    await userEvent.type(await screen.findByLabelText('Start Date'), '2020-10-25');
+    typeNumForField('Reserved Errors', '2000000');
+    typeNumForField('Reserved Transactions', '1000000');
+    typeNumForField('Reserved Replays', '500');
+    typeNumForField('Reserved Cron Monitors', '250');
+    typeNumForField('Reserved Uptime Monitors', '250');
+    typeNumForField('Reserved Attachments (in GB)', '50');
+    typeNumForField('Reserved Issue Fixes', '0');
+    typeNumForField('Reserved Issue Scans', '0');
+    typeNumForField('Price for Errors', '3000');
+    typeNumForField('Price for Transactions', '1000');
+    typeNumForField('Price for Replays', '0');
+    typeNumForField('Price for Cron Monitors', '400');
+    typeNumForField('Price for Uptime Monitors', '0');
+    typeNumForField('Price for Attachments', '50');
+    typeNumForField('Price for Issue Fixes', '0');
+    typeNumForField('Price for Issue Scans', '0');
+    typeNumForField('Price for PCSS', '500');
+    typeNumForField('Price for Size Analysis Builds', '0');
+    typeNumForField('Price for Build Distribution Installs', '0');
+    typeNumForField('Annual Contract Value', '4950');
 
     MockApiClient.clearMockResponses();
     const updateMock = MockApiClient.addMockResponse({
       url: `/customers/${mockOrg.slug}/provision-subscription/`,
       method: 'POST',
       statusCode: 500,
-      body: {
-        error: 'Internal error.',
-      },
+      body: {error: 'Internal error.'},
     });
 
-    await userEvent.click(screen.getByRole('button', {name: 'Submit'}));
+    await userEvent.click(await screen.findByRole('button', {name: 'Submit'}));
 
     expect(updateMock).toHaveBeenCalled();
 
@@ -1644,38 +1839,281 @@ describe('provisionSubscriptionAction', function () {
           customPrice: 495000,
           customPriceAttachments: 5000,
           customPriceErrors: 300000,
-          customPricePcss: 50000,
-          customPriceTransactions: 100000,
-          customPriceReplays: 0,
+          customPriceInstallableBuilds: 0,
           customPriceMonitorSeats: 40000,
+          customPricePcss: 50000,
+          customPriceReplays: 0,
+          customPriceSeerAutofix: 0,
+          customPriceSeerScanner: 0,
+          customPriceSizeAnalyses: 0,
+          customPriceTransactions: 100000,
           customPriceUptime: 0,
           effectiveAt: '2020-10-25',
           managed: true,
           plan: 'am1_business_ent',
           reservedAttachments: 50,
-          reservedReplays: 500,
+          reservedBudgets: [],
           reservedErrors: 2000000,
-          reservedTransactions: 1000000,
+          reservedInstallableBuilds: 0,
           reservedMonitorSeats: 250,
+          reservedReplays: 500,
+          reservedSeerAutofix: 0,
+          reservedSeerScanner: 0,
+          reservedSizeAnalyses: 100,
+          reservedTransactions: 1000000,
           reservedUptime: 250,
           retainOnDemandBudget: false,
-          type: 'invoiced',
-          softCapTypeErrors: null,
-          softCapTypeTransactions: null,
-          softCapTypeReplays: null,
-          softCapTypeMonitorSeats: null,
-          softCapTypeUptime: null,
           softCapTypeAttachments: null,
+          softCapTypeErrors: null,
+          softCapTypeInstallableBuilds: null,
+          softCapTypeMonitorSeats: null,
+          softCapTypeReplays: null,
+          softCapTypeSeerAutofix: null,
+          softCapTypeSeerScanner: null,
+          softCapTypeSizeAnalyses: null,
+          softCapTypeTransactions: null,
+          softCapTypeUptime: null,
           trueForward: {
-            errors: false,
-            transactions: false,
-            replays: false,
-            monitorSeats: false,
-            uptime: false,
             attachments: false,
+            errors: false,
+            installableBuilds: false,
+            monitorSeats: false,
+            replays: false,
+            seerAutofix: false,
+            seerScanner: false,
+            sizeAnalyses: false,
+            transactions: false,
+            uptime: false,
           },
+          type: 'invoiced',
         },
       })
     );
+  }, 15_000);
+
+  it('confirms byte field has (in GB) suffix', async () => {
+    triggerProvisionSubscription({
+      subscription: mockSub,
+      orgId: mockSub.slug,
+      onSuccess,
+      billingConfig: mockBillingConfig,
+    });
+
+    await loadModal();
+
+    await selectEvent.select(
+      await screen.findByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am1_business_ent)'
+    );
+
+    // Verify ATTACHMENTS has (in GB) suffix as expected
+    expect(
+      screen.getByRole('spinbutton', {name: 'Reserved Attachments (in GB)'})
+    ).toBeInTheDocument();
+  });
+
+  it('confirms non-byte categories do not have (in GB) suffix', async () => {
+    triggerProvisionSubscription({
+      subscription: mockSub,
+      orgId: mockSub.slug,
+      onSuccess,
+      billingConfig: mockBillingConfig,
+    });
+
+    await loadModal();
+
+    await selectEvent.select(
+      await screen.findByRole('combobox', {name: 'Plan'}),
+      'Enterprise (Business) (am1_business_ent)'
+    );
+
+    // Non-byte categories should not have (in GB) suffix
+    expect(screen.getByRole('spinbutton', {name: 'Reserved Errors'})).toBeInTheDocument();
+
+    expect(
+      screen.getByRole('spinbutton', {name: 'Reserved Transactions'})
+    ).toBeInTheDocument();
+  });
+
+  describe('Reserved CPE field validation', () => {
+    it('should set reserved to RESERVED_BUDGET_QUOTA when CPE has a valid positive value', async () => {
+      const am3Sub = SubscriptionFixture({organization: mockOrg, plan: 'am3_f'});
+      triggerProvisionSubscription({
+        subscription: am3Sub,
+        orgId: am3Sub.slug,
+        onSuccess,
+        billingConfig: mockBillingConfig,
+      });
+
+      await loadModal();
+
+      await selectEvent.select(
+        await screen.findByRole('combobox', {name: 'Plan'}),
+        'Enterprise (Business) (am3_business_ent)'
+      );
+
+      await selectEvent.select(
+        await screen.findByRole('combobox', {name: 'Billing Interval'}),
+        'Annual'
+      );
+
+      await selectEvent.select(
+        await screen.findByRole('combobox', {name: 'Billing Type'}),
+        'Invoiced'
+      );
+
+      await selectEvent.select(
+        await screen.findByRole('combobox', {name: 'Pay-as-you-go Max Spend Setting'}),
+        'Disable'
+      );
+
+      await clickCheckbox('Apply Changes To Current Subscription');
+
+      // Set valid CPE values
+      typeNumForField('Reserved Cost-Per-Event Issue Fixes', '0.00005');
+      typeNumForField('Reserved Cost-Per-Event Issue Scans', '0.00003');
+
+      // Fill in other required fields
+      typeNumForField('Reserved Replays', '75000');
+      typeNumForField('Reserved Uptime Monitors', '250');
+      typeNumForMatchingFields('Price for', '0', false);
+      typeNumForField('Price for Issue Fixes (Seer ARR)', '10000');
+      typeNumForField('Seer Budget', '10000');
+      typeNumForField('Price for PCSS', '500');
+      typeNumForField('Annual Contract Value', '10500');
+
+      const updateMock = MockApiClient.addMockResponse({
+        url: `/customers/${mockOrg.slug}/provision-subscription/`,
+        method: 'POST',
+        body: {},
+      });
+
+      await userEvent.click(await screen.findByRole('button', {name: 'Submit'}));
+
+      // Verify reserved is set to RESERVED_BUDGET_QUOTA when CPE has a valid value
+      await waitFor(() => {
+        expect(updateMock).toHaveBeenCalledWith(
+          `/customers/${mockOrg.slug}/provision-subscription/`,
+          expect.objectContaining({
+            data: expect.objectContaining({
+              reservedSeerAutofix: RESERVED_BUDGET_QUOTA,
+              reservedSeerScanner: RESERVED_BUDGET_QUOTA,
+            }),
+          })
+        );
+      });
+    }, 15_000);
+
+    it('should not modify reserved when CPE is zero', async () => {
+      const am3Sub = SubscriptionFixture({organization: mockOrg, plan: 'am3_f'});
+      triggerProvisionSubscription({
+        subscription: am3Sub,
+        orgId: am3Sub.slug,
+        onSuccess,
+        billingConfig: mockBillingConfig,
+      });
+
+      await loadModal();
+
+      await selectEvent.select(
+        await screen.findByRole('combobox', {name: 'Plan'}),
+        'Enterprise (Business) (am3_business_ent)'
+      );
+
+      await selectEvent.select(
+        await screen.findByRole('combobox', {name: 'Billing Interval'}),
+        'Annual'
+      );
+
+      await selectEvent.select(
+        await screen.findByRole('combobox', {name: 'Billing Type'}),
+        'Invoiced'
+      );
+
+      await clickCheckbox('Apply Changes To Current Subscription');
+
+      // Set CPE to zero
+      typeNumForField('Reserved Cost-Per-Event Issue Fixes', '0');
+      typeNumForField('Reserved Cost-Per-Event Issue Scans', '0');
+
+      // Fill in other required fields
+      typeNumForField('Reserved Replays', '75000');
+      typeNumForField('Reserved Uptime Monitors', '250');
+      typeNumForMatchingFields('Price for', '0', false);
+      typeNumForField('Price for PCSS', '500');
+      typeNumForField('Annual Contract Value', '500');
+
+      const updateMock = MockApiClient.addMockResponse({
+        url: `/customers/${mockOrg.slug}/provision-subscription/`,
+        method: 'POST',
+        body: {},
+      });
+
+      await userEvent.click(await screen.findByRole('button', {name: 'Submit'}));
+
+      // Verify reserved stays at initial value when CPE is 0
+      await waitFor(() => {
+        expect(updateMock).toHaveBeenCalledWith(
+          `/customers/${mockOrg.slug}/provision-subscription/`,
+          expect.objectContaining({
+            data: expect.objectContaining({
+              reservedSeerAutofix: 0,
+              reservedSeerScanner: 0,
+              reservedBudgets: [],
+            }),
+          })
+        );
+      });
+    }, 15_000);
+
+    it('should clear reserved when CPE is removed after setting valid value', async () => {
+      const am3Sub = SubscriptionFixture({organization: mockOrg, plan: 'am3_f'});
+      triggerProvisionSubscription({
+        subscription: am3Sub,
+        orgId: am3Sub.slug,
+        onSuccess,
+        billingConfig: mockBillingConfig,
+      });
+
+      await loadModal();
+
+      await selectEvent.select(
+        await screen.findByRole('combobox', {name: 'Plan'}),
+        'Enterprise (Business) (am3_business_ent)'
+      );
+
+      await selectEvent.select(
+        await screen.findByRole('combobox', {name: 'Billing Interval'}),
+        'Annual'
+      );
+
+      await selectEvent.select(
+        await screen.findByRole('combobox', {name: 'Billing Type'}),
+        'Invoiced'
+      );
+
+      await clickCheckbox('Apply Changes To Current Subscription');
+
+      const cpeField = screen.getByLabelText('Reserved Cost-Per-Event Issue Fixes');
+      const reservedField = screen.getByLabelText('Reserved Issue Fixes');
+
+      // Set a valid CPE value
+      fireEvent.change(cpeField, {target: {value: '0.00005'}});
+
+      // Reserved field should be set to RESERVED_BUDGET_QUOTA
+      await waitFor(() => {
+        expect(reservedField).toHaveValue(RESERVED_BUDGET_QUOTA);
+      });
+      expect(reservedField).toBeDisabled();
+
+      // Clear the CPE field
+      fireEvent.change(cpeField, {target: {value: ''}});
+
+      // Reserved field should be cleared from RESERVED_BUDGET_QUOTA
+      await waitFor(() => {
+        expect(reservedField).not.toHaveValue(RESERVED_BUDGET_QUOTA);
+      });
+      expect(reservedField).toBeEnabled();
+    }, 15_000);
   });
 });

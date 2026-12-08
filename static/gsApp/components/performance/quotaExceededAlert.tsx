@@ -1,35 +1,41 @@
 import {useEffect} from 'react';
 import moment from 'moment-timezone';
 
-import {Alert} from 'sentry/components/core/alert';
-import Link from 'sentry/components/links/link';
+import {Alert} from '@sentry/scraps/alert';
+import {formatDateTime, type DateTimeOptions} from '@sentry/scraps/dateTime';
+import {Link} from '@sentry/scraps/link';
+
+import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
 import {tct} from 'sentry/locale';
-import type {PageFilters} from 'sentry/types/core';
+import type {PageFilterDatetime} from 'sentry/types/core';
 import type {Organization} from 'sentry/types/organization';
-import {getFormattedDate} from 'sentry/utils/dates';
 import {parsePeriodToHours} from 'sentry/utils/duration/parsePeriodToHours';
-import useOrganization from 'sentry/utils/useOrganization';
-import usePageFilters from 'sentry/utils/usePageFilters';
+import {useOrganization} from 'sentry/utils/useOrganization';
 
-import withSubscription from 'getsentry/components/withSubscription';
-import {usePerformanceUsageStats} from 'getsentry/hooks/performance/usePerformanceUsageStats';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
+import {usePerformanceUsageStats} from 'getsentry/overrides/performance/usePerformanceUsageStats';
 import type {Subscription} from 'getsentry/types';
-import trackGetsentryAnalytics from 'getsentry/utils/trackGetsentryAnalytics';
-
-const DATE_FORMAT = 'MMM DD, YYYY';
+import {trackGetsentryAnalytics} from 'getsentry/utils/trackGetsentryAnalytics';
 
 // Returns the beggining of statsPeriod formatted like "Jan 1, 2022"
 // or absolute date range formatted like "Jan 1, 2022 - Jan 2, 2022"
-function getFormattedDateTime(dateTime: PageFilters['datetime']): string | null {
+function getFormattedDateTime(dateTime: PageFilterDatetime): string | null {
   const {start, end, period} = dateTime;
+  const format = {
+    mode: 'date',
+    year: 'always',
+    showTimezone: false,
+    timezone: 'UTC',
+  } satisfies DateTimeOptions;
+
   if (period) {
     const periodToHours = parsePeriodToHours(period);
     const periodStartDate = new Date(Date.now() - periodToHours * 60 * 60 * 1000);
-    return getFormattedDate(periodStartDate, DATE_FORMAT);
+    return formatDateTime(periodStartDate, format);
   }
 
   if (start && end) {
-    return `${getFormattedDate(new Date(start), DATE_FORMAT)} - ${getFormattedDate(new Date(end), DATE_FORMAT)}`;
+    return `${formatDateTime(new Date(start), format)} - ${formatDateTime(new Date(end), format)}`;
   }
 
   return null;
@@ -37,19 +43,28 @@ function getFormattedDateTime(dateTime: PageFilters['datetime']): string | null 
 
 function useQuotaExceededAlertMessage(
   subscription: Subscription,
-  organization: Organization
+  organization: Organization,
+  traceItemDataset: TraceItemDatasetGS,
+  referrer: string
 ) {
   const {selection} = usePageFilters();
 
-  let hasExceededPerformanceUsageLimit: boolean | null = null;
+  let hasExceededExploreItemUsageLimit = false;
 
   const dataCategories = subscription?.categories;
   if (dataCategories) {
-    if ('transactions' in dataCategories) {
-      hasExceededPerformanceUsageLimit =
-        dataCategories.transactions?.usageExceeded || false;
-    } else if ('spans' in dataCategories) {
-      hasExceededPerformanceUsageLimit = dataCategories.spans?.usageExceeded || false;
+    if (traceItemDataset === 'logs') {
+      if ('logBytes' in dataCategories) {
+        hasExceededExploreItemUsageLimit =
+          dataCategories.logBytes?.usageExceeded || false;
+      }
+    } else if (traceItemDataset === 'spans') {
+      if ('transactions' in dataCategories) {
+        hasExceededExploreItemUsageLimit =
+          dataCategories.transactions?.usageExceeded || false;
+      } else if ('spans' in dataCategories) {
+        hasExceededExploreItemUsageLimit = dataCategories.spans?.usageExceeded || false;
+      }
     }
   }
 
@@ -62,19 +77,14 @@ function useQuotaExceededAlertMessage(
   // Check if events were dropped due to exceeding the transaction/spans quota
   const droppedEventsCount = performanceUsageStats?.totals['sum(quantity)'] || 0;
 
-  if (droppedEventsCount === 0 || !hasExceededPerformanceUsageLimit || !subscription) {
+  if (droppedEventsCount === 0 || !hasExceededExploreItemUsageLimit || !subscription) {
     return null;
   }
 
-  const formattedDateRange: string | null = getFormattedDateTime(selection.datetime);
+  const formattedDateRange = getFormattedDateTime(selection.datetime);
   const billingPageLink = (
     <Link
-      to={{
-        pathname: `/settings/billing/checkout/?referrer=trace-view`,
-        query: {
-          skipBundles: true,
-        },
-      }}
+      to={{pathname: `/checkout/?referrer=${referrer}`, query: {skipBundles: true}}}
     />
   );
 
@@ -82,108 +92,93 @@ function useQuotaExceededAlertMessage(
     .add(1, 'days')
     .format('ll');
 
+  const datasetType = traceItemDataset;
+
   if (!formattedDateRange) {
     return subscription?.onDemandBudgets?.enabled
-      ? ['am1', 'am2'].includes(subscription.planTier)
-        ? tct(
-            'You’ve exceeded your on-demand budget during this date range and results will be skewed. We can’t collect more spans until [subscriptionRenewalDate]. If you need more, [billingPageLink:increase your on-demand budget].',
-            {
-              periodRenewalDate,
-              billingPageLink,
-            }
-          )
-        : tct(
-            'You’ve exceeded your pay-as-you-go budget during this date range and results will be skewed. We can’t collect more spans until [periodRenewalDate]. If you need more, [billingPageLink:increase your pay-as-you-go budget].',
-            {
-              periodRenewalDate,
-              billingPageLink,
-            }
-          )
-      : tct(
-          'You’ve exceeded your reserved volumes during this date range and results will be skewed. We can’t collect more spans until [periodRenewalDate]. If you need more, [billingPageLink:increase your reserved volumes].',
+      ? tct(
+          "You've exceeded your [budgetType] budget during this date range and results will be skewed. We can’t collect more [datasetType] until [subscriptionRenewalDate]. If you need more, [billingPageLink:increase your [budgetType] budget].",
           {
+            budgetType: subscription.planDetails.budgetTerm,
             periodRenewalDate,
             billingPageLink,
+            datasetType,
           }
+        )
+      : tct(
+          "You've exceeded your reserved volumes during this date range and results will be skewed. We can’t collect more [datasetType] until [periodRenewalDate]. If you need more, [billingPageLink:increase your reserved volumes].",
+          {periodRenewalDate, billingPageLink, datasetType}
         );
   }
 
   const {period} = selection.datetime;
   return subscription?.onDemandBudgets?.enabled
-    ? ['am1', 'am2'].includes(subscription.planTier)
-      ? tct(
-          'You’ve exceeded your on-demand budget during this date range and results will be skewed. We can’t collect more spans until [periodRenewalDate]. [rest]',
-          {
-            periodRenewalDate,
-            rest: period
-              ? tct(
-                  'If you need more, [billingPageLink: increase your on-demand budget] or adjust your date range prior to [formattedDateRange].',
-                  {
-                    billingPageLink,
-                    formattedDateRange,
-                  }
-                )
-              : tct(
-                  'If you need more, [billingPageLink: increase your on-demand budget] or adjust your date range before or after [formattedDateRange].',
-                  {
-                    billingPageLink,
-                    formattedDateRange,
-                  }
-                ),
-          }
-        )
-      : tct(
-          'You’ve exceeded your pay-as-you-go budget during this date range and results will be skewed. We can’t collect more spans until [periodRenewalDate]. [rest]',
-          {
-            periodRenewalDate,
-            rest: period
-              ? tct(
-                  'If you need more, [billingPageLink: increase your pay-as-you-go budget] or adjust your date range prior to [formattedDateRange].',
-                  {
-                    billingPageLink,
-                    formattedDateRange,
-                  }
-                )
-              : tct(
-                  'If you need more, [billingPageLink: increase your pay-as-you-go budget] or adjust your date range before or after [formattedDateRange].',
-                  {
-                    billingPageLink,
-                    formattedDateRange,
-                  }
-                ),
-          }
-        )
-    : tct(
-        'You’ve exceeded your reserved volumes during this date range and results will be skewed. We can’t collect more spans until [periodRenewalDate]. [rest]',
+    ? tct(
+        'You’ve exceeded your [budgetType] budget during this date range and results will be skewed. We can’t collect more [datasetType] until [periodRenewalDate]. [rest]',
         {
+          budgetType: subscription.planDetails.budgetTerm,
           periodRenewalDate,
+          datasetType,
           rest: period
             ? tct(
-                'If you need more, [billingPageLink: increase your reserved volumes] or adjust your date range prior to [formattedDateRange].',
+                'If you need more, [billingPageLink: increase your [budgetType] budget] or adjust your date range prior to [formattedDateRange].',
                 {
                   billingPageLink,
+                  budgetType: subscription.planDetails.budgetTerm,
                   formattedDateRange,
                 }
               )
             : tct(
-                'If you need more, [billingPageLink: increase your reserved volumes] or adjust your date range before or after [formattedDateRange].',
+                'If you need more, [billingPageLink: increase your [budgetType] budget] or adjust your date range before or after [formattedDateRange].',
                 {
                   billingPageLink,
+                  budgetType: subscription.planDetails.budgetTerm,
                   formattedDateRange,
                 }
+              ),
+        }
+      )
+    : tct(
+        'You’ve exceeded your reserved volumes during this date range and results will be skewed. We can’t collect more [datasetType] until [periodRenewalDate]. [rest]',
+        {
+          periodRenewalDate,
+          datasetType,
+          rest: period
+            ? tct(
+                'If you need more, [billingPageLink: increase your reserved volumes] or adjust your date range prior to [formattedDateRange].',
+                {billingPageLink, formattedDateRange}
+              )
+            : tct(
+                'If you need more, [billingPageLink: increase your reserved volumes] or adjust your date range before or after [formattedDateRange].',
+                {billingPageLink, formattedDateRange}
               ),
         }
       );
 }
 
-type Props = {
-  referrer: string;
-  subscription: Subscription;
-};
+type TraceItemDatasetGS = 'logs' | 'spans';
+
+type Props = {referrer: string; traceItemDataset: TraceItemDatasetGS};
 
 export function QuotaExceededAlert(props: Props) {
+  const subscription = useSubscription();
+
+  if (!subscription) {
+    return null;
+  }
+
+  return <QuotaExceededAlertContent {...props} subscription={subscription} />;
+}
+
+function QuotaExceededAlertContent(props: Props & {subscription: Subscription}) {
   const organization = useOrganization();
-  const message = useQuotaExceededAlertMessage(props.subscription, organization);
+
+  const message = useQuotaExceededAlertMessage(
+    props.subscription,
+    organization,
+    props.traceItemDataset,
+    props.referrer
+  );
 
   useEffect(() => {
     if (!message) {
@@ -193,8 +188,9 @@ export function QuotaExceededAlert(props: Props) {
     trackGetsentryAnalytics('performance.quota_exceeded_alert.displayed', {
       organization,
       referrer: props.referrer,
+      traceItemDataset: props.traceItemDataset,
     });
-  }, [message, organization, props.referrer]);
+  }, [message, organization, props.referrer, props.traceItemDataset]);
 
   if (!message) {
     return null;
@@ -202,11 +198,7 @@ export function QuotaExceededAlert(props: Props) {
 
   return (
     <Alert.Container>
-      <Alert type="warning" showIcon>
-        {message}
-      </Alert>
+      <Alert variant="warning">{message}</Alert>
     </Alert.Container>
   );
 }
-
-export default withSubscription(QuotaExceededAlert, {noLoader: true});

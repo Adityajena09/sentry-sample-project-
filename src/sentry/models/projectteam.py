@@ -7,11 +7,13 @@ from django.db.models.signals import post_delete, post_save
 
 from sentry.backup.scopes import RelocationScope
 from sentry.constants import ObjectStatus
-from sentry.db.models import FlexibleForeignKey, Model, region_silo_model, sane_repr
+from sentry.db.models import FlexibleForeignKey, Model, cell_silo_model, sane_repr
 from sentry.db.models.manager.base import BaseManager
 
 if TYPE_CHECKING:
     from sentry.models.team import Team
+
+__all__ = ("ProjectTeam",)
 
 
 class ProjectTeamManager(BaseManager["ProjectTeam"]):
@@ -23,7 +25,7 @@ class ProjectTeamManager(BaseManager["ProjectTeam"]):
         )
 
 
-@region_silo_model
+@cell_silo_model
 class ProjectTeam(Model):
     __relocation_scope__ = RelocationScope.Organization
 
@@ -40,11 +42,11 @@ class ProjectTeam(Model):
     __repr__ = sane_repr("project_id", "team_id")
 
 
-def process_resource_change(instance: ProjectTeam, **kwargs):
+def process_resource_change(instance: ProjectTeam, **kwargs: object) -> None:
     from sentry.models.project import Project
     from sentry.tasks.codeowners import update_code_owners_schema
 
-    def _spawn_task():
+    def _spawn_task() -> None:
         try:
             update_code_owners_schema.apply_async(
                 kwargs={

@@ -1,322 +1,332 @@
 import {Fragment} from 'react';
-import styled from '@emotion/styled';
+import {IconAdd} from '@sentry/icons/add';
+import {IconDelete} from '@sentry/icons/delete';
+import {useMutation, useQuery} from '@tanstack/react-query';
+import {z} from 'zod';
 
-import {addLoadingMessage, clearIndicators} from 'sentry/actionCreators/indicator';
-import type {ModalRenderProps} from 'sentry/actionCreators/modal';
-import AvatarChooser from 'sentry/components/avatarChooser';
-import {Button} from 'sentry/components/core/button';
-import DeprecatedAsyncComponent from 'sentry/components/deprecatedAsyncComponent';
-import NumberField from 'sentry/components/forms/fields/numberField';
-import SelectField from 'sentry/components/forms/fields/selectField';
-import TextareaField from 'sentry/components/forms/fields/textareaField';
-import TextField from 'sentry/components/forms/fields/textField';
-import Form from 'sentry/components/forms/form';
-import {IconAdd, IconClose} from 'sentry/icons';
-import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import {Button} from '@sentry/scraps/button';
+import {defaultFormOptions, setFieldErrors, useScrapsForm} from '@sentry/scraps/form';
+import {Container, Flex, Stack} from '@sentry/scraps/layout';
+import type {ModalRenderProps} from '@sentry/scraps/modal';
+import {Spinner} from '@sentry/scraps/spinner';
+import {Heading} from '@sentry/scraps/text';
+import {toast} from '@sentry/scraps/toast';
+
+import {AvatarChooser} from 'sentry/components/avatarChooser';
+import {LoadingError} from 'sentry/components/loadingError';
 import type {DocIntegration, IntegrationFeature} from 'sentry/types/integrations';
-import {browserHistory} from 'sentry/utils/browserHistory';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {fetchMutation} from 'sentry/utils/queryClient';
+import {getRequestErrorUserMessage} from 'sentry/utils/requestError/getRequestErrorUserMessage';
+import {RequestError} from 'sentry/utils/requestError/requestError';
+import {requestErrorToFieldErrors} from 'sentry/utils/requestError/requestErrorToFieldErrors';
+import {useNavigate} from 'sentry/utils/useNavigate';
 
-const fieldProps = {
-  stacked: true,
-  inline: false,
-  flexibleControlStateSize: true,
-} as const;
+const schema = z.object({
+  name: z.string().trim().min(5, 'Name must be at least 5 characters'),
+  author: z.string().trim().min(1, 'Author is required'),
+  description: z.string().trim().min(1, 'Description is required'),
+  url: z.url({protocol: /^https?$/, error: 'Enter a valid URL'}),
+  resources: z.array(
+    z.object({
+      title: z.string().trim().min(1, 'Resource title is required'),
+      url: z.url({protocol: /^https?$/, error: 'Enter a valid resource URL'}),
+    })
+  ),
+  popularity: z
+    .number()
+    .int('Popularity must be a whole number')
+    .min(0, 'Popularity must be at least 0')
+    .max(32767, 'Popularity must be at most 32767')
+    .nullable()
+    .refine(value => value !== null, 'Popularity is required'),
+  features: z.array(z.number()).min(1, 'Select at least one feature'),
+});
 
-type Props = ModalRenderProps &
-  DeprecatedAsyncComponent['props'] & {
-    docIntegration?: DocIntegration;
-    onSubmit?: (docIntegration: DocIntegration) => void;
-  };
+type DocIntegrationPayload = Pick<
+  DocIntegration,
+  'name' | 'author' | 'description' | 'url' | 'popularity'
+> & {features: number[]; resources: Array<{title: string; url: string}>};
 
-type State = DeprecatedAsyncComponent['state'] & {
-  features: IntegrationFeature[];
-  lastResourceId: number;
-  resources: {[id: number]: {title?: string; url?: string}};
+const EMPTY_RESOURCE = {title: '', url: ''};
+
+type Props = ModalRenderProps & {
+  docIntegration?: DocIntegration;
+  onSubmit?: (docIntegration: DocIntegration) => void;
 };
 
-class DocIntegrationModal extends DeprecatedAsyncComponent<Props, State> {
-  getDefaultState(): State {
-    const {docIntegration} = this.props;
-    return {
-      ...this.state,
-      features: [],
-      resources: {...(docIntegration?.resources ?? {0: {}})},
-      lastResourceId: docIntegration?.resources?.length ?? 0,
-    };
-  }
+export function DocIntegrationModal(props: Props) {
+  const {
+    docIntegration,
+    Body,
+    Footer,
+    Header,
+    onSubmit: propsOnSubmit,
+    closeModal,
+  } = props;
+  const navigate = useNavigate();
 
-  getEndpoints(): ReturnType<DeprecatedAsyncComponent['getEndpoints']> {
-    return [['features', `/integration-features/`]];
-  }
+  const {
+    data: features,
+    isError,
+    isPending,
+    refetch,
+  } = useQuery(
+    apiOptions.as<IntegrationFeature[]>()('/integration-features/', {staleTime: 0})
+  );
 
-  getFeatures(): Array<[number, string]> {
-    const {features} = this.state;
-    if (!features) {
-      return [];
-    }
-    return features.map(({featureId, featureGate}) => [
-      featureId,
-      featureGate.replace(/(^integrations-)/, ''),
-    ]);
-  }
-
-  renderResourceSection() {
-    const {resources} = this.state;
-
-    const resourceRows = Object.entries(resources).map(([id, entry]) => (
-      <ResourceContainer key={id}>
-        <ResourceTextField
-          {...fieldProps}
-          name={`___resource-title-${id}`}
-          label="Resource Title"
-          placeholder="Report Issue"
-          help="The title of the resource."
-          required
-          onChange={(value: any) => {
-            this.setState({
-              resources: {
-                ...this.state.resources,
-                [id]: {...entry, title: value},
-              },
-            });
-          }}
-        />
-        <ResourceTextField
-          {...fieldProps}
-          name={`___resource-url-${id}`}
-          label="Resource URL"
-          placeholder="https://www.meow.com/report-issue/"
-          help="A link to the resource."
-          required
-          onChange={(value: any) => {
-            this.setState({
-              resources: {
-                ...this.state.resources,
-                [id]: {...entry, url: value},
-              },
-            });
-          }}
-        />
-        <RemoveButton
-          borderless
-          icon={<IconClose />}
-          size="zero"
-          onClick={e => {
-            e.preventDefault();
-            this.setState(state => {
-              const existingResources = {...state.resources};
-              delete existingResources[id as unknown as number];
-              return {resources: existingResources};
-            });
-          }}
-          aria-label={t('Close')}
-        />
-      </ResourceContainer>
-    ));
-    resourceRows.push(
-      <AddButton
-        priority="link"
-        onClick={e => {
-          e.preventDefault();
-          this.setState({
-            resources: {
-              ...this.state.resources,
-              [this.state.lastResourceId + 1]: {},
-            },
-            lastResourceId: this.state.lastResourceId + 1,
-          });
-        }}
-        icon={<IconAdd size="xs" isCircled />}
-        key="add-button"
-      >
-        Add a resource link (e.g. docs, source code, feedback forms)
-      </AddButton>
-    );
-    return resourceRows;
-  }
-
-  getInitialData() {
-    const {docIntegration} = this.props;
-    // The form uses the 'name' attribute to track what to send as a payload.
-    // Unfortunately, we can't send `resource-title-0` to the API, so we ignore
-    // remove those fields when sending data, and only use them to load defaults
-    const resourceFields = Object.entries(this.state.resources).reduce(
-      (previousFields, [currentId, currentResource]) => {
-        return {
-          ...previousFields,
-          [`___resource-title-${currentId}`]: currentResource.title,
-          [`___resource-url-${currentId}`]: currentResource.url,
-        };
-      },
-      {}
-    );
-    return {
-      ...docIntegration,
-      ...resourceFields,
-      features: docIntegration?.features?.map(({featureId}) => featureId),
-    };
-  }
-
-  /**
-   * This function prepares the outgoing data to match what the API is expecting
-   * @param data The form data
-   */
-  prepareData(data: Record<string, any>) {
-    const outgoingData = {...data};
-    // Remove any ignored fields (e.g. ResourceTextFields that saved to the form model)
-    Object.keys(outgoingData).forEach(field => {
-      if (field.startsWith('___')) {
-        delete outgoingData[field];
-      }
-    });
-    // We're using the 'resources' data from state since we have onChange calls
-    // on those fields, See renderResourceSection()
-    outgoingData.resources = Object.values(this.state.resources);
-    return outgoingData;
-  }
-
-  onSubmit = (
-    data: Record<string, any>,
-    onSuccess: (response: Record<string, any>) => void,
-    onError: (error: any) => void
-  ) => {
-    const {docIntegration} = this.props;
-    addLoadingMessage(t('Saving changes\u2026'));
-    this.api.request(
-      docIntegration ? `/doc-integrations/${docIntegration.slug}/` : '/doc-integrations/',
-      {
+  const mutation = useMutation({
+    mutationFn: (data: DocIntegrationPayload) =>
+      fetchMutation<DocIntegration>({
+        url: docIntegration
+          ? getApiUrl('/doc-integrations/$docIntegrationIdOrSlug/', {
+              path: {docIntegrationIdOrSlug: docIntegration.slug},
+            })
+          : getApiUrl('/doc-integrations/'),
         method: docIntegration ? 'PUT' : 'POST',
-        data: this.prepareData(data),
-        success: response => {
-          clearIndicators();
-          onSuccess(response);
-        },
-        error: error => {
-          clearIndicators();
-          onError(error);
-        },
+        // PUT is not partial: an omitted is_draft defaults to true and unpublishes.
+        data: docIntegration ? {...data, is_draft: docIntegration.isDraft} : data,
+      }),
+    onSuccess: newDocIntegration => {
+      propsOnSubmit?.(newDocIntegration);
+      if (docIntegration) {
+        closeModal();
+      } else {
+        navigate(`/_admin/doc-integrations/${newDocIntegration.slug}/`);
       }
-    );
+    },
+    onError: error => {
+      if (
+        error instanceof RequestError &&
+        setFieldErrors(form, requestErrorToFieldErrors(error, form.state.values))
+      ) {
+        return;
+      }
+      toast.error(getRequestErrorUserMessage(error, 'Unknown error while saving'));
+    },
+  });
+
+  const defaultValues: z.input<typeof schema> = {
+    name: docIntegration?.name ?? '',
+    author: docIntegration?.author ?? '',
+    description: docIntegration?.description ?? '',
+    url: docIntegration?.url ?? '',
+    resources: docIntegration ? (docIntegration.resources ?? []) : [EMPTY_RESOURCE],
+    popularity: docIntegration?.popularity ?? null,
+    features: docIntegration?.features?.map(({featureId}) => featureId) ?? [],
   };
 
-  render() {
-    const {Body, Header, docIntegration, onSubmit, closeModal} = this.props;
-    return (
-      <Fragment>
-        <Header closeButton>
-          {docIntegration ? (
-            <Fragment>
-              Edit <b>{docIntegration.name}</b>
-            </Fragment>
-          ) : (
-            'Add New Doc Integration'
-          )}
-        </Header>
-        <Body>
-          <Form
-            onSubmit={this.onSubmit}
-            onSubmitSuccess={(newDocIntegration: DocIntegration) => {
-              if (onSubmit) {
-                onSubmit(newDocIntegration);
-              }
-              if (docIntegration) {
-                closeModal();
-              } else {
-                browserHistory.push(
-                  `/_admin/doc-integrations/${newDocIntegration.slug}/`
-                );
-              }
-            }}
-            initialData={this.getInitialData()}
-            submitLabel={docIntegration ? 'Update' : 'Create'}
-          >
-            <TextField
-              {...fieldProps}
-              name="name"
-              label="Name"
-              placeholder={docIntegration ? docIntegration.name : 'Meow meow'}
-              help="The name of the document integration."
-              minLength={5}
-              required
-            />
-            <TextField
-              {...fieldProps}
-              name="author"
-              label="Author"
-              placeholder={docIntegration ? docIntegration.author : 'Hellboy'}
-              help="Who maintains this integration?"
-              required
-            />
-            <TextareaField
-              {...fieldProps}
-              name="description"
-              label="Description"
-              placeholder={
-                docIntegration ? docIntegration.description : 'A cool cool integration.'
-              }
-              help="What does this integration do?"
-            />
-            <TextField
-              {...fieldProps}
-              name="url"
-              label="URL"
-              placeholder={docIntegration ? docIntegration.url : 'https://www.meow.com'}
-              help="The link to the installation document."
-              required
-            />
-            {this.renderResourceSection()}
-            <NumberField
-              {...fieldProps}
-              name="popularity"
-              label="Popularity"
-              placeholder={docIntegration ? docIntegration.popularity : 8}
-              help="Higher values will be more prominent on the integration directory."
-              required
-            />
-            <SelectField
-              {...fieldProps}
-              multiple
-              name="features"
-              label="Features"
-              help="What features does this integration have?"
-              choices={this.getFeatures()}
-              required
-            />
-            {docIntegration && (
-              <AvatarChooser
-                type="docIntegration"
-                allowGravatar={false}
-                allowLetter={false}
-                endpoint={`/doc-integrations/${docIntegration.slug}/avatar/`}
-                model={docIntegration.avatar ? docIntegration : {}}
-                onSave={() => {}}
-                title="Logo"
-                help={"The company's logo"}
-              />
-            )}
-          </Form>
-        </Body>
-      </Fragment>
-    );
+  const form = useScrapsForm({
+    ...defaultFormOptions,
+    defaultValues,
+    validators: {onDynamic: schema},
+    onSubmit: ({value}) => mutation.mutateAsync(schema.parse(value)).catch(() => {}),
+  });
+
+  if (isPending) {
+    return <Spinner />;
   }
+
+  if (isError) {
+    return <LoadingError onRetry={refetch} />;
+  }
+
+  const featureOptions = features.map(({featureId, featureGate}) => ({
+    value: featureId,
+    label: featureGate.replace(/(^integrations-)/, ''),
+  }));
+
+  return (
+    <form.AppForm form={form}>
+      <Header closeButton>
+        <Heading as="h2">
+          {docIntegration ? `Edit ${docIntegration.name}` : 'Add New Doc Integration'}
+        </Heading>
+      </Header>
+      <Body>
+        <Stack gap="xl">
+          <form.AppField name="name">
+            {field => (
+              <field.Layout.Stack
+                label="Name"
+                hintText="The name of the document integration."
+                required
+              >
+                <field.Input
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                  placeholder={docIntegration ? docIntegration.name : 'Meow meow'}
+                />
+              </field.Layout.Stack>
+            )}
+          </form.AppField>
+          <form.AppField name="author">
+            {field => (
+              <field.Layout.Stack
+                label="Author"
+                hintText="Who maintains this integration?"
+                required
+              >
+                <field.Input
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                  placeholder={docIntegration ? docIntegration.author : 'Hellboy'}
+                />
+              </field.Layout.Stack>
+            )}
+          </form.AppField>
+          <form.AppField name="description">
+            {field => (
+              <field.Layout.Stack
+                label="Description"
+                hintText="What does this integration do?"
+                required
+              >
+                <field.TextArea
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                  placeholder={
+                    docIntegration
+                      ? docIntegration.description
+                      : 'A cool cool integration.'
+                  }
+                />
+              </field.Layout.Stack>
+            )}
+          </form.AppField>
+          <form.AppField name="url">
+            {field => (
+              <field.Layout.Stack
+                label="URL"
+                hintText="The link to the installation document."
+                required
+              >
+                <field.Input
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                  placeholder={
+                    docIntegration ? docIntegration.url : 'https://www.meow.com'
+                  }
+                />
+              </field.Layout.Stack>
+            )}
+          </form.AppField>
+          <form.AppField name="resources" mode="array">
+            {resourcesField => (
+              <Stack gap="0" align="start">
+                {resourcesField.state.value.map((_, i) => (
+                  <Container key={i} width="100%">
+                    <form.FieldGroup
+                      hasButtons
+                      title={
+                        <Fragment>
+                          Resource link
+                          <Button
+                            variant="transparent"
+                            icon={<IconDelete />}
+                            size="zero"
+                            onClick={() => resourcesField.removeValue(i)}
+                            aria-label="Remove resource link"
+                          />
+                        </Fragment>
+                      }
+                    >
+                      <form.AppField name={`resources[${i}].title`}>
+                        {field => (
+                          <field.Layout.Stack
+                            label="Resource Title"
+                            hintText="The title of the resource."
+                            required
+                          >
+                            <field.Input
+                              value={field.state.value}
+                              onChange={field.handleChange}
+                              placeholder="Report Issue"
+                            />
+                          </field.Layout.Stack>
+                        )}
+                      </form.AppField>
+                      <form.AppField name={`resources[${i}].url`}>
+                        {field => (
+                          <field.Layout.Stack
+                            label="Resource URL"
+                            hintText="A link to the resource."
+                            required
+                          >
+                            <field.Input
+                              value={field.state.value}
+                              onChange={field.handleChange}
+                              placeholder="https://www.meow.com/report-issue/"
+                            />
+                          </field.Layout.Stack>
+                        )}
+                      </form.AppField>
+                    </form.FieldGroup>
+                  </Container>
+                ))}
+                <Button
+                  variant="link"
+                  onClick={() => resourcesField.pushValue(EMPTY_RESOURCE)}
+                  icon={<IconAdd size="xs" />}
+                >
+                  Add a resource link (e.g. docs, source code, feedback forms)
+                </Button>
+              </Stack>
+            )}
+          </form.AppField>
+          <form.AppField name="popularity">
+            {field => (
+              <field.Layout.Stack
+                label="Popularity"
+                hintText="Higher values will be more prominent on the integration directory."
+                required
+              >
+                <field.Number
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                  min={0}
+                  max={32767}
+                  placeholder={docIntegration ? String(docIntegration.popularity) : '8'}
+                />
+              </field.Layout.Stack>
+            )}
+          </form.AppField>
+          <form.AppField name="features">
+            {field => (
+              <field.Layout.Stack
+                label="Features"
+                hintText="What features does this integration have?"
+                required
+              >
+                <field.Select
+                  multiple
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                  options={featureOptions}
+                />
+              </field.Layout.Stack>
+            )}
+          </form.AppField>
+          {docIntegration && (
+            <AvatarChooser
+              type="docIntegration"
+              supportedTypes={['upload']}
+              endpoint={`/doc-integrations/${docIntegration.slug}/avatar/`}
+              model={docIntegration}
+              onSave={() => {}}
+              title="Logo"
+              help="The company's logo"
+            />
+          )}
+        </Stack>
+      </Body>
+      <Footer>
+        <Flex gap="md" justify="end">
+          <Button onClick={closeModal}>Cancel</Button>
+          <form.SubmitButton>{docIntegration ? 'Update' : 'Create'}</form.SubmitButton>
+        </Flex>
+      </Footer>
+    </form.AppForm>
+  );
 }
-
-const AddButton = styled(Button)`
-  margin-bottom: ${space(2)};
-`;
-
-const RemoveButton = styled(Button)`
-  margin-top: ${space(4)};
-`;
-
-const ResourceContainer = styled('div')`
-  display: flex;
-  gap: ${space(2)};
-`;
-
-const ResourceTextField = styled(TextField)`
-  flex: 1;
-`;
-
-export default DocIntegrationModal;

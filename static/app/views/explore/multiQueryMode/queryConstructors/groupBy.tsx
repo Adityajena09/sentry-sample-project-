@@ -1,41 +1,37 @@
-import {useMemo} from 'react';
 import styled from '@emotion/styled';
 
-import {CompactSelect, type SelectOption} from 'sentry/components/core/compactSelect';
-import {Tooltip} from 'sentry/components/tooltip';
+import {CompactSelect} from '@sentry/scraps/compactSelect';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
 import {t} from 'sentry/locale';
-import {useSpanTags} from 'sentry/views/explore/contexts/spanTagsContext';
+import {useGroupByFields} from 'sentry/views/explore/hooks/useGroupByFields';
+import {useSpanItemAttributes} from 'sentry/views/explore/hooks/useTraceItemAttributes';
 import {
-  type ReadableExploreQueryParts,
   useUpdateQueryAtIndex,
+  type ReadableExploreQueryParts,
 } from 'sentry/views/explore/multiQueryMode/locationUtils';
-import {
-  Section,
-  SectionHeader,
-  SectionLabel,
-} from 'sentry/views/explore/multiQueryMode/queryConstructors/styles';
+import {TraceItemDataset} from 'sentry/views/explore/types';
+import {sortSearchedAttributes} from 'sentry/views/explore/utils/sortSearchedAttributes';
+
+import {Section, SectionHeader, SectionLabel} from './styles';
 
 type Props = {index: number; query: ReadableExploreQueryParts};
 
 export function GroupBySection({query, index}: Props) {
-  const {tags} = useSpanTags();
+  const {attributes: numberTags} = useSpanItemAttributes({}, 'number');
+  const {attributes: stringTags} = useSpanItemAttributes({}, 'string');
+  const {attributes: booleanTags} = useSpanItemAttributes({}, 'boolean');
 
   const updateGroupBys = useUpdateQueryAtIndex(index);
 
-  const enabledOptions: Array<SelectOption<string>> = useMemo(() => {
-    const potentialOptions = Object.keys(tags).filter(key => key !== 'id');
-    potentialOptions.sort((a, b) => {
-      if (query.groupBys.includes(a) === query.groupBys.includes(b)) {
-        return a.localeCompare(b);
-      }
-      if (query.groupBys.includes(a)) {
-        return -1;
-      }
-      return 1;
-    });
-
-    return potentialOptions.map(key => ({label: key, value: key, textValue: key}));
-  }, [tags, query.groupBys]);
+  const enabledOptions = useGroupByFields({
+    groupBys: [],
+    numberTags,
+    stringTags,
+    booleanTags,
+    traceItemType: TraceItemDataset.SPANS,
+    hideEmptyOption: true,
+  });
 
   return (
     <Section data-test-id={`section-group-by-${index}`}>
@@ -53,7 +49,16 @@ export function GroupBySection({query, index}: Props) {
         options={enabledOptions}
         value={query.groupBys}
         clearable
-        searchable
+        search={{
+          highlight: true,
+          filter: (option, searchText) => {
+            return sortSearchedAttributes({
+              fieldDefinitionType: TraceItemDataset.SPANS,
+              option,
+              searchText,
+            });
+          },
+        }}
         onChange={options =>
           updateGroupBys({groupBys: options.map(value => value.value.toString())})
         }

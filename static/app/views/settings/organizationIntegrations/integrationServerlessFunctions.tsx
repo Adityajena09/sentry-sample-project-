@@ -1,25 +1,25 @@
 import {Fragment, useEffect} from 'react';
-import styled from '@emotion/styled';
+import {useQuery, useQueryClient} from '@tanstack/react-query';
 
-import {Alert} from 'sentry/components/core/alert';
-import Panel from 'sentry/components/panels/panel';
-import PanelBody from 'sentry/components/panels/panelBody';
-import PanelHeader from 'sentry/components/panels/panelHeader';
+import {Alert} from '@sentry/scraps/alert';
+import {Table, type TableColumnConfig} from '@sentry/scraps/table';
+
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {
   OrganizationIntegration,
   ServerlessFunction,
 } from 'sentry/types/integrations';
 import {trackAnalytics} from 'sentry/utils/analytics';
-import {
-  type ApiQueryKey,
-  setApiQueryData,
-  useApiQuery,
-  useQueryClient,
-} from 'sentry/utils/queryClient';
-import useOrganization from 'sentry/utils/useOrganization';
-import {IntegrationServerlessRow} from 'sentry/views/settings/organizationIntegrations/integrationServerlessRow';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {useOrganization} from 'sentry/utils/useOrganization';
+
+import {IntegrationServerlessRow} from './integrationServerlessRow';
+
+const COLUMNS: TableColumnConfig[] = [
+  {key: 'name', width: 'minmax(200px, 2fr)'},
+  {key: 'layerStatus', width: 'minmax(max-content, 1fr)'},
+  {key: 'enabled', width: 'minmax(max-content, 0.5fr)'},
+];
 
 export function IntegrationServerlessFunctions({
   integration,
@@ -28,13 +28,20 @@ export function IntegrationServerlessFunctions({
 }) {
   const organization = useOrganization();
   const queryClient = useQueryClient();
-  const queryKey: ApiQueryKey = [
-    `/organizations/${organization.slug}/integrations/${integration.id}/serverless-functions/`,
-  ];
-  const {data: serverlessFunctions = [], isSuccess} = useApiQuery<ServerlessFunction[]>(
-    queryKey,
-    {staleTime: 0}
+  const queryOptions = apiOptions.as<ServerlessFunction[]>()(
+    '/organizations/$organizationIdOrSlug/integrations/$integrationId/serverless-functions/',
+    {
+      path: {organizationIdOrSlug: organization.slug, integrationId: integration.id},
+      staleTime: 0,
+    }
   );
+  const {
+    data: serverlessFunctions = [],
+    isError,
+    isPending,
+    isSuccess,
+    refetch,
+  } = useQuery(queryOptions);
 
   useEffect(() => {
     if (isSuccess) {
@@ -45,79 +52,66 @@ export function IntegrationServerlessFunctions({
         organization,
       });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps, react/exhaustive-effect-dependencies
   }, [isSuccess]);
 
   return (
     <Fragment>
       <Alert.Container>
-        <Alert type="info">
+        <Alert variant="info" showIcon={false}>
           {t(
-            'Manage your AWS Lambda functions below. Only Node and Python runtimes are currently supported.'
+            'Manage your AWS Lambda Event Functions below. Only Node and Python runtimes are currently supported.'
           )}
         </Alert>
       </Alert.Container>
-      <Panel>
-        <StyledPanelHeader disablePadding hasButtons>
-          <NameHeader>{t('Name')}</NameHeader>
-          <LayerStatusWrapper>{t('Layer Status')}</LayerStatusWrapper>
-          <EnableHeader>{t('Enabled')}</EnableHeader>
-        </StyledPanelHeader>
-        <StyledPanelBody>
-          {serverlessFunctions.map((serverlessFn, i) => (
+      <Table
+        aria-label={t('Serverless Functions')}
+        columns={COLUMNS}
+        scrollable
+        header={
+          <Table.HeaderRow>
+            <Table.HeaderCell>{t('Name')}</Table.HeaderCell>
+            <Table.HeaderCell>{t('Layer Status')}</Table.HeaderCell>
+            <Table.HeaderCell>{t('Enabled')}</Table.HeaderCell>
+          </Table.HeaderRow>
+        }
+      >
+        {isPending ? (
+          <Table.Loading />
+        ) : isError ? (
+          <Table.Error
+            message={t('Error loading serverless functions')}
+            onRetry={refetch}
+          />
+        ) : serverlessFunctions.length === 0 ? (
+          <Table.Empty>{t('No serverless functions found')}</Table.Empty>
+        ) : (
+          serverlessFunctions.map((serverlessFn, i) => (
             <IntegrationServerlessRow
               key={serverlessFn.name}
               serverlessFunction={serverlessFn}
               integration={integration}
               onUpdate={(update: Partial<ServerlessFunction>) => {
-                setApiQueryData<ServerlessFunction[]>(
-                  queryClient,
-                  queryKey,
-                  existingServerlessFunctions => {
-                    if (!existingServerlessFunctions) {
-                      return undefined;
-                    }
-                    const newServerlessFunctions = [...existingServerlessFunctions];
-                    const updatedFunction = {
-                      ...newServerlessFunctions[i]!,
-                      ...update,
-                    };
-                    newServerlessFunctions[i] = updatedFunction;
-                    return newServerlessFunctions;
+                queryClient.setQueryData(queryOptions.queryKey, previous => {
+                  const existingServerlessFunctions = previous?.json;
+
+                  if (!existingServerlessFunctions) {
+                    return previous;
                   }
-                );
+                  const newServerlessFunctions = [...existingServerlessFunctions];
+                  const updatedFunction = {...newServerlessFunctions[i]!, ...update};
+                  newServerlessFunctions[i] = updatedFunction;
+                  return {
+                    ...previous,
+                    headers: previous?.headers ?? {},
+                    json: newServerlessFunctions,
+                  };
+                });
               }}
             />
-          ))}
-        </StyledPanelBody>
-      </Panel>
+          ))
+        )}
+      </Table>
     </Fragment>
   );
 }
-
-const StyledPanelHeader = styled(PanelHeader)`
-  padding: ${space(2)};
-  display: grid;
-  grid-column-gap: ${space(1)};
-  align-items: center;
-  grid-template-columns: 2fr 1fr 0.5fr;
-  grid-template-areas: 'function-name layer-status enable-switch';
-`;
-
-const HeaderText = styled('div')`
-  flex: 1;
-`;
-
-const StyledPanelBody = styled(PanelBody)``;
-
-const NameHeader = styled(HeaderText)`
-  grid-area: function-name;
-`;
-
-const LayerStatusWrapper = styled(HeaderText)`
-  grid-area: layer-status;
-`;
-
-const EnableHeader = styled(HeaderText)`
-  grid-area: enable-switch;
-`;

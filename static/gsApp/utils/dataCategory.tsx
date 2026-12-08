@@ -1,76 +1,58 @@
 import upperFirst from 'lodash/upperFirst';
 
-import {DataCategory} from 'sentry/types/core';
-import type {Organization} from 'sentry/types/organization';
-import oxfordizeArray from 'sentry/utils/oxfordizeArray';
+import {DATA_CATEGORY_INFO} from 'sentry/constants';
+import {t} from 'sentry/locale';
+import {DataCategory, DataCategoryExact} from 'sentry/types/core';
+import {oxfordizeArray} from 'sentry/utils/oxfordizeArray';
+import {toTitleCase} from 'sentry/utils/string/toTitleCase';
 
+import {
+  BILLED_DATA_CATEGORY_INFO,
+  MILLISECONDS_IN_HOUR,
+  UNLIMITED_RESERVED,
+} from 'getsentry/constants';
 import type {
+  BilledDataCategoryInfo,
   BillingMetricHistory,
+  PendingReservedBudget,
   Plan,
   RecurringCredit,
+  ReservedBudget,
+  ReservedBudgetCategory,
   Subscription,
 } from 'getsentry/types';
-import {CreditType} from 'getsentry/types';
-import titleCase from 'getsentry/utils/titleCase';
 
-export const GIFT_CATEGORIES: string[] = [
-  DataCategory.ERRORS,
-  DataCategory.TRANSACTIONS,
-  DataCategory.REPLAYS,
-  DataCategory.ATTACHMENTS,
-  DataCategory.MONITOR_SEATS,
-  DataCategory.SPANS,
-  DataCategory.SPANS_INDEXED,
-  DataCategory.PROFILE_DURATION,
-  DataCategory.PROFILE_DURATION_UI,
-  DataCategory.UPTIME,
-];
-
-const DATA_CATEGORY_FEATURES: {[key: string]: string | null} = {
-  [DataCategory.ERRORS]: null, // All plans have access to errors
-  [DataCategory.TRANSACTIONS]: 'performance-view',
-  [DataCategory.REPLAYS]: 'session-replay',
-  [DataCategory.ATTACHMENTS]: 'event-attachments',
-  [DataCategory.MONITOR_SEATS]: 'monitor-seat-billing',
-  [DataCategory.SPANS]: 'spans-usage-tracking',
-  [DataCategory.UPTIME]: 'uptime',
-};
-
-const CREDIT_TYPE_TO_DATA_CATEGORY = {
-  [CreditType.ERROR]: DataCategory.ERRORS,
-  [CreditType.TRANSACTION]: DataCategory.TRANSACTIONS,
-  [CreditType.SPAN]: DataCategory.SPANS,
-  [CreditType.PROFILE_DURATION]: DataCategory.PROFILE_DURATION,
-  [CreditType.PROFILE_DURATION_UI]: DataCategory.PROFILE_DURATION_UI,
-  [CreditType.ATTACHMENT]: DataCategory.ATTACHMENTS,
-  [CreditType.REPLAY]: DataCategory.REPLAYS,
-  [CreditType.MONITOR_SEAT]: DataCategory.MONITOR_SEATS,
-  [CreditType.UPTIME]: DataCategory.UPTIME,
-};
-
-export const SINGULAR_DATA_CATEGORY = {
-  default: 'default',
-  errors: 'error',
-  transactions: 'transaction',
-  profiles: 'profile',
-  attachments: 'attachment',
-  replays: 'replay',
-  monitorSeats: 'monitorSeat',
-  spans: 'span',
-  uptime: 'uptime',
-};
+/**
+ * Returns the data category info defined in DATA_CATEGORY_INFO for the given category,
+ * with billing context defined in BILLED_DATA_CATEGORY_INFO.
+ *
+ * Returns null for categories not defined in DATA_CATEGORY_INFO.
+ */
+export function getCategoryInfoFromPlural(
+  category: DataCategory
+): BilledDataCategoryInfo | null {
+  const info = Object.values(BILLED_DATA_CATEGORY_INFO).find(c => c.plural === category);
+  if (!info) {
+    return null;
+  }
+  return info;
+}
 
 /**
  *
  * Get the data category for a recurring credit type
  */
-export function getCreditDataCategory(credit: RecurringCredit) {
-  // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-  return CREDIT_TYPE_TO_DATA_CATEGORY[credit.type];
+export function getCreditDataCategory(credit: RecurringCredit): DataCategory | null {
+  const category =
+    DATA_CATEGORY_INFO[credit.type as string as DataCategoryExact]?.plural || null;
+  if (!category) {
+    return null;
+  }
+  return category;
 }
 
 type CategoryNameProps = {
-  category: string;
+  category: DataCategory;
   capitalize?: boolean;
   hadCustomDynamicSampling?: boolean;
   plan?: Plan;
@@ -87,16 +69,15 @@ export function getPlanCategoryName({
   capitalize = true,
   title = false,
 }: CategoryNameProps) {
-  // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
   const displayNames = plan?.categoryDisplayNames?.[category];
   const categoryName =
     category === DataCategory.SPANS && hadCustomDynamicSampling
-      ? 'accepted spans'
+      ? t('accepted spans')
       : displayNames
         ? displayNames.plural
-        : category;
+        : (getCategoryInfoFromPlural(category)?.titleName?.toLowerCase() ?? category);
   return title
-    ? titleCase(categoryName)
+    ? toTitleCase(categoryName, {allowInnerUpperCase: true})
     : capitalize
       ? upperFirst(categoryName)
       : categoryName;
@@ -112,19 +93,63 @@ export function getSingularCategoryName({
   capitalize = true,
   title = false,
 }: CategoryNameProps) {
-  // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
   const displayNames = plan?.categoryDisplayNames?.[category];
   const categoryName =
     category === DataCategory.SPANS && hadCustomDynamicSampling
-      ? 'accepted span'
+      ? t('accepted span')
       : displayNames
         ? displayNames.singular
-        : category.substring(0, category.length - 1);
+        : (getCategoryInfoFromPlural(category)?.displayName ??
+          category.substring(0, category.length - 1));
   return title
-    ? titleCase(categoryName)
+    ? toTitleCase(categoryName, {allowInnerUpperCase: true})
     : capitalize
       ? upperFirst(categoryName)
       : categoryName;
+}
+
+/**
+ * Get the ReservedBudgetCategory from a list of categories and a plan,
+ * if it exists.
+ */
+export function getReservedBudgetCategoryFromCategories(
+  plan: Plan,
+  categories: DataCategory[]
+): ReservedBudgetCategory | null {
+  return (
+    Object.values(plan?.availableReservedBudgetTypes ?? {}).find(
+      budgetInfo =>
+        categories.length === budgetInfo.dataCategories.length &&
+        categories.every(category => budgetInfo.dataCategories.includes(category))
+    ) ?? null
+  );
+}
+
+/**
+ * Whether a category belongs to a reserved budget available on the plan (e.g.
+ * Seer's seerAutofix/seerScanner). Such categories are configured through their
+ * reserved budget rather than a per-category reserved-volume slider, so they are
+ * excluded from the checkout volume sliders.
+ */
+export function isReservedBudgetCategory(category: DataCategory, plan: Plan): boolean {
+  return Object.values(plan?.availableReservedBudgetTypes ?? {}).some(budgetInfo =>
+    budgetInfo.dataCategories.includes(category)
+  );
+}
+
+/**
+ * Whether a category is reservable in checkout — i.e. it has a real reserved
+ * tier (its first reserved bucket is a non-zero or unlimited amount, rather than
+ * a PAYG-only 0) and isn't billed through a reserved budget. Mirrors the
+ * server's is_checkout_category, and is the set shown in the admin reserved
+ * volume controls. Categories whose only reserved option is 0 (e.g. continuous
+ * profiling, Seer users) are excluded.
+ */
+export function isCheckoutCategory(category: DataCategory, plan: Plan): boolean {
+  return (
+    (plan.planCategories[category]?.[0]?.events ?? 0) !== 0 &&
+    !isReservedBudgetCategory(category, plan)
+  );
 }
 
 /**
@@ -132,27 +157,54 @@ export function getSingularCategoryName({
  */
 export function getReservedBudgetDisplayName({
   plan,
-  categories,
-  hadCustomDynamicSampling = false,
+  hadCustomDynamicSampling,
+  reservedBudget = null,
+  pendingReservedBudget = null,
   shouldTitleCase = false,
-}: Omit<CategoryNameProps, 'category' | 'capitalize'> & {
-  categories: string[];
+  capitalize = false,
+}: Omit<CategoryNameProps, 'category'> & {
+  pendingReservedBudget?: PendingReservedBudget | null;
+  reservedBudget?: ReservedBudget | null;
   shouldTitleCase?: boolean;
 }) {
-  return oxfordizeArray(
-    categories
-      .map(category => {
-        const name = getPlanCategoryName({
-          plan,
-          category,
-          hadCustomDynamicSampling,
-          capitalize: false,
-        });
-        return shouldTitleCase ? titleCase(name) : name;
-      })
-      .sort()
-  );
+  const categoryList =
+    reservedBudget?.dataCategories ??
+    (Object.keys(pendingReservedBudget?.categories ?? {}) as DataCategory[]);
+  const name =
+    reservedBudget?.name ??
+    (plan ? getReservedBudgetCategoryFromCategories(plan, categoryList)?.name : '');
+
+  if (name) {
+    return shouldTitleCase
+      ? toTitleCase(name, {allowInnerUpperCase: true})
+      : capitalize
+        ? upperFirst(name)
+        : name;
+  }
+
+  const formattedCategories = categoryList
+    .map(category => {
+      const categoryName = getPlanCategoryName({
+        plan,
+        category,
+        hadCustomDynamicSampling,
+        capitalize: false,
+      });
+      return shouldTitleCase
+        ? toTitleCase(categoryName, {allowInnerUpperCase: true})
+        : categoryName;
+    })
+    .sort((a, b) => {
+      return a.localeCompare(b);
+    });
+
+  if (capitalize) {
+    formattedCategories[0] = upperFirst(formattedCategories[0]);
+  }
+
+  return oxfordizeArray(formattedCategories) + (shouldTitleCase ? ' Budget' : ' budget');
 }
+
 /**
  * Get a string of display names.
  *
@@ -162,17 +214,25 @@ export function listDisplayNames({
   plan,
   categories,
   hadCustomDynamicSampling = false,
+  shouldTitleCase = false,
 }: {
-  categories: string[];
+  categories: DataCategory[];
   plan: Plan;
   hadCustomDynamicSampling?: boolean;
+  shouldTitleCase?: boolean;
 }) {
   const categoryNames = categories
     .filter(
-      category => category !== DataCategory.SPANS_INDEXED || hadCustomDynamicSampling // filter out stored spans if no DS
+      category => category !== DataCategory.SPANS_INDEXED || hadCustomDynamicSampling
     )
     .map(category =>
-      getPlanCategoryName({plan, category, capitalize: false, hadCustomDynamicSampling})
+      getPlanCategoryName({
+        plan,
+        category,
+        capitalize: false,
+        hadCustomDynamicSampling,
+        title: shouldTitleCase,
+      })
     );
   return oxfordizeArray(categoryNames);
 }
@@ -180,57 +240,41 @@ export function listDisplayNames({
 /**
  * Sort data categories in order.
  */
-export function sortCategories(categories?: {
-  [key: string]: BillingMetricHistory;
-}): BillingMetricHistory[] {
+export function sortCategories(
+  categories?: Record<string, BillingMetricHistory>
+): BillingMetricHistory[] {
   return Object.values(categories || {}).sort((a, b) => (a.order > b.order ? 1 : -1));
 }
 
-export function sortCategoriesWithKeys(categories?: {
-  [key: string]: BillingMetricHistory;
-}): Array<[string, BillingMetricHistory]> {
+export function sortCategoriesWithKeys(
+  categories?: Record<string, BillingMetricHistory>
+): Array<[string, BillingMetricHistory]> {
   return Object.entries(categories || {}).sort((a, b) =>
     a[1].order > b[1].order ? 1 : -1
   );
-}
-
-/**
- * Whether the subscription plan includes a data category.
- */
-function hasCategory(subscription: Subscription, category: string) {
-  return hasPlanCategory(subscription.planDetails, category);
-}
-
-function hasPlanCategory(plan: Plan, category: string) {
-  return plan.categories.includes(category);
-}
-
-/**
- * Whether an organization has access to a data category.
- *
- * NOTE: Includes accounts that have free access to a data category through
- * custom feature handlers and plan trial. Used for usage UI.
- */
-export function hasCategoryFeature(
-  category: string,
-  subscription: Subscription,
-  organization: Organization
-) {
-  if (hasCategory(subscription, category)) {
-    return true;
-  }
-
-  const feature = DATA_CATEGORY_FEATURES[category];
-  if (typeof feature === 'undefined') {
-    return false;
-  }
-  return feature ? organization.features.includes(feature) : true;
 }
 
 export function isContinuousProfiling(category: DataCategory | string) {
   return (
     category === DataCategory.PROFILE_DURATION ||
     category === DataCategory.PROFILE_DURATION_UI
+  );
+}
+
+export function isByteCategory(category: DataCategory | string) {
+  return (
+    category === DataCategory.ATTACHMENTS ||
+    category === DataCategory.LOG_BYTE ||
+    category === DataCategory.TRACE_METRIC_BYTE
+  );
+}
+
+/**
+ * Whether the category is an emerge category (size analysis or build distribution).
+ */
+export function isEmergeCategory(category: DataCategory | string) {
+  return (
+    category === DataCategory.SIZE_ANALYSIS || category === DataCategory.INSTALLABLE_BUILD
   );
 }
 
@@ -242,4 +286,76 @@ export function getChunkCategoryFromDuration(category: DataCategory) {
     return DataCategory.PROFILE_CHUNKS_UI;
   }
   return '';
+}
+
+function formatWithHours(
+  quantityInMilliseconds: number,
+  formattedHours: string,
+  options: Pick<CategoryNameProps, 'title'>
+) {
+  const quantityInHours =
+    quantityInMilliseconds === UNLIMITED_RESERVED
+      ? quantityInMilliseconds
+      : quantityInMilliseconds / MILLISECONDS_IN_HOUR;
+  if (quantityInHours === 1) {
+    return `${formattedHours} ${options.title ? t('Hour') : t('hour')}`;
+  }
+  return `${formattedHours} ${options.title ? t('Hours') : t('hours')}`;
+}
+
+/**
+ * Format category usage or reserved quantity with the appropriate display name.
+ */
+export function formatCategoryQuantityWithDisplayName({
+  dataCategory,
+  quantity,
+  formattedQuantity,
+  subscription,
+  options,
+}: {
+  dataCategory: DataCategory;
+  formattedQuantity: string;
+  options: Omit<CategoryNameProps, 'category'>;
+  quantity: number;
+  subscription: Subscription;
+}) {
+  if (isContinuousProfiling(dataCategory)) {
+    return formatWithHours(quantity, formattedQuantity, options);
+  }
+  const plan = subscription.planDetails;
+  if (quantity === 1) {
+    const displayName = getSingularCategoryName({
+      plan,
+      category: dataCategory,
+      capitalize: options.capitalize,
+      title: options.title,
+      hadCustomDynamicSampling: options.hadCustomDynamicSampling,
+    });
+    return `${formattedQuantity} ${displayName}`;
+  }
+
+  const displayName = getPlanCategoryName({
+    plan,
+    category: dataCategory,
+    capitalize: options.capitalize,
+    title: options.title,
+    hadCustomDynamicSampling: options.hadCustomDynamicSampling,
+  });
+  return `${formattedQuantity} ${displayName}`;
+}
+
+/**
+ * Calculate the accumulated variable spend for active contributors, in cents.
+ */
+export function calculateSeerUserSpend(metricHistory: BillingMetricHistory) {
+  const {category, usage, reserved, prepaid} = metricHistory;
+  if (category !== DataCategory.SEER_USER) {
+    return 0;
+  }
+  if (reserved !== 0) {
+    // if they have reserved or unlimited seats, we assume there is no variable spend
+    return 0;
+  }
+  // TODO(seer): serialize pricing info
+  return Math.max(0, usage - prepaid) * 40_00;
 }

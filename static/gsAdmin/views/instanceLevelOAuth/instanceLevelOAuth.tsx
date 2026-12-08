@@ -1,27 +1,31 @@
-import {openModal} from 'sentry/actionCreators/modal';
-import {Button} from 'sentry/components/core/button';
-import Link from 'sentry/components/links/link';
-import {getFormattedDate} from 'sentry/utils/dates';
+import {Button} from '@sentry/scraps/button';
+import {DateTime} from '@sentry/scraps/dateTime';
+import {Link} from '@sentry/scraps/link';
+import {useModal} from '@sentry/scraps/modal';
+import {Table} from '@sentry/scraps/table';
 
-import PageHeader from 'admin/components/pageHeader';
-import ResultGrid from 'admin/components/resultGrid';
-import NewInstanceLevelOAuthClient from 'admin/views/instanceLevelOAuth/components/newInstanceLevelOAuthClient';
+import {ResultGrid} from 'sentry/components/resultGrid';
+
+import {PageHeader} from 'admin/components/pageHeader';
+import {NewInstanceLevelOAuthClient} from 'admin/views/instanceLevelOAuth/components/newInstanceLevelOAuthClient';
 
 const getRow = (row: any) => [
-  <td key="name">
+  <Table.RowCell key="name">
     <strong>
       <Link to={`/_admin/instance-level-oauth/${row.clientID}/`}>{row.name}</Link>
     </strong>
-  </td>,
-  <td key="id" style={{textAlign: 'center'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="id" justify="center">
     {row.clientID}
-  </td>,
-  <td key="created" style={{textAlign: 'right'}}>
-    {getFormattedDate(row.dateAdded, 'MMM Do YYYY')}
-  </td>,
+  </Table.RowCell>,
+  <Table.RowCell key="created" justify="end">
+    <DateTime date={row.dateAdded} mode="date" year="always" />
+  </Table.RowCell>,
 ];
 
-function InstanceLevelOAuth() {
+export function InstanceLevelOAuth() {
+  const {openModal} = useModal();
+
   return (
     <div>
       <PageHeader title="Instance Level OAuth Clients">
@@ -35,15 +39,10 @@ function InstanceLevelOAuth() {
         inPanel
         path="/_admin/instance-level-oauth/"
         endpoint="/_admin/instance-level-oauth/"
-        method="GET"
         columns={[
-          <th key="name">Name</th>,
-          <th key="id" style={{width: 500, textAlign: 'center'}}>
-            Client ID
-          </th>,
-          <th key="created" style={{width: 250, textAlign: 'right'}}>
-            Created
-          </th>,
+          {key: 'name', label: 'Name'},
+          {key: 'id', label: 'Client ID', width: 500, align: 'center'},
+          {key: 'created', label: 'Created', width: 250, align: 'right'},
         ]}
         columnsForRow={getRow}
         defaultSort="created"
@@ -51,5 +50,3 @@ function InstanceLevelOAuth() {
     </div>
   );
 }
-
-export default InstanceLevelOAuth;

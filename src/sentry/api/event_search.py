@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import bisect
 import functools
 import re
 from collections.abc import Callable, Generator, Mapping, Sequence
@@ -7,15 +8,17 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeIs, overload
 
+import re2
 from django.utils.functional import cached_property
 from parsimonious.exceptions import IncompleteParseError
 from parsimonious.grammar import Grammar
-from parsimonious.nodes import Node, NodeVisitor
+from parsimonious.nodes import Node, NodeVisitor, RegexNode
 
-from sentry.exceptions import IncompatibleMetricsQuery, InvalidSearchQuery
+from sentry.exceptions import IncompatibleMetricsQuery, InvalidSearchQuery, SearchQueryParseError
 from sentry.search.events.constants import (
     DURATION_UNITS,
     NOT_HAS_FILTER_ERROR_MESSAGE,
+    NUMERIC_FIELD_TYPES,
     OPERATOR_NEGATION_MAP,
     SEARCH_MAP,
     SEMVER_ALIAS,
@@ -23,6 +26,7 @@ from sentry.search.events.constants import (
     SIZE_UNITS,
     TAG_KEY_RE,
     TEAM_KEY_TRANSACTION_ALIAS,
+    WILDCARD_OPERATOR_MAP,
 )
 from sentry.search.events.fields import FIELD_ALIASES, FUNCTIONS
 from sentry.search.events.types import ParamsType, QueryBuilderConfig
@@ -75,8 +79,11 @@ filter = date_filter
        / aggregate_size_filter
        / aggregate_date_filter
        / aggregate_rel_date_filter
+       / has_in_filter
        / has_filter
        / is_filter
+       / regex_filter
+       / array_includes_filter
        / text_in_filter
        / text_filter
 
@@ -122,33 +129,47 @@ aggregate_date_filter = negation? aggregate_key sep operator? iso_8601_date_form
 # aggregate for relative dates
 aggregate_rel_date_filter = negation? aggregate_key sep operator? rel_date_format
 
+# has filter for not null type checks (single or comma-separated keys)
+has_in_filter = negation? &"has:" search_key sep has_in_list
+
 # has filter for not null type checks
-has_filter = negation? &"has:" search_key sep (search_key / search_value)
+has_filter = negation? &"has:" search_key sep has_item
 
 # is filter. Specific to issue search
-is_filter  = negation? &"is:" search_key sep search_value
+is_filter = negation? &"is:" search_key sep search_value
 
 # in filter key:[val1, val2]
-text_in_filter = negation? text_key sep text_in_list
+text_in_filter = negation? text_key sep wildcard_op? text_in_list
 
 # standard key:val filter
-text_filter = negation? text_key sep operator? search_value
+text_filter = negation? text_key sep wildcard_op? operator? search_value
 
-key                    = ~r"[a-zA-Z0-9_.-]+"
-quoted_key             = '"' ~r"[a-zA-Z0-9_.:-]+" '"'
-explicit_flag_key       = "flags" open_bracket search_key closed_bracket
-explicit_string_flag_key = "flags" open_bracket search_key spaces comma spaces "string" closed_bracket
-explicit_number_flag_key = "flags" open_bracket search_key spaces comma spaces "number" closed_bracket
-explicit_tag_key       = "tags" open_bracket search_key closed_bracket
-explicit_string_tag_key = "tags" open_bracket search_key spaces comma spaces "string" closed_bracket
-explicit_number_tag_key = "tags" open_bracket search_key spaces comma spaces "number" closed_bracket
-aggregate_key          = key open_paren spaces function_args? spaces closed_paren
-function_args          = aggregate_param (spaces comma spaces !comma aggregate_param?)*
-aggregate_param        = quoted_aggregate_param / raw_aggregate_param
-raw_aggregate_param    = ~r"[^()\t\n, \"]+"
-quoted_aggregate_param = '"' ('\\"' / ~r'[^\t\n\"]')* '"'
-search_key             = explicit_number_flag_key / explicit_number_tag_key / key / quoted_key
-text_key               = explicit_flag_key / explicit_string_flag_key / explicit_tag_key / explicit_string_tag_key / search_key
+key         = ~r"[a-zA-Z0-9_.-]+"
+escaped_key = ~r"[a-zA-Z0-9_.:-]+"
+quoted_key  = '"' escaped_key '"'
+
+# the quoted variant is here to for backwards compatibility,
+# and can be removed once we're sure it's no longer in use
+explicit_flag_key         = "flags" open_bracket escaped_key closed_bracket
+explicit_string_flag_key  = "flags" open_bracket escaped_key spaces comma spaces "string" closed_bracket
+explicit_number_flag_key  = "flags" open_bracket escaped_key spaces comma spaces "number" closed_bracket
+
+explicit_tag_key        = "tags" open_bracket escaped_key closed_bracket
+explicit_string_tag_key = "tags" open_bracket escaped_key spaces comma spaces "string" closed_bracket
+explicit_number_tag_key = "tags" open_bracket escaped_key spaces comma spaces "number" closed_bracket
+explicit_boolean_tag_key = "tags" open_bracket escaped_key spaces comma spaces "boolean" closed_bracket
+explicit_array_tag_key  = "tags" open_bracket escaped_key spaces comma spaces "array" closed_bracket
+
+aggregate_key                    = key open_paren spaces function_args? spaces closed_paren
+function_args                    = aggregate_param (spaces comma spaces !comma aggregate_param?)*
+aggregate_param                  = explicit_tag_key_aggregate_param / query_aggregate_param / quoted_aggregate_param / raw_aggregate_param
+query_aggregate_param            = "`" (quoted_value / ~r"[^`\"]+")* "`"
+raw_aggregate_param              = ~r"[^()\t\n, \"]+"
+quoted_aggregate_param           = '"' ('\\"' / ~r'[^\t\n\"]')* '"'
+explicit_tag_key_aggregate_param = explicit_tag_key / explicit_number_tag_key / explicit_string_tag_key / explicit_boolean_tag_key
+
+search_key             = explicit_number_flag_key / explicit_number_tag_key / explicit_boolean_tag_key / key / quoted_key
+text_key               = explicit_flag_key / explicit_string_flag_key / explicit_tag_key / explicit_string_tag_key / explicit_array_tag_key / search_key
 value                  = ~r"[^()\t\n ]*"
 quoted_value           = '"' ('\\"' / ~r'[^"]')* '"'
 in_value               = (&in_value_termination in_value_char)+
@@ -158,6 +179,29 @@ numeric_value          = "-"? numeric numeric_unit? &(end_value / comma / closed
 boolean_value          = ~r"(true|1|false|0)"i &end_value
 text_in_list           = open_bracket text_in_value (spaces comma spaces !comma text_in_value?)* closed_bracket &end_value
 numeric_in_list        = open_bracket numeric_value (spaces comma spaces !comma numeric_value?)* closed_bracket &end_value
+
+has_item               = text_key / search_value
+has_in_list            = open_bracket has_item (spaces comma spaces !comma has_item?)* closed_bracket &end_value
+
+# TODO: Wildcard will be special index syntax for array.
+array_includes_suffix = open_bracket "*" closed_bracket
+array_includes_tag_key = "tags" open_bracket escaped_key array_includes_suffix spaces comma spaces "array" closed_bracket
+array_includes_attr_key = (key/ quoted_key) array_includes_suffix
+
+array_includes_key = array_includes_attr_key / array_includes_tag_key
+array_includes_filter = negation? array_includes_key sep wildcard_op? operator? search_value
+
+# key://pattern// runs to the first `//` that ends the value, so patterns can hold spaces and
+# parens unquoted. A quoted "//...//" stays a literal. There's no IN-list form, since `a|b`
+# already covers it. The scan cap only keeps a query full of unclosed `key://` values from
+# rescanning the rest of the line at every one of them; SearchVisitor enforces the real
+# MAX_REGEX_PATTERN_LENGTH, including for patterns too long to scan.
+regex_filter = negation? (array_includes_key / text_key) sep regex_value
+regex_value  = ~r"//(?!//(?:[\t\n )]|$))([^\n]{1,1024}?)//(?=[\t\n )]|$)"
+
+# NOTE: These wildcard operators are internal implementation details and
+# should not be included in product docs. Users should use `*` instead.
+wildcard_op            = wildcard_unicode (contains / starts_with / ends_with) wildcard_unicode
 
 # See: https://stackoverflow.com/a/39617181/790169
 in_value_termination = in_value_char (!in_value_end in_value_char)* in_value_end
@@ -177,7 +221,7 @@ duration_format      = numeric ("ms"/"s"/"min"/"m"/"hr"/"h"/"day"/"d"/"wk"/"w") 
 size_format          = numeric (size_unit) &end_value
 percentage_format    = numeric "%"
 
-numeric_unit        = ~r"[kmb]"i
+numeric_unit         = ~r"[kmb]"i
 size_unit            = bits / bytes
 bits                 = ~r"bit|kib|mib|gib|tib|pib|eib|zib|yib"i
 bytes                = ~r"bytes|nb|kb|mb|gb|tb|pb|eb|zb|yb"i
@@ -194,12 +238,48 @@ open_bracket         = "["
 closed_bracket       = "]"
 sep                  = ":"
 negation             = "!"
+# Note: wildcard unicode is defined in src/sentry/search/events/constants.py
+# NOTE: These wildcard operators are internal implementation details and
+# should not be included in product docs. Users should use `*` instead.
+wildcard_unicode     = "\uF00D"
+contains             = "Contains"
+starts_with          = "StartsWith"
+ends_with            = "EndsWith"
 comma                = ","
 spaces               = " "*
 
 end_value = ~r"[\t\n )]|$"
 """
 )
+
+MAX_REGEX_PATTERN_LENGTH = 256
+
+# Each regex filter compiles on the web worker before any Snuba query runs, so we
+# bound how many (potentially expensive) filters can take parsing time per query
+MAX_REGEX_FILTERS_PER_QUERY = 16
+
+# Pattern length doesn't bound compile cost: `\p{L}{100}` is 10 characters but expands to over a
+# hundred thousand instructions. RE2 stops compiling once a program outgrows its budget, which
+# keeps the worst case to tens of milliseconds per pattern.
+MAX_REGEX_PROGRAM_MEMORY = 1024 * 1024
+
+# A newline ends the line a pattern can span, so it's tracked alongside closing delimiters
+REGEX_CLOSING_DELIMITER_OR_NEWLINE = re.compile(r"\n|//(?=[\t\n )]|\Z)")
+
+REGEX_ESCAPE_SEQUENCE = re.compile(r"\\.")
+
+
+def regex_pattern_length(pattern: str) -> int:
+    # An escape like `\.` or `\/` reads as one character, and the search bar adds `\/\/` escapes
+    # of its own, so counting backslashes would reject patterns users see as within the limit
+    return len(REGEX_ESCAPE_SEQUENCE.sub("_", pattern))
+
+
+def regex_pattern_too_long_error(key: str) -> InvalidSearchQuery:
+    return InvalidSearchQuery(
+        f"{key}: Regex patterns are limited to {MAX_REGEX_PATTERN_LENGTH} characters. "
+        'To search for a literal value that starts with //, quote it: "//..."'
+    )
 
 
 def translate_wildcard(pat: str) -> str:
@@ -216,9 +296,12 @@ def translate_wildcard(pat: str) -> str:
         # fnmatch.translate has no way to handle escaping metacharacters.
         # Applied this basic patch to handle it:
         # https://bugs.python.org/file27570/issue8402.1.patch
-        if c == "\\" and i < n:
-            res += re.escape(pat[i])
-            i += 1
+        if c == "\\":
+            if i < n:
+                res += re.escape(pat[i])
+                i += 1
+            elif i == n:
+                raise InvalidSearchQuery("Search terms cannot end with an escape character")
         elif c == "*":
             res += ".*"
         elif c in "()[]?*+-|^$\\.&~# \t\n\r\v\f":
@@ -242,11 +325,14 @@ def translate_wildcard_as_clickhouse_pattern(pattern: str) -> str:
     while i < n:
         c = pattern[i]
         i += 1
-        if c == "\\" and i < n:
-            c = pattern[i]
-            if c not in {"*"}:
-                raise InvalidSearchQuery(f"Unexpected escape character: {c}")
-            chars.append(c)
+        if c == "\\":
+            if i < n:
+                c = pattern[i]
+                if c not in {"*", "\\"}:
+                    raise InvalidSearchQuery(f"Unexpected escape character: {c}")
+                chars.append(c)
+            elif i == n:
+                raise InvalidSearchQuery("Search terms cannot end with an escape character")
             i += 1
         elif c == "*":
             # sql uses % as the wildcard character
@@ -323,9 +409,9 @@ def remove_optional_nodes[T](children: list[T]) -> list[T]:
     ]
 
 
-def process_list[
-    T
-](first: T, remaining: tuple[tuple[object, object, object, object, tuple[T]], ...]) -> list[T]:
+def process_list[T](
+    first: T, remaining: tuple[tuple[object, object, object, object, tuple[T]], ...]
+) -> list[T]:
     # Empty values become blank nodes
     if any(isinstance(item[4], Node) for item in remaining):
         raise InvalidSearchQuery("Lists should not have empty values")
@@ -361,6 +447,98 @@ def get_operator_value(operator: Node | list[str] | tuple[str] | str) -> str:
         return operator[0]
     else:
         return operator
+
+
+def has_wildcard_op(node: Node | Sequence[Node]) -> bool:
+    if isinstance(node, Node):
+        return node.text in WILDCARD_OPERATOR_MAP.values()
+    if isinstance(node, Sequence) and len(node) > 0:
+        return node[0].text in WILDCARD_OPERATOR_MAP.values()
+    return False
+
+
+def get_wildcard_op(node: Node | Sequence[Node]) -> str:
+    if isinstance(node, Node):
+        return node.text
+    if isinstance(node, Sequence) and len(node) > 0:
+        return node[0].text
+    return ""
+
+
+_re2_options = re2.Options()
+_re2_options.log_errors = False
+_re2_options.max_mem = MAX_REGEX_PROGRAM_MEMORY
+
+RE2_PATTERN_TOO_LARGE = "pattern too large - compile failed"
+
+
+def validate_regex_pattern(key: str, pattern: str) -> None:
+    # ClickHouse matches with RE2, which rejects syntax Python's `re` accepts (lookaround,
+    # backreferences) and accepts syntax it rejects (`\pL`, `\z`), so only RE2 can vouch for a
+    # pattern before it reaches ClickHouse
+    try:
+        re2.compile(pattern, _re2_options)
+    except re2.error as exc:
+        detail = exc.args[0].decode() if isinstance(exc.args[0], bytes) else str(exc.args[0])
+        if detail == RE2_PATTERN_TOO_LARGE:
+            raise InvalidSearchQuery(
+                f"{key}: Regex is too complex. Try fewer repetitions or narrower character classes."
+            )
+        raise InvalidSearchQuery(f"{key}: Invalid regex (RE2 syntax): {detail}")
+
+
+def add_leading_wildcard(value: str) -> str:
+    if value.startswith('"') and value.endswith('"'):
+        return f"*{value[1:-1]}"
+    return f"*{value}"
+
+
+def add_trailing_wildcard(value: str) -> str:
+    if value.startswith('"') and value.endswith('"'):
+        return f"{value[1:-1]}*"
+    return f"{value}*"
+
+
+def handle_backslash(value: str) -> str:
+    # when working with one of the wildcard operators,
+    # we need to ensure we properly handle backslashes
+    # by escaping them
+
+    v = []
+    n = len(value)
+
+    i = 0
+    while i < n:
+        c = value[i]
+        if c == "\\":
+            j = i + 1
+            if j < n and value[j] in {"*", "\\"}:
+                # found an escaped * or \
+                v.append(c)
+                i += 1
+                c = value[i]
+            else:
+                # found just a \
+                v.append("\\")
+        v.append(c)
+        i += 1
+
+    return "".join(v)
+
+
+def gen_wildcard_value(value: str, wildcard_op: str) -> str:
+    if value == "" or wildcard_op == "":
+        return value
+    value = handle_backslash(value)
+    value = re.sub(r"(?<!\\)\*", r"\\*", value)
+    if wildcard_op == WILDCARD_OPERATOR_MAP["contains"]:
+        value = add_leading_wildcard(value)
+        value = add_trailing_wildcard(value)
+    elif wildcard_op == WILDCARD_OPERATOR_MAP["starts_with"]:
+        value = add_trailing_wildcard(value)
+    elif wildcard_op == WILDCARD_OPERATOR_MAP["ends_with"]:
+        value = add_leading_wildcard(value)
+    return value
 
 
 class SearchBoolean:
@@ -414,14 +592,26 @@ def _is_wildcard(raw_value: object) -> TypeIs[str]:
 
 
 class SearchValue(NamedTuple):
-    raw_value: str | float | datetime | Sequence[float] | Sequence[str]
+    raw_value: str | float | datetime | Sequence[float] | Sequence[str] | None
+    # Used for top events where we don't want to modify the raw value at all
+    use_raw_value: bool = False
+    is_regex: bool = False
 
     @property
     def value(self) -> Any:
-        if _is_wildcard(self.raw_value):
+        if self.use_raw_value:
+            return self.raw_value
+        elif self.is_wildcard() and isinstance(self.raw_value, str):
             return translate_wildcard(self.raw_value)
+        elif self.is_wildcard() and isinstance(self.raw_value, (list, tuple)):
+            return f"({'|'.join(map(translate_wildcard, self.raw_value))})"
         elif isinstance(self.raw_value, str):
             return translate_escape_sequences(self.raw_value)
+        elif isinstance(self.raw_value, (list, tuple)):
+            # Non-wildcard lists should also have escape sequences translated
+            return [
+                translate_escape_sequences(v) if isinstance(v, str) else v for v in self.raw_value
+            ]
         return self.raw_value
 
     def to_query_string(self) -> str:
@@ -438,7 +628,31 @@ class SearchValue(NamedTuple):
             return str(self.value)
 
     def is_wildcard(self) -> bool:
+        # If we're using the raw value only it'll never be a wildcard
+        if self.use_raw_value:
+            return False
+        if self.is_str_sequence():
+            return isinstance(self.raw_value, list) and any(
+                _is_wildcard(value) for value in self.raw_value
+            )
         return _is_wildcard(self.raw_value)
+
+    def is_str_sequence(self) -> bool:
+        return isinstance(self.raw_value, list) and all(isinstance(e, str) for e in self.raw_value)
+
+    def split_wildcards(self) -> tuple[list[str], list[str]] | None:
+        if not self.is_str_sequence():
+            return None
+        wildcards = []
+        non_wildcards = []
+        assert isinstance(self.raw_value, list)
+        for s in self.raw_value:
+            assert isinstance(s, str)
+            if _is_wildcard(s) is True:
+                wildcards.append(s)
+            else:
+                non_wildcards.append(s)
+        return (non_wildcards, wildcards)
 
     def classify_and_format_wildcard(
         self,
@@ -521,6 +735,9 @@ class SearchFilter(NamedTuple):
         return f"{self.key.name}{self.operator}{self.value.raw_value}"
 
     def to_query_string(self) -> str:
+        if self.value.is_regex:
+            negation = "!" if self.operator == "!=" else ""
+            return f"{negation}{self.key.name}://{self.value.raw_value}//"
         if self.operator == "IN":
             return f"{self.key.name}:{self.value.to_query_string()}"
         elif self.operator == "NOT IN":
@@ -551,32 +768,16 @@ class AggregateKey(NamedTuple):
     name: str
 
 
-# https://github.com/python/mypy/issues/18520
-# without this mypy thinks that AggregateFilter and SearchFilter are
-# structurally equivalent and will refuse to narrow them
-if TYPE_CHECKING:
+class AggregateFilter(NamedTuple):
+    key: AggregateKey
+    operator: str
+    value: SearchValue
 
-    class AggregateFilter(NamedTuple):
-        key: AggregateKey
-        operator: str
-        value: SearchValue
-        DO_NOT_USE_ME_I_AM_FOR_MYPY: bool = True
+    def to_query_string(self) -> str:
+        return f"{self.key.name}:{self.operator}{self.value.to_query_string()}"
 
-        def to_query_string(self) -> str:
-            return ""
-
-else:  # real implementation here!
-
-    class AggregateFilter(NamedTuple):
-        key: AggregateKey
-        operator: str
-        value: SearchValue
-
-        def to_query_string(self) -> str:
-            return f"{self.key.name}:{self.operator}{self.value.to_query_string()}"
-
-        def __str__(self) -> str:
-            return f"{self.key.name}{self.operator}{self.value.raw_value}"
+    def __str__(self) -> str:
+        return f"{self.key.name}{self.operator}{self.value.raw_value}"
 
 
 @dataclass  # pycqa/pycodestyle#1277
@@ -624,8 +825,15 @@ class SearchConfig[TAllowBoolean: (Literal[True], Literal[False]) = Literal[True
     # Whether to wrap free_text_keys in asterisks
     wildcard_free_text: bool = False
 
+    # Only the logs resolver compiles key://pattern// values, so other searches read them as the
+    # literals they have always been
+    allow_regex: bool = False
+
     # Disallow the use of the !has filter
     allow_not_has_filter: bool = True
+
+    # What the value for has filters should be
+    has_filter_value: str | None = ""
 
     @overload
     @classmethod
@@ -665,6 +873,12 @@ class SearchConfig[TAllowBoolean: (Literal[True], Literal[False]) = Literal[True
         return config
 
 
+def _invalid_quote(text: str) -> InvalidSearchQuery:
+    return InvalidSearchQuery(
+        f"Invalid quote at '{text}': quotes must enclose text or be escaped. To match text with spaces, quote the whole value, wildcards included, such as `key:\"*foo bar*\"`"
+    )
+
+
 class SearchVisitor(NodeVisitor[list[QueryToken]]):
     # `tuple[...]` is used for the typing of `children` because there isn't
     # a way to represent positional-heterogenous lists -- but they are
@@ -682,6 +896,8 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
         super().__init__()
 
         self.config = config
+        self._regex_closing_or_newline_offsets: list[int] | None = None
+        self._regex_filter_count = 0
 
         if TYPE_CHECKING:
             from sentry.search.events.builder.discover import UnresolvedQuery
@@ -720,7 +936,7 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
             key in self.config.numeric_keys
             or is_measurement(key)
             or is_span_op_breakdown(key)
-            or self.get_field_type(key) in ["number", "integer"]
+            or self.get_field_type(key) in NUMERIC_FIELD_TYPES
             or self.is_duration_key(key)
             or self.is_size_key(key)
         )
@@ -761,12 +977,14 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
         return remove_optional_nodes(flatten(children[0]))
 
     def visit_boolean_operator(self, node: Node, children: tuple[QueryOp]) -> QueryOp:
+        self._validate_boolean_support()
+        return children[0]
+
+    def _validate_boolean_support(self) -> None:
         if not self.config.allow_boolean:
             raise InvalidSearchQuery(
-                'Boolean statements containing "OR" or "AND" are not supported in this search'
+                'Boolean statements containing "OR" or "AND" are not supported in this search. To match any of several values for one key, use a list, such as `key:[foo, bar]`'
             )
-
-        return children[0]
 
     def visit_free_text_unquoted(self, node: Node, children: object) -> str | None:
         return node.text.strip(" ") or None
@@ -1221,34 +1439,45 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
         self,
         node: Node,
         children: tuple[
-            Node | tuple[Node],  # ! if present
-            Node,  # has: lookahead
-            SearchKey,  # SearchKey('has')
-            Node,  # :
-            tuple[SearchKey],
+            Node | tuple[Node],
+            Node,
+            SearchKey,
+            Node,
+            SearchKey,
         ],
     ) -> SearchFilter:
         # the key is has here, which we don't need
-        negation, _, _, _, (search_key,) = children
+        negation, _, _, _, search_key = children
+        (search_key,) = self._validate_has_search_keys(negation, [search_key])
+
+        operator = "=" if is_negated(negation) else "!="
+        return SearchFilter(search_key, operator, SearchValue(self.config.has_filter_value))
+
+    def _validate_has_search_keys(
+        self, negation: Node | tuple[Node], search_keys: Sequence[SearchKey]
+    ) -> list[SearchKey]:
+        validated_search_keys = []
+        for search_key in search_keys:
+            if isinstance(search_key, SearchValue):
+                raise InvalidSearchQuery(
+                    'Invalid format for "has" search: was expecting a field or tag instead'
+                )
+            validated_search_keys.append(search_key)
 
         # Some datasets do not support the !has filter, but we allow
         # team_key_transaction because we control that field and special
-        # case the way it's processed in search
+        # case the way it's processed in search.
         if (
             not self.config.allow_not_has_filter
             and is_negated(negation)
-            and search_key.name != TEAM_KEY_TRANSACTION_ALIAS
+            and not (
+                len(validated_search_keys) == 1
+                and validated_search_keys[0].name == TEAM_KEY_TRANSACTION_ALIAS
+            )
         ):
             raise IncompatibleMetricsQuery(NOT_HAS_FILTER_ERROR_MESSAGE)
 
-        # if it matched search value instead, it's not a valid key
-        if isinstance(search_key, SearchValue):
-            raise InvalidSearchQuery(
-                'Invalid format for "has" search: was expecting a field or tag instead'
-            )
-
-        operator = "=" if is_negated(negation) else "!="
-        return SearchFilter(search_key, operator, SearchValue(""))
+        return validated_search_keys
 
     def visit_is_filter(
         self,
@@ -1292,14 +1521,24 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
             Node | tuple[Node],  # ! if present
             SearchKey,
             Node,  # :
+            Node | Sequence[Node],  # wildcard_op if present
             list[str],
         ],
     ) -> SearchFilter:
-        (negation, search_key, _, search_value_lst) = children
+        (negation, search_key, _sep, wildcard_op, search_value_lst) = children
         operator = "IN"
         search_value = SearchValue(search_value_lst)
 
         operator = handle_negation(negation, operator)
+
+        if has_wildcard_op(wildcard_op) and isinstance(search_value.raw_value, list):
+            wildcarded_values = []
+            found_wildcard_op = get_wildcard_op(wildcard_op)
+            for value in search_value.raw_value:
+                if isinstance(value, str):
+                    wildcarded_values.append(gen_wildcard_value(value, found_wildcard_op))
+
+            search_value = search_value._replace(raw_value=wildcarded_values)
 
         return self._handle_basic_filter(search_key, operator, search_value)
 
@@ -1310,16 +1549,18 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
             Node | tuple[Node],  # ! if present
             SearchKey,
             Node,  # :
+            Node | Sequence[Node],  # wildcard_op if present
             Node | tuple[str],  # operator if present
             SearchValue,
         ],
     ) -> SearchFilter:
-        (negation, search_key, _, operator, search_value) = children
+        (negation, search_key, _sep, wildcard_op, operator, search_value) = children
+        self._raise_if_regex_pattern_is_too_long_to_scan(node, search_key)
         operator_s = get_operator_value(operator)
 
         # XXX: We check whether the text in the node itself is actually empty, so
         # we can tell the difference between an empty quoted string and no string
-        if not search_value.raw_value and not node.children[4].text:
+        if not search_value.raw_value and not node.children[5].text:
             raise InvalidSearchQuery(f"Empty string after '{search_key.name}:'")
 
         if operator_s not in ("=", "!=") and search_key.name not in self.config.text_operator_keys:
@@ -1330,15 +1571,82 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
 
         operator_s = handle_negation(negation, operator_s)
 
+        if has_wildcard_op(wildcard_op) and isinstance(search_value.raw_value, str):
+            wildcarded_value = gen_wildcard_value(
+                search_value.raw_value, get_wildcard_op(wildcard_op)
+            )
+            search_value = search_value._replace(raw_value=wildcarded_value)
+
         return self._handle_basic_filter(search_key, operator_s, search_value)
+
+    def visit_regex_filter(
+        self,
+        node: Node,
+        children: tuple[
+            Node | tuple[Node],  # ! if present
+            tuple[SearchKey],
+            Node,  # :
+            str,  # pattern
+        ],
+    ) -> SearchFilter:
+        (negation, (search_key,), _sep, pattern) = children
+        operator = handle_negation(negation, "=")
+        if not self.config.allow_regex:
+            literal = self.visit_value(node.children[3], [])
+            return self._handle_basic_filter(search_key, operator, SearchValue(literal))
+
+        self._regex_filter_count += 1
+        if self._regex_filter_count > MAX_REGEX_FILTERS_PER_QUERY:
+            raise InvalidSearchQuery(
+                f"Queries are limited to {MAX_REGEX_FILTERS_PER_QUERY} regex filters."
+            )
+        if regex_pattern_length(pattern) > MAX_REGEX_PATTERN_LENGTH:
+            raise regex_pattern_too_long_error(search_key.name)
+        validate_regex_pattern(search_key.name, pattern)
+        # Escape sequences and `*` mean something to the regex engine, so the pattern skips
+        # wildcard and escape translation
+        return SearchFilter(
+            search_key, operator, SearchValue(pattern, use_raw_value=True, is_regex=True)
+        )
+
+    def visit_regex_value(self, node: RegexNode, children: object) -> str:
+        return node.match.group(1)
+
+    def _raise_if_regex_pattern_is_too_long_to_scan(
+        self, node: Node, search_key: SearchKey
+    ) -> None:
+        """A pattern longer than regex_value's scan cap lands in a text filter instead. It shows
+        up there as an unquoted `//` value, with no operator, whose closing `//` sits further
+        along the same line."""
+        wildcard_op, operator, value = node.children[3:6]
+        if (
+            not self.config.allow_regex
+            or wildcard_op.text
+            or operator.text
+            or not value.text.startswith("//")
+        ):
+            return
+
+        text = node.full_text
+        if self._regex_closing_or_newline_offsets is None:
+            self._regex_closing_or_newline_offsets = [
+                match.start() for match in REGEX_CLOSING_DELIMITER_OR_NEWLINE.finditer(text)
+            ]
+        offsets = self._regex_closing_or_newline_offsets
+        index = bisect.bisect_left(offsets, value.start + 3)
+        if index < len(offsets) and text[offsets[index]] == "/":
+            raise regex_pattern_too_long_error(search_key.name)
 
     # --- End of filter visitors
 
     def visit_key(self, node: Node, children: object) -> str:
         return node.text
 
-    def visit_quoted_key(self, node: Node, children: tuple[Node, Node, Node]) -> str:
-        return children[1].text
+    def visit_escaped_key(self, node: Node, children: object) -> str:
+        return node.text
+
+    def visit_quoted_key(self, node: Node, children: tuple[Node, str, Node]) -> str:
+        return children[1]
 
     def visit_explicit_tag_key(
         self,
@@ -1346,11 +1654,11 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
         children: tuple[
             Node,  # "tags"
             str,  # '['
-            SearchKey,
+            str,  # escaped_key
             str,  # ']'
         ],
     ) -> SearchKey:
-        return SearchKey(f"tags[{children[2].name}]")
+        return SearchKey(f"tags[{children[2]}]")
 
     def visit_explicit_string_tag_key(
         self,
@@ -1358,7 +1666,7 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
         children: tuple[
             Node,  # "tags"
             str,  # '['
-            SearchKey,
+            str,  # escaped_key
             str,  # ' '
             Node,  # ','
             str,  # ' '
@@ -1366,7 +1674,7 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
             str,  # ']'
         ],
     ) -> SearchKey:
-        return SearchKey(f"tags[{children[2].name},string]")
+        return SearchKey(f"tags[{children[2]},string]")
 
     def visit_explicit_number_tag_key(
         self,
@@ -1374,7 +1682,7 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
         children: tuple[
             Node,  # "tags"
             str,  # '['
-            SearchKey,
+            str,  # escaped_key
             str,  # ' '
             Node,  # ','
             str,  # ' '
@@ -1382,7 +1690,39 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
             str,  # ']'
         ],
     ) -> SearchKey:
-        return SearchKey(f"tags[{children[2].name},number]")
+        return SearchKey(f"tags[{children[2]},number]")
+
+    def visit_explicit_boolean_tag_key(
+        self,
+        node: Node,
+        children: tuple[
+            Node,  # "tags"
+            str,  # '['
+            str,  # escaped_key
+            str,  # ' '
+            Node,  # ','
+            str,  # ' '
+            Node,  # "boolean"
+            str,  # ']'
+        ],
+    ) -> SearchKey:
+        return SearchKey(f"tags[{children[2]},boolean]")
+
+    def visit_explicit_array_tag_key(
+        self,
+        node: Node,
+        children: tuple[
+            Node,  # "tags"
+            str,  # '['
+            str,  # escaped_key
+            str,  # ' '
+            Node,  # ','
+            str,  # ' '
+            Node,  # "array"
+            str,  # ']'
+        ],
+    ) -> SearchKey:
+        return SearchKey(f"tags[{children[2]},array]")
 
     def visit_explicit_flag_key(
         self,
@@ -1390,11 +1730,11 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
         children: tuple[
             Node,  # "flags"
             str,  # [
-            SearchKey,
+            str,  # escaped_key
             str,  # ]
         ],
     ) -> SearchKey:
-        return SearchKey(f"flags[{children[2].name}]")
+        return SearchKey(f"flags[{children[2]}]")
 
     def visit_explicit_string_flag_key(
         self,
@@ -1402,7 +1742,7 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
         children: tuple[
             Node,  # "flags"
             str,  # '['
-            SearchKey,
+            str,  # escaped_key
             str,  # ' '
             Node,  # ','
             str,  # ' '
@@ -1410,7 +1750,7 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
             str,  # ']'
         ],
     ) -> SearchKey:
-        return SearchKey(f"flags[{children[2].name},string]")
+        return SearchKey(f"flags[{children[2]},string]")
 
     def visit_explicit_number_flag_key(
         self,
@@ -1418,7 +1758,7 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
         children: tuple[
             Node,  # "flags"
             str,  # '['
-            SearchKey,
+            str,  # escaped_key
             str,  # ' '
             Node,  # ','
             str,  # ' '
@@ -1426,7 +1766,7 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
             str,  # ']'
         ],
     ) -> SearchKey:
-        return SearchKey(f"flags[{children[2].name},number]")
+        return SearchKey(f"flags[{children[2]},number]")
 
     def visit_aggregate_key(
         self,
@@ -1466,6 +1806,9 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
     def visit_aggregate_param(self, node: Node, children: tuple[str]) -> str:
         return children[0]
 
+    def visit_query_aggregate_param(self, node: Node, children: object) -> str:
+        return node.text
+
     def visit_raw_aggregate_param(self, node: Node, children: object) -> str:
         return node.text
 
@@ -1484,6 +1827,13 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
             value = "".join(node.text for node in flatten(children[1]))
 
         return f'"{value}"'
+
+    def visit_explicit_tag_key_aggregate_param(
+        self,
+        node: Node,
+        children: tuple[SearchKey],
+    ) -> str:
+        return children[0].name
 
     def visit_search_key(self, node: Node, children: tuple[str | SearchKey]) -> SearchKey:
         key = children[0]
@@ -1506,18 +1856,13 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
         value = node.text
         idx = value.find('"')
         if idx == 0:
-            raise InvalidSearchQuery(
-                f"Invalid quote at '{node.text}': quotes must enclose text or be escaped."
-            )
+            raise _invalid_quote(node.text)
 
         while idx != -1:
             if value[idx - 1] != "\\":
-                raise InvalidSearchQuery(
-                    f"Invalid quote at '{node.text}': quotes must enclose text or be escaped."
-                )
+                raise _invalid_quote(node.text)
 
-            value = value[idx + 1 :]
-            idx = value.find('"')
+            idx = value.find('"', idx + 1)
 
         return node.text.replace('\\"', '"')
 
@@ -1592,6 +1937,9 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
     ) -> list[tuple[str, str]]:
         return process_list(children[1], children[2])
 
+    def visit_has_item(self, node: Node, children: tuple[SearchKey]) -> SearchKey:
+        return children[0]
+
     def visit_iso_8601_date_format(self, node: Node, children: object) -> str:
         return node.text
 
@@ -1639,11 +1987,121 @@ class SearchVisitor(NodeVisitor[list[QueryToken]]):
     def visit_negation(self, node: Node, children: object) -> Node:
         return node
 
+    def visit_wildcard_op(self, node: Node, children: object) -> Node:
+        return node
+
     def visit_comma(self, node: Node, children: object) -> Node:
         return node
 
     def visit_spaces(self, node: Node, children: object) -> str:
         return " "
+
+    def visit_has_in_list(
+        self,
+        node: Node,
+        children: tuple[
+            str,
+            SearchKey,
+            tuple[tuple[str, Node, str, Node, tuple[SearchKey]], ...],
+            str,
+            Node,
+        ],
+    ) -> list[SearchKey]:
+        return process_list(children[1], children[2])
+
+    def visit_has_in_filter(
+        self,
+        node: Node,
+        children: tuple[
+            Node | tuple[Node],
+            Node,
+            SearchKey,
+            Node,
+            list[SearchKey],
+        ],
+    ) -> SearchFilter | ParenExpression:
+        (negation, _, _, _, search_keys) = children
+        search_keys = self._validate_has_search_keys(negation, search_keys)
+
+        operator = "=" if is_negated(negation) else "!="
+        search_value = SearchValue(self.config.has_filter_value)
+        all_filters = [
+            SearchFilter(search_key, operator, search_value) for search_key in search_keys
+        ]
+        if not self.config.allow_boolean:
+            if len(all_filters) > 1:
+                self._validate_boolean_support()
+            return all_filters[0]
+
+        joining_operator: QueryOp = "AND" if is_negated(negation) else "OR"
+        tokens: list[QueryToken] = []
+        for index, search_filter in enumerate(all_filters):
+            tokens.append(search_filter)
+            if index != len(all_filters) - 1:
+                tokens.append(joining_operator)
+        return ParenExpression(tokens)
+
+    def visit_array_includes_suffix(self, node: Node, children: object) -> str:
+        return "[*]"
+
+    def visit_array_includes_tag_key(
+        self,
+        node: Node,
+        children: tuple[
+            Node,  # "tags"
+            str,  # '['
+            str,  # escaped_key
+            str,  # "[*]" (array_includes_suffix)
+            str,  # ' '
+            Node,  # ','
+            str,  # ' '
+            Node,  # "array"
+            str,  # ']'
+        ],
+    ) -> SearchKey:
+        return SearchKey(f"tags[{children[2]},array]")
+
+    def visit_array_includes_attr_key(
+        self,
+        node: Node,
+        children: tuple[Any, str],
+    ) -> SearchKey:
+        inner, _ = children
+        if isinstance(inner, list):
+            inner = inner[0]
+        return SearchKey(f"{inner}")
+
+    def visit_array_includes_key(self, node: Node, children: tuple[SearchKey]) -> SearchKey:
+        return children[0]
+
+    def visit_array_includes_filter(
+        self,
+        node: Node,
+        children: tuple[
+            Node | tuple[Node],  # negation
+            SearchKey,
+            Node,  # :
+            Node | Sequence[Node],  # wildcard_op
+            Node | tuple[str],  # operator
+            SearchValue,
+        ],
+    ) -> SearchFilter:
+        (negation, search_key, _, wildcard_op, operator, search_value) = children
+        self._raise_if_regex_pattern_is_too_long_to_scan(node, search_key)
+        operator_s = get_operator_value(operator)
+        if not search_value.raw_value:
+            raise InvalidSearchQuery(f"Empty value for {search_key.name}[*]")
+
+        if operator_s not in ("=", "!=") and not node.children[5].text:
+            raise InvalidSearchQuery("In Array Queries, only EQUAL/NOT_EQUAL operators are allowed")
+        operator_s = handle_negation(negation, operator_s)
+
+        if has_wildcard_op(wildcard_op) and isinstance(search_value.raw_value, str):
+            wildcard_value = gen_wildcard_value(
+                search_value.raw_value, get_wildcard_op(wildcard_op)
+            )
+            search_value = search_value._replace(raw_value=wildcard_value)
+        return SearchFilter(search_key, operator_s, search_value)
 
     def generic_visit(self, node: Node, children: Sequence[Any]) -> Any:
         return children or node
@@ -1678,6 +2136,7 @@ default_config = SearchConfig(
         "error.main_thread",
         "stack.in_app",
         "is_application",
+        "symbolicated_in_app",
         TEAM_KEY_TRANSACTION_ALIAS,
     },
 )
@@ -1722,16 +2181,26 @@ def parse_search_query(
         idx = e.column()
         prefix = query[max(0, idx - 5) : idx]
         suffix = query[idx : (idx + 5)]
-        raise InvalidSearchQuery(
+        err = SearchQueryParseError(
             "{} {}".format(
                 f"Parse error at '{prefix}{suffix}' (column {e.column():d}).",
                 "This is commonly caused by unmatched parentheses. Enclose any text in double quotes.",
-            )
+            ),
         )
+        err.extra = {"idx": idx}
+        raise err
 
-    return SearchVisitor(
-        config,
-        params=params,
-        get_field_type=get_field_type,
-        get_function_result_type=get_function_result_type,
-    ).visit(tree)
+    try:
+        return SearchVisitor(
+            config,
+            params=params,
+            get_field_type=get_field_type,
+            get_function_result_type=get_function_result_type,
+        ).visit(tree)
+    except InvalidSearchQuery as e:
+        # Subclasses already carry a more specific meaning; keep them as they are
+        if type(e) is not InvalidSearchQuery:
+            raise
+        err = SearchQueryParseError(*e.args)
+        err.extra = e.extra
+        raise err from e

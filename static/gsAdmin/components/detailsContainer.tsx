@@ -1,22 +1,27 @@
-import styled from '@emotion/styled';
+import {Container, Grid} from '@sentry/scraps/layout';
+import {Heading, Text} from '@sentry/scraps/text';
 
-import {space} from 'sentry/styles/space';
+export function DetailsContainer({children}: {children: React.ReactNode}) {
+  return (
+    <Grid columns={{zero: '1fr', xl: '1fr 1fr'}} gap="xl" align="start">
+      {children}
+    </Grid>
+  );
+}
 
-const DetailsContainer = styled('div')`
-  display: grid;
-  gap: ${space(2)};
-  grid-template-columns: 1fr 1fr;
-  align-items: start;
-
-  h6 {
-    margin-top: ${space(3)};
-    margin-bottom: ${space(2)};
-    padding-bottom: ${space(0.5)};
-    text-transform: uppercase;
-    font-size: ${p => p.theme.fontSizeMedium};
-    color: ${p => p.theme.subText};
-    border-bottom: 1px solid ${p => p.theme.innerBorder};
-  }
-`;
-
-export default DetailsContainer;
+export function DetailsHeading({children}: {children: React.ReactNode}) {
+  return (
+    <Container
+      marginTop="2xl"
+      marginBottom="xl"
+      paddingBottom="xs"
+      borderBottomColor="secondary"
+    >
+      <Heading as="h6" size="md" variant="muted">
+        <Text as="span" variant="inherit" uppercase>
+          {children}
+        </Text>
+      </Heading>
+    </Container>
+  );
+}

@@ -1,14 +1,18 @@
-import {useMemo} from 'react';
+import {useCallback, useMemo} from 'react';
 
+import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
 import type {NewQuery} from 'sentry/types/organization';
-import EventView from 'sentry/utils/discover/eventView';
+import {defined} from 'sentry/utils/defined';
+import {EventView} from 'sentry/utils/discover/eventView';
 import type {Sort} from 'sentry/utils/discover/fields';
 import {DiscoverDatasets} from 'sentry/utils/discover/types';
-import {MutableSearch} from 'sentry/utils/tokenizeSearch';
-import usePageFilters from 'sentry/utils/usePageFilters';
 import {formatSort} from 'sentry/views/explore/contexts/pageParamsContext/sortBys';
 import type {AggregatesTableResult} from 'sentry/views/explore/hooks/useExploreAggregatesTable';
 import type {SpansTableResult} from 'sentry/views/explore/hooks/useExploreSpansTable';
+import {
+  useProgressiveQuery,
+  type RPCQueryExtras,
+} from 'sentry/views/explore/hooks/useProgressiveQuery';
 import {getFieldsForConstructedQuery} from 'sentry/views/explore/multiQueryMode/locationUtils';
 import {useSpansQuery} from 'sentry/views/insights/common/queries/useSpansQuery';
 
@@ -18,6 +22,7 @@ type Props = {
   query: string;
   sortBys: Sort[];
   yAxes: string[];
+  queryExtras?: RPCQueryExtras;
 };
 
 export function useMultiQueryTableAggregateMode({
@@ -26,11 +31,35 @@ export function useMultiQueryTableAggregateMode({
   yAxes,
   sortBys,
   enabled,
+  queryExtras,
+}: Props) {
+  const canTriggerHighAccuracy = useCallback(
+    (results: ReturnType<typeof useSpansQuery<any[]>>) => {
+      const canGoToHigherAccuracyTier = results.meta?.dataScanned === 'partial';
+      const hasData = defined(results.data) && results.data.length > 0;
+      return !hasData && canGoToHigherAccuracyTier;
+    },
+    []
+  );
+  return useProgressiveQuery({
+    queryHookImplementation: useMultiQueryTableAggregateModeImpl, // oxlint-disable-line react/hooks -- useProgressiveQuery takes the query hook as a value and calls it per accuracy tier.
+    queryHookArgs: {groupBys, query, yAxes, sortBys, enabled, queryExtras},
+    queryOptions: {canTriggerHighAccuracy},
+  });
+}
+
+function useMultiQueryTableAggregateModeImpl({
+  groupBys,
+  query,
+  yAxes,
+  sortBys,
+  enabled,
+  queryExtras,
 }: Props): AggregatesTableResult {
   const {selection} = usePageFilters();
 
   const fields = useMemo(() => {
-    const allFields: Set<string> = new Set();
+    const allFields = new Set<string>();
 
     for (const groupBy of groupBys) {
       allFields.add(groupBy);
@@ -43,21 +72,14 @@ export function useMultiQueryTableAggregateMode({
   }, [groupBys, yAxes]);
 
   const eventView = useMemo(() => {
-    const search = new MutableSearch(query);
-
-    // Filtering out all spans with op like 'ui.interaction*' which aren't
-    // embedded under transactions. The trace view does not support rendering
-    // such spans yet.
-    search.addFilterValues('!transaction.span_id', ['00']);
-
     const discoverQuery: NewQuery = {
       id: undefined,
       name: 'Multi Query Mode - Span Aggregates',
       fields,
       orderby: sortBys.map(formatSort),
-      query: search.formatString(),
+      query,
       version: 2,
-      dataset: DiscoverDatasets.SPANS_EAP_RPC,
+      dataset: DiscoverDatasets.SPANS,
     };
 
     return EventView.fromNewQueryWithPageFilters(discoverQuery, selection);
@@ -69,7 +91,7 @@ export function useMultiQueryTableAggregateMode({
     initialData: [],
     limit: 10,
     referrer: 'api.explore.multi-query-spans-table',
-    trackResponseAnalytics: false,
+    queryExtras,
   });
 
   return {eventView, fields, result};
@@ -80,31 +102,52 @@ export function useMultiQueryTableSampleMode({
   yAxes,
   sortBys,
   enabled,
+  queryExtras,
+}: Props) {
+  const canTriggerHighAccuracy = useCallback(
+    (results: ReturnType<typeof useSpansQuery<any[]>>) => {
+      const canGoToHigherAccuracyTier = results.meta?.dataScanned === 'partial';
+      const hasData = defined(results.data) && results.data.length > 0;
+      return !hasData && canGoToHigherAccuracyTier;
+    },
+    []
+  );
+  return useProgressiveQuery({
+    queryHookImplementation: useMultiQueryTableSampleModeImpl, // oxlint-disable-line react/hooks -- useProgressiveQuery takes the query hook as a value and calls it per accuracy tier.
+    queryHookArgs: {query, yAxes, sortBys, enabled, queryExtras},
+    queryOptions: {canTriggerHighAccuracy},
+  });
+}
+
+function useMultiQueryTableSampleModeImpl({
+  query,
+  yAxes,
+  sortBys,
+  enabled,
+  queryExtras,
 }: Props): SpansTableResult {
   const {selection} = usePageFilters();
 
   const fields = useMemo(() => {
     const allFields: string[] = [];
-    allFields.push(...getFieldsForConstructedQuery(yAxes));
-    allFields.push(...['transaction.span_id', 'trace', 'project', 'timestamp']);
+    allFields.push(
+      ...getFieldsForConstructedQuery(yAxes),
+      'transaction.span_id',
+      'trace',
+      'project',
+      'timestamp'
+    );
     return allFields;
   }, [yAxes]);
   const eventView = useMemo(() => {
-    const search = new MutableSearch(query);
-
-    // Filtering out all spans with op like 'ui.interaction*' which aren't
-    // embedded under transactions. The trace view does not support rendering
-    // such spans yet.
-    search.addFilterValues('!transaction.span_id', ['00']);
-
     const discoverQuery: NewQuery = {
       id: undefined,
       name: 'Multi Query Mode - Samples',
       fields,
       orderby: sortBys.map(formatSort),
-      query: search.formatString(),
+      query,
       version: 2,
-      dataset: DiscoverDatasets.SPANS_EAP_RPC,
+      dataset: DiscoverDatasets.SPANS,
     };
 
     return EventView.fromNewQueryWithPageFilters(discoverQuery, selection);
@@ -116,7 +159,7 @@ export function useMultiQueryTableSampleMode({
     initialData: [],
     limit: 10,
     referrer: 'api.explore.multi-query-spans-table',
-    trackResponseAnalytics: false,
+    queryExtras,
   });
 
   return {eventView, result};

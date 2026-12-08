@@ -1,32 +1,14 @@
-import {Fragment} from 'react';
+import {Outlet} from 'react-router';
 
-import {usePrefersStackedNav} from 'sentry/components/nav/prefersStackedNav';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
-import SettingsLayout from 'sentry/views/settings/components/settingsLayout';
-import OrganizationSettingsNavigation from 'sentry/views/settings/organization/organizationSettingsNavigation';
+import {AnalyticsArea} from 'sentry/components/analyticsArea';
+import {SettingsLayout} from 'sentry/views/settings/components/settingsLayout';
 
-type Props = RouteComponentProps & {
-  children: React.ReactNode;
-};
-
-function OrganizationSettingsLayout(props: Props) {
-  const prefersStackedNav = usePrefersStackedNav();
-
-  if (prefersStackedNav) {
-    return (
-      <Fragment>
-        <OrganizationSettingsNavigation />
-        <SettingsLayout {...props} />
-      </Fragment>
-    );
-  }
-
+export default function OrganizationSettingsLayout() {
   return (
-    <SettingsLayout
-      {...props}
-      renderNavigation={() => <OrganizationSettingsNavigation />}
-    />
+    <AnalyticsArea name="organization">
+      <SettingsLayout>
+        <Outlet />
+      </SettingsLayout>
+    </AnalyticsArea>
   );
 }
-
-export default OrganizationSettingsLayout;

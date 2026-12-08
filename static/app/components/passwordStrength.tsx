@@ -1,11 +1,9 @@
-import {Fragment} from 'react';
-import {css, useTheme} from '@emotion/react';
-import styled from '@emotion/styled';
-// @ts-expect-error TS(7016): Could not find a declaration file for module 'zxcv... Remove this comment to see the full error message
+import {css, useTheme, type Theme} from '@emotion/react';
 import zxcvbn from 'zxcvbn';
 
-import {tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import {t} from 'sentry/locale';
+
+import {ProgressRing} from './progressRing';
 
 /**
  * The maximum score that zxcvbn reports
@@ -17,90 +15,60 @@ type Props = {
    * The password value.
    */
   value: string;
-  /**
-   * The color to make the progress bar for each strength level. 5 levels.
-   */
-  colors?: [string, string, string, string, string];
-  /**
-   * A set of labels to display for each password strength level. 5 levels.
-   */
-  labels?: [string, string, string, string, string];
 };
 
-/**
- * NOTE: Do not import this component synchronously. The zxcvbn library is
- * relatively large. This component should be loaded async as a split chunk.
- */
-export function PasswordStrength(props: Props) {
+/** @public */
+export function PasswordStrengthRing({value}: Props) {
   const theme = useTheme();
-  const colors = props.colors ?? [
-    theme.red300,
-    theme.red300,
-    theme.yellow300,
-    theme.green300,
-    theme.green300,
-  ];
-  const labels = props.labels ?? [
-    'Very Weak',
-    'Very Weak',
-    'Weak',
-    'Strong',
-    'Very Strong',
-  ];
-
-  if (props.value === '') {
-    return null;
-  }
-
-  const result = zxcvbn(props.value);
-
-  if (!result) {
-    return null;
-  }
-
-  const percent = Math.round(((result.score + 1) / MAX_SCORE) * 100);
-
-  const styles = css`
-    background: ${colors[result.score]};
-    width: ${percent}%;
-  `;
+  const strength = getPasswordStrength(value, theme);
+  const label = strength?.label ?? t('No password entered');
 
   return (
-    <Fragment>
-      <StrengthProgress
-        role="progressbar"
-        aria-valuenow={result.score}
-        aria-valuemin={0}
-        aria-valuemax={100}
-      >
-        <StrengthProgressBar css={styles} />
-      </StrengthProgress>
-      <StrengthLabel>
-        {tct('Strength: [textScore]', {
-          textScore: <ScoreText>{labels[result.score]}</ScoreText>,
-        })}
-      </StrengthLabel>
-    </Fragment>
+    <ProgressRing
+      role="progressbar"
+      aria-label={t('Password strength')}
+      aria-valuenow={strength ? strength.score + 1 : 0}
+      aria-valuemin={0}
+      aria-valuemax={MAX_SCORE}
+      aria-valuetext={label}
+      value={strength ? strength.score + 1 : 0}
+      maxValue={MAX_SCORE}
+      progressColor={strength?.color}
+      text={strength?.grade}
+      textCss={() => css`
+        font-family: ${theme.font.family.mono};
+        font-size: 9px;
+        font-weight: 700;
+      `}
+      size={18}
+      animate
+    />
   );
 }
 
-const StrengthProgress = styled('div')`
-  background: ${p => p.theme.gray200};
-  height: 8px;
-  border-radius: 2px;
-  overflow: hidden;
-`;
+function getPasswordStrength(value: string, theme: Theme) {
+  if (!value) {
+    return null;
+  }
 
-const StrengthProgressBar = styled('div')`
-  height: 100%;
-`;
+  const result = zxcvbn(value);
 
-const StrengthLabel = styled('div')`
-  font-size: 0.8em;
-  margin-top: ${space(0.25)};
-  color: ${p => p.theme.gray400};
-`;
+  const score = result.score;
+  const colors = [
+    theme.colors.red400,
+    theme.colors.red400,
+    theme.colors.yellow400,
+    theme.colors.green400,
+    theme.colors.green400,
+  ] as const;
+  const labels = [
+    t('Very Weak'),
+    t('Very Weak'),
+    t('Weak'),
+    t('Strong'),
+    t('Very Strong'),
+  ] as const;
+  const grades = ['F', 'D', 'C', 'B', 'A'] as const;
 
-const ScoreText = styled('strong')`
-  color: ${p => p.theme.black};
-`;
+  return {score, color: colors[score], grade: grades[score], label: labels[score]};
+}

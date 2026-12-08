@@ -37,13 +37,6 @@
 //
 //   c. The <Main /> component is rendered. See step 4 for more details.
 //
-//   d. Run global init-queue tasks. These are essentially functions registered
-//      in the `window.__onSentryInit` array from outside of the app. This is
-//      specifically for old-style pages rendered as django templates, but
-//      still need React frontend components.
-//
-//      This also includes exporting some globals into the window.
-//
 // 4. Once the app is fully initialized we begin rendering React components. To
 //    understand the rendering tree from this point forward it's best to follow
 //    the component tree from <Main />
@@ -83,16 +76,23 @@ async function app() {
   }
 
   // We have split up the imports this way so that locale is initialized as
-  // early as possible, (e.g. before `registerHooks` is imported otherwise the
-  // imports in `registerHooks` will not be in the correct locale.
-  const registerHooksImport = import('getsentry/registerHooks');
-  const initalizeBundleMetricsImport = import('getsentry/initializeBundleMetrics');
+  // early as possible, (e.g. before `registerOverrides` is imported otherwise the
+  // imports in `registerOverrides` will not be in the correct locale.
+  // eslint-disable-next-line import/no-relative-parent-imports, import-js/no-relative-packages -- getsentry entrypoint
+  const registerOverridesImport = import('../gsApp/registerOverrides');
+  // eslint-disable-next-line import/no-relative-parent-imports, import-js/no-relative-packages -- getsentry entrypoint
+  const initalizeBundleMetricsImport = import('../gsApp/initializeBundleMetrics');
+  // eslint-disable-next-line import/no-relative-parent-imports, import-js/no-relative-packages -- getsentry entrypoint
+  const scopeTagsImport = import('../gsApp/registerSubscriptionScopeTags');
 
   // getsentry augments Sentry's application through a 'hook' mechanism. Sentry
   // provides various hooks into parts of its application. Thus all getsentry
   // functionality is initialized by registering its hook functions.
-  const {default: registerHooks} = await registerHooksImport;
-  registerHooks();
+  const {registerGsAppOverrides} = await registerOverridesImport;
+  registerGsAppOverrides();
+
+  const {registerSubscriptionScopeTags} = await scopeTagsImport;
+  registerSubscriptionScopeTags();
 
   const {initializeMain} = await initalizeMainImport;
   initializeMain(config);

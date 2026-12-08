@@ -1,13 +1,12 @@
 import type {mat3, vec2} from 'gl-matrix';
 
+import {upperBound} from 'sentry/utils/array/upperBound';
 import type {
   ColorChannels,
   FlamegraphTheme,
 } from 'sentry/utils/profiling/flamegraph/flamegraphTheme';
 import type {Rect} from 'sentry/utils/profiling/speedscope';
 import type {UIFrameNode, UIFrames} from 'sentry/utils/profiling/uiFrames';
-
-import {upperBound} from '../gl/utils';
 
 export type UIFramesRendererConstructor = new (
   canvas: HTMLCanvasElement,
@@ -21,9 +20,7 @@ export abstract class UIFramesRenderer {
   canvas: HTMLCanvasElement | null;
   uiFrames: UIFrames;
   theme: FlamegraphTheme;
-  options: {
-    draw_border: boolean;
-  };
+  options: {draw_border: boolean};
 
   constructor(
     canvas: HTMLCanvasElement,

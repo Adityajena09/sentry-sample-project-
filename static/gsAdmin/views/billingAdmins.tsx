@@ -1,17 +1,16 @@
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
+import {Table} from '@sentry/scraps/table';
 
-import PageHeader from 'admin/components/pageHeader';
-import ResultGrid from 'admin/components/resultGrid';
+import {ResultGrid} from 'sentry/components/resultGrid';
+
+import {PageHeader} from 'admin/components/pageHeader';
 
 const getRow = (row: any) => [
-  <td key="id">{row.id}</td>,
-  <td key="email">{row.email}</td>,
-  <td key="permission">{row.permission}</td>,
+  <Table.RowCell key="id">{row.id}</Table.RowCell>,
+  <Table.RowCell key="email">{row.email}</Table.RowCell>,
+  <Table.RowCell key="permission">{row.permission}</Table.RowCell>,
 ];
 
-type Props = RouteComponentProps<unknown, unknown>;
-
-function BillingAdmins(props: Props) {
+export function BillingAdmins() {
   return (
     <div>
       <PageHeader title="Billing Admin Users" />
@@ -21,15 +20,12 @@ function BillingAdmins(props: Props) {
         path="/_admin/billingadmins"
         endpoint="/billingadmins/"
         columns={[
-          <th key="id">User Id</th>,
-          <th key="email">Email</th>,
-          <th key="permission">Permission</th>,
+          {key: 'id', label: 'User Id'},
+          {key: 'email', label: 'Email'},
+          {key: 'permission', label: 'Permission'},
         ]}
         columnsForRow={getRow}
-        {...props}
       />
     </div>
   );
 }
-
-export default BillingAdmins;

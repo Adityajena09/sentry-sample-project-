@@ -1,78 +1,193 @@
+import {Fragment} from 'react';
+import {css} from '@emotion/react';
 import styled from '@emotion/styled';
+import {IconWarning} from '@sentry/icons/warning';
 
-import {Flex} from 'sentry/components/container/flex';
-import {tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import {Placeholder} from 'sentry/components/placeholder';
+import {ConditionBadge} from 'sentry/components/workflowEngine/ui/conditionBadge';
+import {t, tct} from 'sentry/locale';
+import {
+  ActionType,
+  type Action,
+  type ActionHandler,
+} from 'sentry/types/workflowEngine/actions';
+import type {
+  DataCondition,
+  DataConditionGroup,
+} from 'sentry/types/workflowEngine/dataConditions';
+import {useAvailableActionsQuery} from 'sentry/views/automations/hooks';
+
+import {FILTER_MATCH_OPTIONS} from './actionFilters/constants';
+import {TRIGGER_MATCH_OPTIONS} from './triggers/constants';
+import {actionNodesMap} from './actionNodes';
+import {dataConditionNodesMap} from './dataConditionNodes';
 
 type ConditionsPanelProps = {
-  actions: string[];
-  if_conditions: string[];
-  when_conditions: string[];
+  actionFilters: DataConditionGroup[];
+  triggers: DataConditionGroup | null;
 };
 
-function List(list: string[]) {
-  return list.map((item, index) => <ListItem key={index}>{item}</ListItem>);
-}
-
-function ConditionsPanel({
-  actions,
-  if_conditions,
-  when_conditions,
-}: ConditionsPanelProps) {
+export function ConditionsPanel({triggers, actionFilters}: ConditionsPanelProps) {
   return (
-    <Panel column gap={space(2)}>
-      <Flex column gap={space(1)}>
-        <div>
-          {tct('[when:When] any of the following occur', {
-            when: <Badge />,
-          })}
-        </div>
-        {List(when_conditions)}
-      </Flex>
-      {if_conditions.length > 0 && (
-        <Flex column gap={space(1)}>
-          <div>
-            {tct('[if:If] any of these filters match', {
-              if: <Badge />,
-            })}
+    <Panel>
+      <ConditionGroupWrapper>
+        <ConditionGroupHeader>
+          {triggers?.conditions && triggers.conditions.length > 0
+            ? tct('[when:When] [logicType] of the following occur', {
+                when: <ConditionBadge />,
+                logicType:
+                  TRIGGER_MATCH_OPTIONS.find(
+                    choice => choice.value === triggers?.logicType
+                  )?.label || t('any'),
+              })
+            : tct('[when:When] an event or issue activity is captured', {
+                when: <ConditionBadge />,
+              })}
+        </ConditionGroupHeader>
+        {triggers?.conditions?.map((trigger, index) => (
+          <div key={index}>
+            <DataConditionDetails condition={trigger} />
           </div>
-          {List(if_conditions)}
-        </Flex>
-      )}
-      <Flex column gap={space(1)}>
-        <div>
-          {tct('[then:Then] perform these actions', {
-            then: <Badge />,
-          })}
+        ))}
+      </ConditionGroupWrapper>
+      {actionFilters.map((actionFilter, index) => (
+        <div key={index}>
+          <ActionFilter
+            actionFilter={actionFilter}
+            showDivider={actionFilters.length > 1}
+          />
         </div>
-        {List(actions)}
-      </Flex>
+      ))}
     </Panel>
   );
 }
 
-const Panel = styled(Flex)`
-  background-color: ${p => p.theme.backgroundSecondary};
-  border: 1px solid ${p => p.theme.translucentBorder};
-  border-radius: ${p => p.theme.borderRadius};
-  padding: ${space(1.5)};
+function findActionHandler(
+  action: Action,
+  availableActions: ActionHandler[]
+): ActionHandler | undefined {
+  if (action.type === ActionType.SENTRY_APP) {
+    return availableActions.find(
+      handler => handler.sentryApp?.id === action.config.targetIdentifier
+    );
+  }
+  return availableActions.find(handler => handler.type === action.type);
+}
+
+interface ActionFilterProps {
+  actionFilter: DataConditionGroup;
+  showDivider: boolean;
+}
+
+function ActionFilter({actionFilter, showDivider}: ActionFilterProps) {
+  const {data: availableActions = [], isLoading} = useAvailableActionsQuery();
+
+  return (
+    <ConditionGroupWrapper showDivider={showDivider}>
+      <ConditionGroupHeader>
+        {tct('[if:If] [logicType] of these filters match', {
+          if: <ConditionBadge />,
+          logicType:
+            FILTER_MATCH_OPTIONS.find(
+              choice =>
+                choice.value === actionFilter.logicType ||
+                choice.alias === actionFilter.logicType
+            )?.label || actionFilter.logicType,
+        })}
+      </ConditionGroupHeader>
+      {actionFilter.conditions.length > 0
+        ? actionFilter.conditions.map((filter, index) => (
+            <div key={index}>
+              <DataConditionDetails condition={filter} />
+            </div>
+          ))
+        : t('Any event')}
+      <ConditionGroupHeader>
+        {tct('[then:Then] perform these actions', {then: <ConditionBadge />})}
+      </ConditionGroupHeader>
+      {isLoading
+        ? actionFilter.actions?.map((_, index) => (
+            <Placeholder key={index} height="10px" />
+          ))
+        : actionFilter.actions?.map((action, index) => (
+            <div key={index}>
+              <ActionDetails
+                action={action}
+                handler={findActionHandler(action, availableActions)}
+              />
+            </div>
+          ))}
+    </ConditionGroupWrapper>
+  );
+}
+
+function DataConditionDetails({condition}: {condition: DataCondition}) {
+  const node = dataConditionNodesMap.get(condition.type);
+  const Component = node?.details;
+
+  if (!Component) {
+    return <span>{node?.label}</span>;
+  }
+
+  return <Component condition={condition} />;
+}
+
+interface ActionDetailsProps {
+  action: Action;
+  handler: ActionHandler | undefined;
+}
+
+function ActionDetails({action, handler}: ActionDetailsProps) {
+  const node = actionNodesMap.get(action.type);
+  const Component = node?.details;
+
+  return (
+    <Fragment>
+      {action.status === 'disabled' && (
+        <IconPadding>
+          <IconWarning variant="danger" />
+        </IconPadding>
+      )}
+      {!Component || !handler ? (
+        <span>{node?.label}</span>
+      ) : (
+        <Component action={action} handler={handler} />
+      )}
+    </Fragment>
+  );
+}
+
+const Panel = styled('div')`
+  display: flex;
+  flex-direction: column;
+  gap: ${p => p.theme.space.lg};
+  background-color: ${p => p.theme.tokens.background.secondary};
+  border: 1px solid ${p => p.theme.tokens.border.transparent.neutral.muted};
+  border-radius: ${p => p.theme.radius.md};
+  padding: ${p => p.theme.space.lg};
+  word-break: break-word;
 `;
 
-const Badge = styled('span')`
-  display: inline-block;
-  background-color: ${p => p.theme.purple300};
-  padding: 0 ${space(0.75)};
-  border-radius: ${p => p.theme.borderRadius};
-  color: ${p => p.theme.white};
-  text-transform: uppercase;
-  text-align: center;
-  font-size: ${p => p.theme.fontSizeMedium};
-  font-weight: ${p => p.theme.fontWeightBold};
-  line-height: 1.5;
+const ConditionGroupHeader = styled('div')`
+  color: ${p => p.theme.tokens.content.primary};
 `;
 
-const ListItem = styled('span')`
-  color: ${p => p.theme.subText};
+const ConditionGroupWrapper = styled('div')<{showDivider?: boolean}>`
+  display: flex;
+  flex-direction: column;
+  gap: ${p => p.theme.space.md};
+  color: ${p => p.theme.tokens.content.secondary};
+
+  ${p =>
+    p.showDivider &&
+    css`
+      padding-top: ${p.theme.space.lg};
+      border-top: 1px solid ${p.theme.tokens.border.transparent.neutral.muted};
+    `}
 `;
 
-export default ConditionsPanel;
+const IconPadding = styled('span')`
+  padding-right: ${p => p.theme.space.sm};
+  height: 100%;
+  vertical-align: middle;
+`;

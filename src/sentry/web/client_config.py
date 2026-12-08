@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from functools import cached_property
 from typing import Any
 
@@ -8,17 +8,18 @@ import sentry_sdk
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.messages import get_messages
+from django.contrib.messages.storage.base import Message
 from django.contrib.sessions.backends.base import SessionBase
 from django.core.cache import cache
 from django.http import HttpRequest
 from packaging.version import parse as parse_version
-from rest_framework.request import Request
 
 import sentry
 from sentry import features, options
-from sentry.api.utils import generate_region_url
+from sentry.api.utils import generate_locality_url
 from sentry.auth import superuser
 from sentry.auth.services.auth import AuthenticationContext
+from sentry.auth.staff import is_active_staff
 from sentry.auth.superuser import is_active_superuser
 from sentry.demo_mode.utils import is_demo_mode_enabled, is_demo_user
 from sentry.models.organizationmapping import OrganizationMapping
@@ -30,11 +31,21 @@ from sentry.organizations.services.organization import (
 )
 from sentry.projects.services.project_key import ProjectKeyRole, project_key_service
 from sentry.silo.base import SiloMode
-from sentry.types.region import (
-    Region,
-    RegionCategory,
-    find_all_multitenant_region_names,
-    get_region_by_name,
+from sentry.types.cell import (
+    Cell,
+    Locality,
+    find_all_cell_names,
+    find_all_multitenant_locality_names,
+    find_all_signup_locality_names,
+    get_cell_by_name,
+    get_locality_by_name,
+    get_locality_name_for_cell,
+)
+from sentry.users.api.parsers.display_preference import (
+    Theme,
+    ThemeVariantDark,
+    coerce_theme,
+    coerce_theme_variant_dark,
 )
 from sentry.users.models.user import User
 from sentry.users.services.user import UserSerializeType
@@ -50,6 +61,8 @@ from sentry.utils.settings import (
     should_show_beacon_consent_prompt,
 )
 
+AUTH_LOGIN_URL_NAMES = frozenset({"sentry-login", "sentry-auth-organization"})
+
 
 def _get_support_mail() -> str | None:
     """Returns the most appropriate support email address"""
@@ -57,10 +70,12 @@ def _get_support_mail() -> str | None:
     return options.get("system.support-email") or options.get("system.admin-email") or None
 
 
-def _get_version_info():
+def _get_version_info() -> dict[str, str | bool]:
     current = sentry.VERSION
 
-    latest = options.get("sentry:latest_version") or current
+    latest = current
+    if settings.SENTRY_SELF_HOSTED:
+        latest = options.get("sentry:latest_version") or current
     upgrade_available = parse_version(latest) > parse_version(current)
     build = sentry.__build__ or current
 
@@ -72,7 +87,10 @@ def _get_version_info():
     }
 
 
-def _needs_upgrade():
+def _needs_upgrade() -> bool:
+    if not settings.SENTRY_SELF_HOSTED:
+        return False
+
     version_configured = options.get("sentry:version-configured")
     if not version_configured:
         # If we were never previously upgraded (being a new install)
@@ -121,8 +139,8 @@ def _get_public_dsn() -> str | None:
 
     result = cache.get(cache_key)
     if result is None:
-        key = project_key_service.get_project_key_by_region(
-            region_name=settings.SENTRY_MONOLITH_REGION,
+        key = project_key_service.get_project_key_by_cell(
+            cell_name=settings.SENTRY_FALLBACK_CELL,
             project_id=project_id,
             role=ProjectKeyRole.store,
         )
@@ -134,7 +152,7 @@ def _get_public_dsn() -> str | None:
     return result
 
 
-def _delete_activeorg(session):
+def _delete_activeorg(session: SessionBase | None) -> None:
     if session and "activeorg" in session:
         del session["activeorg"]
 
@@ -155,12 +173,11 @@ def _resolve_last_org(
             return None
 
         if user_is_authenticated and user is not None:
-            org_context = organization_service.get_organization_by_slug(
+            org_context = organization_service.get_access_context_by_slug(
                 slug=last_org_slug,
                 only_visible=False,
                 user_id=user.id,
-                include_projects=False,
-                include_teams=False,
+                include_resource_ids=False,
             )
 
     has_org_access = bool(org_context and org_context.member)
@@ -177,7 +194,7 @@ def _resolve_last_org(
 class _ClientConfig:
     def __init__(
         self,
-        request: Request | None = None,
+        request: HttpRequest | None = None,
         org_context: RpcUserOrganizationContext | None = None,
     ) -> None:
         self.request = request
@@ -188,6 +205,7 @@ class _ClientConfig:
             self.user = None
             self.session = None
 
+        self.org_context = org_context
         self.last_org = _resolve_last_org(request, self.session, self.user, org_context)
 
     @property
@@ -195,6 +213,37 @@ class _ClientConfig:
         if self.last_org is None:
             return None
         return self.last_org.slug
+
+    @cached_property
+    def _theme_variants_enabled(self) -> bool:
+        """Whether the page's organization has theme variants, as ThemeAndStyleProvider checks.
+
+        Django pages use the organization they render for, and the SPA's
+        `/api/client-config/` uses the last active one, which is the organization the SPA
+        preloads.
+        """
+        organization = self.org_context.organization if self.org_context else self.last_org
+        if organization is None:
+            return False
+        return features.has("organizations:theme-variants", organization, actor=self.user)
+
+    @cached_property
+    def color_scheme(self) -> Theme | None:
+        """The color scheme for `data-color-scheme` on <html>, or None to render no attribute."""
+        if not self._theme_variants_enabled:
+            return None
+        options = self.user_details["options"] if self.user_details else {}
+        return coerce_theme(options.get("theme"))
+
+    @cached_property
+    def theme_dark(self) -> ThemeVariantDark | None:
+        """The dark palette for `data-theme-dark` on <html>, or None for the default dark theme."""
+        if not self.user_details or not self._theme_variants_enabled:
+            return None
+        variant = coerce_theme_variant_dark(self.user_details["options"].get("themeVariantDark"))
+        if variant == "default":
+            return None
+        return variant
 
     @cached_property
     def customer_domain(self) -> Mapping[str, str] | None:
@@ -223,13 +272,6 @@ class _ClientConfig:
             yield "relocation:enabled"
         if features.has("system:multi-region"):
             yield "system:multi-region"
-        # TODO @athena: remove this feature flag after development is done
-        # this is a temporary hack to be able to used flagpole in a case where there's no organization
-        # availble on the frontend
-        if self.last_org and features.has(
-            "organizations:scoped-partner-oauth", self.last_org, actor=self.user
-        ):
-            yield "system:scoped-partner-oauth"
 
     @property
     def needs_upgrade(self) -> bool:
@@ -240,7 +282,7 @@ class _ClientConfig:
         return _get_public_dsn()
 
     @property
-    def messages(self):
+    def messages(self) -> Iterable[Message]:
         if self.request is None:
             return []
         return get_messages(self.request)
@@ -289,26 +331,23 @@ class _ClientConfig:
         region_url = None
         if self.last_org:
             if SiloMode.get_current_mode() == SiloMode.CONTROL:
-                organization_mapping = OrganizationMapping.objects.get(
-                    organization_id=self.last_org.id
+                organization_mapping = OrganizationMapping.objects.get_from_cache(
+                    organization_id=self.last_org.id, use_replica=True
                 )
-                region_url = generate_region_url(organization_mapping.region_name)
+                region_url = generate_locality_url(
+                    get_locality_name_for_cell(organization_mapping.cell_name)
+                )
             else:
-                region_url = generate_region_url()
+                region_url = generate_locality_url()
 
         yield "organizationUrl", organization_url
         yield "regionUrl", region_url
         yield "sentryUrl", options.get("system.url-prefix")
 
         if self._is_superuser() and superuser.SUPERUSER_ORG_ID is not None:
-            org_context = organization_service.get_organization_by_id(
-                id=superuser.SUPERUSER_ORG_ID,
-                user_id=None,
-                include_projects=False,
-                include_teams=False,
-            )
-            if org_context and org_context.organization:
-                yield "superuserUrl", generate_organization_url(org_context.organization.slug)
+            organization = organization_service.get_org_by_id(id=superuser.SUPERUSER_ORG_ID)
+            if organization:
+                yield "superuserUrl", generate_organization_url(organization.slug)
 
     @cached_property
     def user_details(self) -> Mapping[str, Any] | None:
@@ -319,7 +358,7 @@ class _ClientConfig:
             filter={"user_ids": [self.user.id]},
             serializer=UserSerializeType.SELF_DETAILED,
             auth_context=AuthenticationContext(
-                auth=self.request.auth if self.request is not None else None,
+                auth=getattr(self.request, "auth", None) if self.request is not None else None,
                 user=serialize_generic_user(self.user),
             ),
         )
@@ -333,60 +372,64 @@ class _ClientConfig:
             user_details["isSuperuser"] = self.user.is_superuser
         return user_details
 
-    @cached_property
-    def _member_region_names(self) -> frozenset[str]:
-        # If the user is not authenticated they have no region membership
-        if not self.user or not self.user.id:
-            return frozenset()
-
-        region_names = user_service.get_member_region_names(user_id=self.user.id)
-        return frozenset(region_names)
-
-    @staticmethod
-    def _serialize_regions(
-        region_names: Iterable[str], display_order: Callable[[Region], Any]
-    ) -> list[Mapping[str, Any]]:
-        regions = [get_region_by_name(name) for name in region_names]
-        regions.sort(key=display_order)
-        return [region.api_serialize() for region in regions]
-
     @property
-    def regions(self) -> list[Mapping[str, Any]]:
+    def localities(self) -> list[Mapping[str, Any]]:
         """
-        The regions available to the current user.
-
-        This will include *all* multi-tenant regions, and if the user
-        has membership on any single-tenant regions those will also be included.
+        The localities (formerly regions) that are visible to customers
         """
+        locality_names = find_all_multitenant_locality_names()
 
-        # Only expose visible regions.
-        # When new regions are added they can take some work to get working correctly.
-        # Before they are working we need ways to bring parts of the region online without
-        # exposing the region to customers.
-        region_names = find_all_multitenant_region_names()
-
-        if not region_names:
+        if not locality_names:
             return [{"name": "default", "url": options.get("system.url-prefix")}]
 
-        def region_display_order(region: Region) -> tuple[bool, bool, str]:
+        monolith_locality = get_locality_name_for_cell(settings.SENTRY_FALLBACK_CELL)
+
+        def region_display_order(region: Locality) -> tuple[bool, str]:
             return (
-                not region.is_historic_monolith_region(),  # default region comes first
-                region.category != RegionCategory.MULTI_TENANT,  # multi-tenants before single
+                region.name != monolith_locality,  # default locality comes first
                 region.name,  # then sort alphabetically
             )
 
-        # Show all visible multi-tenant regions to unauthenticated users as they could
-        # create a new account. Else, ensure all regions the current user is in are
-        # included as there could be single tenants or hidden regions.
-        unique_regions = set(region_names) | self._member_region_names
-        return self._serialize_regions(unique_regions, region_display_order)
+        localities = [get_locality_by_name(name) for name in locality_names]
+        localities.sort(key=region_display_order)
+
+        return [locality.api_serialize() for locality in localities]
 
     @property
-    def member_regions(self) -> list[Mapping[str, Any]]:
+    def signup_localities(self) -> list[str]:
         """
-        The regions the user has membership in. Includes single-tenant regions.
+        The locality names that are available to new orgs
         """
-        return self._serialize_regions(self._member_region_names, lambda r: r.name)
+        localities = find_all_signup_locality_names()
+        if not localities:
+            monolith_locality = get_locality_name_for_cell(settings.SENTRY_FALLBACK_CELL)
+            return [monolith_locality]
+        return localities
+
+    @property
+    def cells(self) -> list[Mapping[str, Any]]:
+        """
+        The list of cells available.
+
+        The cell list is only available with a staff/superuser session.
+        """
+        if not self.request or not (
+            is_active_staff(self.request) or is_active_superuser(self.request)
+        ):
+            return []
+
+        def cell_display_order(cell: Cell) -> tuple[bool, bool, str]:
+            return (
+                cell.name != settings.SENTRY_FALLBACK_CELL,  # default historical cell comes first
+                not cell.visible,  # visible cells first
+                cell.name,  # then sort alphabetically
+            )
+
+        cell_names = find_all_cell_names()
+        cells = [get_cell_by_name(name) for name in cell_names]
+        cells.sort(key=cell_display_order)
+
+        return [cell.api_serialize() for cell in cells]
 
     @property
     def should_preload_data(self) -> bool:
@@ -402,22 +445,26 @@ class _ClientConfig:
         # If the user is viewing the accept invitation user interface,
         # we should avoid preloading the data as they might not yet have access to it,
         # which could cause an error notification (403) to pop up in the user interface.
-        invite_route_names = (
-            "sentry-accept-invite",
-            "sentry-organization-accept-invite",
-        )
         if (
             self.request
             and self.request.resolver_match
-            and self.request.resolver_match.url_name in invite_route_names
+            and self.request.resolver_match.url_name == "sentry-organization-accept-invite"
+        ):
+            return False
+
+        # The login pages never consume the preloaded organization data, and
+        # users are often sent there because they lack access to it (e.g. SSO
+        # re-authentication), so the requests would only fail.
+        if (
+            self.request
+            and self.request.resolver_match
+            and self.request.resolver_match.url_name in AUTH_LOGIN_URL_NAMES
         ):
             return False
 
         return True
 
     def get_context(self) -> Mapping[str, Any]:
-        demo_mode = is_demo_mode_enabled() and is_demo_user(self.user)
-
         return {
             "initialTrace": self.tracing_data,
             "customerDomain": self.customer_domain,
@@ -450,7 +497,12 @@ class _ClientConfig:
             # It should only be used on a fresh browser nav to a path where an
             # organization is not in context
             "lastOrganization": self.last_org_slug,
+            "colorScheme": self.color_scheme,
+            "themeDark": self.theme_dark,
             "languageCode": self.language_code,
+            "cells": self.cells,
+            "localities": self.localities,
+            "signupLocalities": self.signup_localities,
             "userIdentity": dict(self.user_identity),
             "csrfCookieName": settings.CSRF_COOKIE_NAME,
             "superUserCookieName": superuser.COOKIE_NAME,
@@ -469,12 +521,8 @@ class _ClientConfig:
                 "allowUrls": self.allow_list,
                 "tracePropagationTargets": settings.SENTRY_FRONTEND_TRACE_PROPAGATION_TARGETS or [],
             },
-            "memberRegions": self.member_regions,
-            "regions": self.regions,
-            "relocationConfig": {"selectableRegions": options.get("relocation.selectable-regions")},
-            "demoMode": demo_mode,
-            # Analytics is initally disabled for demo users until they opt in
-            "enableAnalytics": settings.ENABLE_ANALYTICS and not demo_mode,
+            "demoMode": is_demo_mode_enabled() and is_demo_user(self.user),
+            "enableAnalytics": settings.ENABLE_ANALYTICS,
             "validateSUForm": getattr(
                 settings, "VALIDATE_SUPERUSER_ACCESS_CATEGORY_AND_REASON", False
             ),
@@ -486,7 +534,7 @@ class _ClientConfig:
 
 
 def get_client_config(
-    request=None, org_context: RpcUserOrganizationContext | None = None
+    request: HttpRequest | None = None, org_context: RpcUserOrganizationContext | None = None
 ) -> Mapping[str, Any]:
     """
     Provides initial bootstrap data needed to boot the frontend application.

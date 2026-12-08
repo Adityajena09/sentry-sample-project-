@@ -1,35 +1,63 @@
+import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import moment from 'moment-timezone';
 
-import {addErrorMessage} from 'sentry/actionCreators/indicator';
-import {openModal} from 'sentry/actionCreators/modal';
-import Link from 'sentry/components/links/link';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import ConfigStore from 'sentry/stores/configStore';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
-import {useApiQuery} from 'sentry/utils/queryClient';
-import useApi from 'sentry/utils/useApi';
+import {DescriptionList} from '@sentry/scraps/descriptionList';
+import {Link} from '@sentry/scraps/link';
+import {useModal} from '@sentry/scraps/modal';
+import {toast} from '@sentry/scraps/toast';
 
-import DetailLabel from 'admin/components/detailLabel';
-import DetailList from 'admin/components/detailList';
-import DetailsContainer from 'admin/components/detailsContainer';
-import DetailsPage from 'admin/components/detailsPage';
-import PolicyRevisionModal from 'admin/components/policies/policyRevisionModal';
-import PolicyRevisions from 'admin/components/policies/policyRevisions';
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {ConfigStore} from 'sentry/stores/configStore';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {fetchMutation} from 'sentry/utils/queryClient';
+import {useParams} from 'sentry/utils/useParams';
+
+import {DetailLabel} from 'admin/components/detailLabel';
+import {DetailsContainer} from 'admin/components/detailsContainer';
+import {DetailsPage} from 'admin/components/detailsPage';
+import {PolicyRevisionModal} from 'admin/components/policies/policyRevisionModal';
+import {PolicyRevisions} from 'admin/components/policies/policyRevisions';
 import type {Policy, PolicyRevision} from 'getsentry/types';
 
-type PolicyDetailsProps = RouteComponentProps<{policySlug: string}, unknown>;
+export function PolicyDetails() {
+  const {openModal} = useModal();
 
-function PolicyDetails({params}: PolicyDetailsProps) {
-  const api = useApi();
-
-  const {
-    data: policy,
-    isPending,
-    isError,
-    refetch,
-  } = useApiQuery<Policy>([`/policies/${params.policySlug}/`], {
+  const queryClient = useQueryClient();
+  const {policySlug} = useParams<{policySlug: string}>();
+  const policyQueryOptions = apiOptions.as<Policy>()('/policies/$policySlug/', {
+    path: {policySlug},
     staleTime: 0,
+  });
+  const revisionsFilter = apiOptions.queryFilter('/policies/$policySlug/revisions/', {
+    path: {policySlug},
+  });
+  const invalidatePolicyQueries = () =>
+    Promise.all([
+      queryClient.invalidateQueries({queryKey: policyQueryOptions.queryKey}),
+      queryClient.invalidateQueries(revisionsFilter),
+    ]);
+
+  const {data: policy, isPending, isError, refetch} = useQuery(policyQueryOptions);
+
+  const {mutateAsync: updatePolicyRevision} = useMutation({
+    mutationFn: ({
+      slug,
+      version,
+      data,
+    }: {
+      data: Record<string, unknown>;
+      slug: string;
+      version: PolicyRevision['version'];
+    }) =>
+      fetchMutation({
+        url: getApiUrl('/policies/$policySlug/revisions/$version/', {
+          path: {policySlug: slug, version},
+        }),
+        method: 'PUT',
+        data,
+      }),
   });
 
   if (isPending) {
@@ -45,26 +73,23 @@ function PolicyDetails({params}: PolicyDetailsProps) {
     version: PolicyRevision['version']
   ) => {
     try {
-      await api.requestPromise(`/policies/${policy.slug}/revisions/${version}/`, {
-        method: 'PUT',
-        data,
-      });
-      window.location.reload();
+      await updatePolicyRevision({slug: policy.slug, version, data});
+      await invalidatePolicyQueries();
     } catch {
-      addErrorMessage('There was an error when updating the current policy version.');
+      toast.error('There was an error when updating the current policy version.');
     }
   };
 
   const overviewPanel = (
     <DetailsContainer>
-      <DetailList>
+      <DescriptionList gap="md">
         <DetailLabel title="Slug">
           <code>{policy.slug}</code>
         </DetailLabel>
         <DetailLabel title="Name">{policy.name}</DetailLabel>
         <DetailLabel title="Updated">{moment(policy.updatedAt).fromNow()}</DetailLabel>
-      </DetailList>
-      <DetailList>
+      </DescriptionList>
+      <DescriptionList gap="md">
         <DetailLabel title="Active?" yesNo={policy.active} />
         <DetailLabel title="Parent Policy?">
           {policy.parent ? (
@@ -75,7 +100,7 @@ function PolicyDetails({params}: PolicyDetailsProps) {
         </DetailLabel>
         <DetailLabel title="Standalone?" yesNo={policy.standalone} />
         <DetailLabel title="Has Signature?" yesNo={policy.hasSignature} />
-      </DetailList>
+      </DescriptionList>
     </DetailsContainer>
   );
 
@@ -95,9 +120,7 @@ function PolicyDetails({params}: PolicyDetailsProps) {
               <PolicyRevisionModal
                 {...deps}
                 policy={policy}
-                onSuccess={(_newRevision: PolicyRevision) => {
-                  window.location.reload();
-                }}
+                onSuccess={invalidatePolicyQueries}
               />
             ));
           },
@@ -105,13 +128,8 @@ function PolicyDetails({params}: PolicyDetailsProps) {
       ]}
       sections={[
         {content: overviewPanel},
-        {
-          content: <PolicyRevisions policy={policy} onUpdate={onUpdate} />,
-          noPanel: true,
-        },
+        {content: <PolicyRevisions policy={policy} onUpdate={onUpdate} />, noPanel: true},
       ]}
     />
   );
 }
-
-export default PolicyDetails;

@@ -1,10 +1,13 @@
-import {Select} from 'sentry/components/core/select';
+import {Select} from '@sentry/scraps/select';
+
 import {t} from 'sentry/locale';
 import type {QueryFieldValue} from 'sentry/utils/discover/fields';
 import {
   BufferedInput,
   type ParameterDescription,
 } from 'sentry/views/discover/table/queryField';
+
+import {sortSelectedFirst} from './selectRow';
 
 export function AggregateParameterField({
   parameter,
@@ -73,17 +76,15 @@ export function AggregateParameterField({
       <Select
         key="dropdown"
         name="dropdown"
-        menuPlacement="auto"
         placeholder={t('Select value')}
-        options={parameter.options}
+        options={sortSelectedFirst(currentValue, parameter.options)}
         value={currentValue}
-        required={parameter.required}
-        onChange={({value}: any) => {
+        onChange={({value}) => {
           onChange(value);
         }}
         searchable
       />
     );
   }
-  throw new Error(`Unknown parameter type encountered for ${fieldValue}`);
+  throw new Error(`Unknown parameter type encountered for ${JSON.stringify(fieldValue)}`);
 }

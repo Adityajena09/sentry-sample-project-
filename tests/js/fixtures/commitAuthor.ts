@@ -1,4 +1,4 @@
-import {User} from 'sentry/types/user';
+import type {User} from 'sentry/types/user';
 
 export function CommitAuthorFixture(params: Partial<User> = {}): User {
   return {
@@ -16,18 +16,10 @@ export function CommitAuthorFixture(params: Partial<User> = {}): User {
     ip_address: '',
     avatarUrl: 'https://example.com/avatar.png',
     dateJoined: '2018-02-26T23:57:43.766Z',
-    emails: [
-      {
-        is_verified: true,
-        id: '231605',
-        email: 'example@sentry.io',
-      },
-    ],
-    avatar: {
-      avatarUuid: null,
-      avatarType: 'letter_avatar',
-    },
+    emails: [{is_verified: true, id: '231605', email: 'example@sentry.io'}],
+    avatar: {avatarUuid: null, avatarType: 'letter_avatar'},
     hasPasswordAuth: true,
+    isSuspended: false,
     email: 'example@sentry.io',
     authenticators: [],
     options: {
@@ -39,13 +31,9 @@ export function CommitAuthorFixture(params: Partial<User> = {}): User {
       avatarType: 'gravatar',
       theme: 'light',
       prefersIssueDetailsStreamlinedUI: false,
-      prefersSpecializedProjectOverview: {},
-      prefersStackedNavigation: false,
-      quickStartDisplay: {},
     },
     permissions: new Set(),
     canReset2fa: false,
-    experiments: [],
     flags: {newsletter_consent_prompt: false},
     identities: [],
     ...params,

@@ -1,13 +1,18 @@
-import {Breadcrumbs} from 'sentry/components/breadcrumbs';
-import IdBadge from 'sentry/components/idBadge';
-import * as Layout from 'sentry/components/layouts/thirds';
+import {Fragment} from 'react';
+
+import {ProjectsBadge} from 'sentry/components/core/badge/projectsBadge';
+import {extractSelectionParameters} from 'sentry/components/pageFilters/parse';
 import {t} from 'sentry/locale';
-import useOrganization from 'sentry/utils/useOrganization';
-import {makeAlertsPathname} from 'sentry/views/alerts/pathnames';
+import {useLocation} from 'sentry/utils/useLocation';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {
+  makeMonitorBasePathname,
+  makeMonitorTypePathname,
+} from 'sentry/views/detectors/pathnames';
+import type {Monitor} from 'sentry/views/insights/crons/types';
+import {TopBar} from 'sentry/views/navigation/topBar';
 
-import type {Monitor} from '../types';
-
-import MonitorHeaderActions from './monitorHeaderActions';
+import {MonitorHeaderActions} from './monitorHeaderActions';
 
 interface Props {
   monitor: Monitor;
@@ -17,34 +22,49 @@ interface Props {
 
 export function MonitorHeader({monitor, orgSlug, onUpdate}: Props) {
   const organization = useOrganization();
-  const crumbs = [
-    {
-      label: t('Alerts'),
-      to: makeAlertsPathname({path: `/rules/`, organization}),
-      preservePageFilters: true,
-    },
-    {
-      label: t('Cron Monitor'),
-    },
-  ];
+  const location = useLocation();
+  const selectionQuery = extractSelectionParameters(location.query);
 
   return (
-    <Layout.Header>
-      <Layout.HeaderContent>
-        <Breadcrumbs crumbs={crumbs} />
-        <Layout.Title>
-          <IdBadge
-            project={monitor.project}
-            avatarSize={28}
-            hideName
-            avatarProps={{hasTooltip: true, tooltip: monitor.project.slug}}
-          />
-          {monitor.name}
-        </Layout.Title>
-      </Layout.HeaderContent>
-      <Layout.HeaderActions>
+    <Fragment>
+      <TopBar.Slot
+        name="breadcrumbs"
+        title={{
+          type: 'page-title',
+          label: monitor.name,
+          leadingGraphic: (
+            <ProjectsBadge
+              projectPlatforms={
+                monitor.project.platform ? [monitor.project.platform] : ['default']
+              }
+            />
+          ),
+        }}
+        items={[
+          {
+            type: 'link',
+            label: t('Monitors'),
+            to: {
+              pathname: makeMonitorBasePathname(organization.slug),
+              query: selectionQuery,
+            },
+          },
+          {
+            type: 'link',
+            label: t('Cron Monitors'),
+            to: {
+              pathname: makeMonitorTypePathname(
+                organization.slug,
+                'monitor_check_in_failure'
+              ),
+              query: selectionQuery,
+            },
+          },
+        ]}
+      />
+      <TopBar.Slot name="actions">
         <MonitorHeaderActions orgSlug={orgSlug} monitor={monitor} onUpdate={onUpdate} />
-      </Layout.HeaderActions>
-    </Layout.Header>
+      </TopBar.Slot>
+    </Fragment>
   );
 }

@@ -1,43 +1,30 @@
-import Breadcrumbs from 'sentry/components/breadcrumbs';
-import {FeatureBadge} from 'sentry/components/core/badge/featureBadge';
+import {Stack} from '@sentry/scraps/layout';
+
 import * as Layout from 'sentry/components/layouts/thirds';
-import SentryDocumentTitle from 'sentry/components/sentryDocumentTitle';
+import {SentryDocumentTitle} from 'sentry/components/sentryDocumentTitle';
 import {t} from 'sentry/locale';
-import useOrganization from 'sentry/utils/useOrganization';
-import {SavedQueriesLandingContent} from 'sentry/views/explore/savedQueries/savedQueriesLandingContent';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {TopBar} from 'sentry/views/navigation/topBar';
+
+import {SavedQueriesLandingContent} from './savedQueriesLandingContent';
 
 export default function SavedQueriesView() {
   const organization = useOrganization();
 
   return (
-    <SentryDocumentTitle title={t('All Queries')} orgSlug={organization?.slug}>
-      <Layout.Page>
-        <Layout.Header>
-          <Layout.HeaderContent>
-            <Breadcrumbs
-              crumbs={[
-                {
-                  label: t('Explore'),
-                  to: `/organizations/${organization.slug}/traces/`,
-                },
-                {
-                  label: t('All Queries'),
-                  to: `/organizations/${organization.slug}/explore/saved-queries/`,
-                },
-              ]}
-            />
-            <Layout.Title>
-              {t('All Queries')}
-              <FeatureBadge type="alpha" />
-            </Layout.Title>
-          </Layout.HeaderContent>
-        </Layout.Header>
+    <SentryDocumentTitle title={t('Saved Queries')} orgSlug={organization?.slug}>
+      <Stack flex={1}>
+        <TopBar.Slot
+          name="breadcrumbs"
+          title={{type: 'page-title', label: t('Saved Queries')}}
+        />
+
         <Layout.Body>
-          <Layout.Main fullWidth>
+          <Layout.Main width="full">
             <SavedQueriesLandingContent />
           </Layout.Main>
         </Layout.Body>
-      </Layout.Page>
+      </Stack>
     </SentryDocumentTitle>
   );
 }

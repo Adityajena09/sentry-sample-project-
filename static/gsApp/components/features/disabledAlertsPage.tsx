@@ -1,39 +1,31 @@
 import {Fragment} from 'react';
 import styled from '@emotion/styled';
+import {IconBusiness} from '@sentry/icons/business';
 
-import List from 'sentry/components/list';
-import ListItem from 'sentry/components/list/listItem';
-import {IconBusiness} from 'sentry/icons';
+import {List} from 'sentry/components/list';
+import {ListItem} from 'sentry/components/list/listItem';
 import {t, tct} from 'sentry/locale';
 import type {Organization} from 'sentry/types/organization';
 
-import type {Subscription} from 'getsentry/types';
-import {displayPlanName, hasPerformance} from 'getsentry/utils/billing';
+import {displayPlanName} from 'getsentry/utils/billing';
 
-import withSubscription from '../withSubscription';
+import {AlertsBackground} from './illustrations/alertsBackground';
+import {PageUpsellOverlay} from './pageUpsellOverlay';
+import {PlanFeature} from './planFeature';
 
-import AlertsBackground from './illustrations/alertsBackground';
-import PageUpsellOverlay from './pageUpsellOverlay';
-import PlanFeature from './planFeature';
-
-type Props = React.PropsWithChildren<{
-  features: string[];
-  organization: Organization;
-  subscription: Subscription;
-}>;
+type Props = React.PropsWithChildren<{features: string[]; organization: Organization}>;
 
 const TextWrapper = styled('div')`
   width: 550px;
 `;
 
-function DisabledAlertsPage({
+export default function DisabledAlertsPage({
   organization,
-  subscription,
   features,
   children: _children,
   ...props
 }: Props) {
-  const requiredPlan = tct(`You'll need a [plan] or up to view metric alerts.`, {
+  const requiredPlan = tct("You'll need a [plan] or up to view metric alerts.", {
     plan: (
       <PlanFeature organization={organization} features={features}>
         {({plan}) => (
@@ -64,9 +56,7 @@ function DisabledAlertsPage({
   return (
     <PageUpsellOverlay
       name={t('Choose your alerts')}
-      source={
-        hasPerformance(subscription.planDetails) ? 'incidents' : 'incidents-performance'
-      }
+      source="incidents"
       description={description}
       data-test-id="mock-incidents-page"
       organization={organization}
@@ -96,5 +86,3 @@ const FeatureList = styled(List)`
   display: grid;
   grid-template-columns: 1fr 1fr;
 `;
-
-export default withSubscription(DisabledAlertsPage);

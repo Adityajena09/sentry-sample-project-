@@ -1,12 +1,12 @@
-import {useTheme} from '@emotion/react';
 import max from 'lodash/max';
 import min from 'lodash/min';
 
+import {useResolvedTheme} from '@sentry/scraps/theme';
+
 import type {AreaChartProps} from 'sentry/components/charts/areaChart';
 import {AreaChart} from 'sentry/components/charts/areaChart';
-import ChartZoom from 'sentry/components/charts/chartZoom';
+import {ChartZoom} from 'sentry/components/charts/chartZoom';
 import {LineChart} from 'sentry/components/charts/lineChart';
-import {getChartColorPalette} from 'sentry/constants/chartPalette';
 import type {DateString} from 'sentry/types/core';
 import type {Series} from 'sentry/types/echarts';
 import {
@@ -34,7 +34,7 @@ type Props = {
 };
 
 // adapted from https://stackoverflow.com/questions/11397239/rounding-up-for-a-graph-maximum
-export function computeAxisMax(data: Series[]) {
+function computeAxisMax(data: Series[]) {
   // assumes min is 0
   const valuesDict = data.map(value => value.data.map(point => point.value));
   const maxValue = max(valuesDict.map(max)) as number;
@@ -44,7 +44,7 @@ export function computeAxisMax(data: Series[]) {
   }
 
   const power = Math.log10(maxValue);
-  const magnitude = min([max([10 ** (power - Math.floor(power)), 0]), 10]) as number;
+  const magnitude = min([max([10 ** (power - Math.floor(power)), 0]), 10]);
 
   let scale: number;
   if (magnitude <= 2.5) {
@@ -52,16 +52,16 @@ export function computeAxisMax(data: Series[]) {
   } else if (magnitude <= 5) {
     scale = 0.5;
   } else if (magnitude <= 7.5) {
-    scale = 1.0;
+    scale = 1;
   } else {
-    scale = 2.0;
+    scale = 2;
   }
 
   const step = 10 ** Math.floor(power) * scale;
   return Math.round(Math.ceil(maxValue / step) * step);
 }
 
-function Chart({
+export function Chart({
   data,
   previousData,
   statsPeriod,
@@ -77,13 +77,13 @@ function Chart({
   chartColors,
   isLineChart,
 }: Props) {
-  const theme = useTheme();
+  const theme = useResolvedTheme();
 
   if (!data || data.length <= 0) {
     return null;
   }
 
-  const colors = chartColors ?? getChartColorPalette(4);
+  const colors = chartColors ?? theme.chart.getColorPalette(4);
 
   const durationOnly = data.every(
     value => aggregateOutputType(value.seriesName) === 'duration'
@@ -94,14 +94,8 @@ function Chart({
   const xAxes = disableMultiAxis
     ? undefined
     : [
-        {
-          gridIndex: 0,
-          type: 'time' as const,
-        },
-        {
-          gridIndex: 1,
-          type: 'time' as const,
-        },
+        {gridIndex: 0, type: 'time' as const},
+        {gridIndex: 1, type: 'time' as const},
       ];
 
   const durationUnit = getDurationUnit(data);
@@ -112,7 +106,7 @@ function Chart({
           minInterval: durationUnit,
           splitNumber: definedAxisTicks,
           axisLabel: {
-            color: theme.chartLabel,
+            color: theme.tokens.content.secondary,
             formatter(value: number) {
               return axisLabelFormatter(
                 value,
@@ -131,7 +125,7 @@ function Chart({
           minInterval: durationUnit,
           max: dataMax,
           axisLabel: {
-            color: theme.chartLabel,
+            color: theme.tokens.content.secondary,
             formatter(value: number) {
               return axisLabelFormatter(
                 value,
@@ -148,7 +142,7 @@ function Chart({
           max: dataMax,
           minInterval: durationUnit,
           axisLabel: {
-            color: theme.chartLabel,
+            color: theme.tokens.content.secondary,
             formatter(value: number) {
               return axisLabelFormatter(
                 value,
@@ -169,24 +163,12 @@ function Chart({
       };
 
   const areaChartProps = {
-    seriesOptions: {
-      showSymbol: false,
-    },
+    seriesOptions: {showSymbol: false},
     grid: disableMultiAxis
       ? grid
       : [
-          {
-            top: '8px',
-            left: '24px',
-            right: '52%',
-            bottom: '16px',
-          },
-          {
-            top: '8px',
-            left: '52%',
-            right: '24px',
-            bottom: '16px',
-          },
+          {top: '8px', left: '24px', right: '52%', bottom: '16px'},
+          {top: '8px', left: '52%', right: '24px', bottom: '16px'},
         ],
     axisPointer,
     xAxes,
@@ -221,11 +203,7 @@ function Chart({
   }));
 
   const xAxis = disableXAxis
-    ? {
-        show: false,
-        axisLabel: {show: true, margin: 0},
-        axisLine: {show: false},
-      }
+    ? {show: false, axisLabel: {show: true, margin: 0}, axisLine: {show: false}}
     : undefined;
 
   return (
@@ -265,5 +243,3 @@ function Chart({
     </ChartZoom>
   );
 }
-
-export default Chart;

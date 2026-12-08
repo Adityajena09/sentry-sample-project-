@@ -1,19 +1,17 @@
-import {Fragment} from 'react';
-import {css} from '@emotion/react';
-import styled from '@emotion/styled';
+import {IconAdd} from '@sentry/icons/add';
+import {IconDelete} from '@sentry/icons/delete';
 
-import {AlertLink} from 'sentry/components/core/alert/alertLink';
-import {Button} from 'sentry/components/core/button';
-import ExternalLink from 'sentry/components/links/externalLink';
-import Link from 'sentry/components/links/link';
-import LinkWithConfirmation from 'sentry/components/links/linkWithConfirmation';
-import {PanelTable} from 'sentry/components/panels/panelTable';
-import TextCopyInput from 'sentry/components/textCopyInput';
-import {IconAdd, IconDelete} from 'sentry/icons';
+import {AlertLink} from '@sentry/scraps/alert';
+import {Button} from '@sentry/scraps/button';
+import {Confirm} from '@sentry/scraps/confirm';
+import {ExternalLink, Link} from '@sentry/scraps/link';
+import {Table, type TableColumnConfig} from '@sentry/scraps/table';
+
+import {TextCopyInput} from 'sentry/components/textCopyInput';
 import {t, tct} from 'sentry/locale';
 import type {Organization} from 'sentry/types/organization';
-import SettingsPageHeader from 'sentry/views/settings/components/settingsPageHeader';
-import TextBlock from 'sentry/views/settings/components/text/textBlock';
+import {SettingsPageHeader} from 'sentry/views/settings/components/settingsPageHeader';
+import {TextBlock} from 'sentry/views/settings/components/text/textBlock';
 
 import type {DeprecatedApiKey} from './types';
 
@@ -35,7 +33,13 @@ type Props = {
   organization: Organization;
 };
 
-function OrganizationApiKeysList({
+const API_KEY_COLUMNS: TableColumnConfig[] = [
+  {key: 'name', width: 'auto'},
+  {key: 'key', width: 'auto'},
+  {key: 'actions', width: 'auto'},
+];
+
+export function OrganizationApiKeysList({
   organization,
   keys,
   busy,
@@ -45,89 +49,85 @@ function OrganizationApiKeysList({
 }: Props) {
   const hasKeys = Boolean(keys?.length);
 
-  const action = (
-    <Button
-      priority="primary"
-      size="sm"
-      icon={<IconAdd isCircled />}
-      busy={busy}
-      disabled={busy}
-      onClick={onAddApiKey}
-    >
-      {t('New API Key')}
-    </Button>
-  );
-
   return (
     <div>
-      <SettingsPageHeader title={t('API Keys')} action={action} />
+      <SettingsPageHeader
+        title={t('API Keys')}
+        action={
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<IconAdd />}
+            busy={busy}
+            disabled={busy}
+            onClick={onAddApiKey}
+          >
+            {t('New API Key')}
+          </Button>
+        }
+      />
 
       <TextBlock>
         {tct(
           `API keys grant access to the [api:developer web API].
           If you're looking to configure a Sentry client, you'll need a
           client key which is available in your project settings.`,
-          {
-            api: <ExternalLink href="https://docs.sentry.io/api/" />,
-          }
+          {api: <ExternalLink href="https://docs.sentry.io/api/" />}
         )}
       </TextBlock>
 
       <AlertLink.Container>
-        <AlertLink to="/settings/account/api/auth-tokens/" type="info">
+        <AlertLink to="/settings/account/api/auth-tokens/" variant="info">
           {tct(
-            'Until Sentry supports OAuth, you might want to switch to using [tokens:User Auth Tokens] instead.',
-            {
-              tokens: <u />,
-            }
+            'Until Sentry supports OAuth, you might want to switch to using [tokens:Personal Tokens] instead.',
+            {tokens: <u />}
           )}
         </AlertLink>
       </AlertLink.Container>
-      <PanelTable
-        isLoading={loading}
-        isEmpty={!hasKeys}
-        emptyMessage={t('No API keys for this organization')}
-        headers={[t('Name'), t('Key'), t('Actions')]}
+      <Table
+        columns={API_KEY_COLUMNS}
+        header={
+          <Table.HeaderRow>
+            <Table.HeaderCell>{t('Name')}</Table.HeaderCell>
+            <Table.HeaderCell>{t('Key')}</Table.HeaderCell>
+            <Table.HeaderCell>{t('Actions')}</Table.HeaderCell>
+          </Table.HeaderRow>
+        }
       >
-        {keys?.map(({id, key, label}) => {
-          return (
-            <Fragment key={key}>
-              <Cell>
-                <Link to={`/settings/${organization.slug}/api-keys/${id}/`}>{label}</Link>
-              </Cell>
+        {loading && <Table.Loading />}
+        {!loading && !hasKeys && (
+          <Table.Empty>{t('No API keys for this organization')}</Table.Empty>
+        )}
+        {!loading &&
+          keys?.map(({id, key, label}) => {
+            return (
+              <Table.Row key={key}>
+                <Table.RowCell>
+                  <Link to={`/settings/${organization.slug}/api-keys/${id}/`}>
+                    {label}
+                  </Link>
+                </Table.RowCell>
 
-              <TextCopyInput size="md" monospace>
-                {key}
-              </TextCopyInput>
+                <Table.RowCell>
+                  <TextCopyInput size="md" monospace>
+                    {key}
+                  </TextCopyInput>
+                </Table.RowCell>
 
-              <Cell>
-                <LinkWithConfirmation
-                  aria-label={t('Remove API Key')}
-                  className="btn btn-default btn-sm"
-                  onConfirm={() => onRemove(id)}
-                  message={t('Are you sure you want to remove this API key?')}
-                  title={t('Remove API Key?')}
-                >
-                  <IconDelete
-                    size="xs"
-                    css={css`
-                      position: relative;
-                      top: 2px;
-                    `}
-                  />
-                </LinkWithConfirmation>
-              </Cell>
-            </Fragment>
-          );
-        })}
-      </PanelTable>
+                <Table.RowCell>
+                  <Confirm
+                    onConfirm={() => onRemove(id)}
+                    message={t('Are you sure you want to remove this API key?')}
+                  >
+                    <Button variant="danger" size="sm" icon={<IconDelete />}>
+                      {t('Remove API Key')}
+                    </Button>
+                  </Confirm>
+                </Table.RowCell>
+              </Table.Row>
+            );
+          })}
+      </Table>
     </div>
   );
 }
-
-const Cell = styled('div')`
-  display: flex;
-  align-items: center;
-`;
-
-export default OrganizationApiKeysList;

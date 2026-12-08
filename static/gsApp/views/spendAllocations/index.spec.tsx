@@ -7,7 +7,6 @@ import {SubscriptionFixture} from 'getsentry-test/fixtures/subscription';
 import {initializeOrg} from 'sentry-test/initializeOrg';
 import {
   act,
-  cleanup,
   render,
   renderGlobalModal,
   screen,
@@ -15,26 +14,28 @@ import {
   waitFor,
   within,
 } from 'sentry-test/reactTestingLibrary';
-import selectEvent from 'sentry-test/selectEvent';
+import {selectEvent} from 'sentry-test/selectEvent';
 
-import ProjectsStore from 'sentry/stores/projectsStore';
+import {toast} from '@sentry/scraps/toast';
 
-import SubscriptionStore from 'getsentry/stores/subscriptionStore';
+import {ProjectsStore} from 'sentry/stores/projectsStore';
+
+import {SubscriptionStore} from 'getsentry/stores/subscriptionStore';
 import {SpendAllocationsRoot} from 'getsentry/views/spendAllocations/index';
+
+function getAllocationRows() {
+  const table = screen.getByRole('table', {name: 'Project allocations'});
+  const rowGroups = within(table).getAllByRole('rowgroup');
+  return within(rowGroups[1]!).getAllByRole('row');
+}
 
 describe('SpendAllocations feature enable flow', () => {
   let organization: any, subscription: any, mockGet: any, dateTs: number;
   beforeEach(() => {
     organization = initializeOrg({
-      organization: {
-        features: ['spend-allocations'],
-      },
+      organization: {features: ['spend-allocations']},
     }).organization;
-    subscription = SubscriptionFixture({
-      organization,
-      plan: 'am1_f',
-      planTier: 'am1',
-    });
+    subscription = SubscriptionFixture({organization, plan: 'am1_f'});
     MockApiClient.clearMockResponses();
     dateTs = Math.max(
       Date.now() / 1000,
@@ -49,9 +50,6 @@ describe('SpendAllocations feature enable flow', () => {
       match: [MockApiClient.matchQuery({timestamp: dateTs})],
     });
   });
-  afterEach(() => {
-    cleanup();
-  });
 
   it('renders enable button for owners/billing in an org that has not enabled spend allocations', async () => {
     organization.access = [
@@ -62,51 +60,34 @@ describe('SpendAllocations feature enable flow', () => {
       'project:read',
       'project:admin',
     ];
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
-    await waitFor(() =>
-      screen.findByRole('button', {
-        name: 'Get started',
-      })
-    );
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
+    await waitFor(() => screen.findByRole('button', {name: 'Get started'}));
 
-    const enableSpendAllocations = screen.getByRole('button', {
-      name: 'Get started',
-    });
+    const enableSpendAllocations = screen.getByRole('button', {name: 'Get started'});
     expect(enableSpendAllocations).toBeInTheDocument();
     expect(enableSpendAllocations).toBeEnabled();
   });
 
-  it('does not render for YY partnership', async function () {
+  it('does not render for YY partnership', async () => {
     subscription = SubscriptionFixture({
       plan: 'am2_business',
-      planTier: 'am2',
       partner: {
         externalId: 'x123x',
         name: 'YY Org',
-        partnership: {
-          id: 'YY',
-          displayName: 'YY',
-          supportNote: 'foo',
-        },
+        partnership: {id: 'YY', displayName: 'YY', supportNote: 'foo'},
         isActive: true,
       },
       organization,
     });
     SubscriptionStore.set(organization.slug, subscription);
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
     expect(await screen.findByTestId('partnership-note')).toBeInTheDocument();
     expect(screen.queryByRole('button', {name: 'Get Started'})).not.toBeInTheDocument();
   });
 
   it('does not render enable button for non billing role for org that has not enabled spend allocations', async () => {
     organization.access = ['project:read', 'project:admin'];
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
     // Waiting a tick for requests to finish
     await act(tick);
     expect(screen.queryByRole('button', {name: 'Get Started'})).not.toBeInTheDocument();
@@ -121,9 +102,7 @@ describe('SpendAllocations feature enable flow', () => {
       'project:read',
       'project:admin',
     ];
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
     const enableSpendAllocations = await screen.findByRole('button', {
       name: 'Get started',
     });
@@ -158,9 +137,7 @@ describe('enabled Spend Allocations page', () => {
   let organization: any, subscription: any, dateTs: any;
   beforeEach(() => {
     organization = initializeOrg({
-      organization: {
-        features: ['spend-allocations'],
-      },
+      organization: {features: ['spend-allocations']},
     }).organization;
     organization.access = [
       'org:read',
@@ -170,11 +147,7 @@ describe('enabled Spend Allocations page', () => {
       'project:read',
       'project:admin',
     ];
-    subscription = SubscriptionFixture({
-      organization,
-      plan: 'am1_f',
-      planTier: 'am1',
-    });
+    subscription = SubscriptionFixture({organization, plan: 'am1_f'});
     MockApiClient.clearMockResponses();
     dateTs = Math.max(
       Date.now() / 1000,
@@ -192,35 +165,31 @@ describe('enabled Spend Allocations page', () => {
 
   it('Does not render with insufficient access', async () => {
     organization.access = ['org:read'];
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
     // Waiting a tick for requests to finish
     await act(tick);
     expect(screen.queryByTestId('spend-allocation-form')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('subhead-actions')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', {name: 'Category Errors'})
+    ).not.toBeInTheDocument();
   });
 
   it('renders allocations table', async () => {
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
-    await waitFor(() => screen.findByTestId('allocations-table'));
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
+    expect(
+      await screen.findByRole('table', {name: 'Project allocations'})
+    ).toBeInTheDocument();
   });
 
   it('renders billing metric select dropdown', async () => {
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
     expect(
       await screen.findByRole('button', {name: 'Category Errors'})
     ).toBeInTheDocument();
   });
 
   it('properly filters allocations by select dropdown', async () => {
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
 
     const dropdown = await screen.findByRole('button', {name: 'Category Errors'});
     await selectEvent.select(dropdown, 'Transactions');
@@ -228,8 +197,8 @@ describe('enabled Spend Allocations page', () => {
       await screen.findByRole('button', {name: 'Category Transactions'})
     ).toBeInTheDocument();
     await screen.findByText('Un-Allocated Transactions Pool');
-    await screen.findAllByTestId('allocation-row');
-    const tableRows = screen.getAllByTestId('allocation-row');
+    await screen.findByRole('table', {name: 'Project allocations'});
+    const tableRows = getAllocationRows();
     expect(tableRows).toHaveLength(1); // org allocations are no longer included in table rows
 
     await selectEvent.select(dropdown, 'Attachments');
@@ -237,7 +206,7 @@ describe('enabled Spend Allocations page', () => {
       await screen.findByRole('button', {name: 'Category Attachments'})
     ).toBeInTheDocument();
     await screen.findByText('Un-Allocated Attachments Pool');
-    expect(screen.getByTestId('no-allocations')).toBeInTheDocument();
+    expect(screen.getByText('No allocations set')).toBeInTheDocument();
 
     await selectEvent.openMenu(dropdown);
     // assert dropdown options are properly rendered
@@ -248,12 +217,8 @@ describe('enabled Spend Allocations page', () => {
   });
 
   it('only renders allocation-supported categories that are on the subscription', async () => {
-    const am3Sub = SubscriptionFixture({
-      organization,
-      plan: 'am3_f',
-      planTier: 'am3',
-    });
-    render(<SpendAllocationsRoot organization={organization} subscription={am3Sub} />);
+    const am3Sub = SubscriptionFixture({organization, plan: 'am3_f'});
+    render(<SpendAllocationsRoot subscription={am3Sub} />, {organization});
 
     const dropdown = await screen.findByRole('button', {name: 'Category Errors'});
     await selectEvent.openMenu(dropdown);
@@ -265,11 +230,9 @@ describe('enabled Spend Allocations page', () => {
   // NOTE: Period navigation has been removed for now
   // eslint-disable-next-line jest/no-disabled-tests
   it.skip('refetches allocations on view period change', async () => {
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
-    await screen.findAllByTestId('allocation-row');
-    const tableRows = screen.getAllByTestId('allocation-row');
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
+    await screen.findByRole('table', {name: 'Project allocations'});
+    const tableRows = getAllocationRows();
     expect(tableRows).toHaveLength(2); // default metric is error with 2 project mocks
 
     const date = new Date(dateTs * 1000);
@@ -284,26 +247,18 @@ describe('enabled Spend Allocations page', () => {
       body: mockRootAllocations,
       status: 200,
       statusCode: 200,
-      match: [
-        MockApiClient.matchQuery({
-          timestamp: nextTs,
-        }),
-      ],
+      match: [MockApiClient.matchQuery({timestamp: nextTs})],
     });
     await userEvent.click(screen.getByTestId('nextPeriod'));
-    expect(await screen.findByTestId('no-allocations')).toBeInTheDocument();
+    expect(await screen.findByText('No allocations set')).toBeInTheDocument();
     expect(mockGet_success).toHaveBeenCalledTimes(1);
   });
 
   it('deletes allocations on disable', async () => {
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
-    await waitFor(() => screen.findByTestId('allocations-table'));
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
+    await screen.findByRole('table', {name: 'Project allocations'});
     expect(
-      screen.queryByRole('button', {
-        name: 'Create Organization-Level Allocation',
-      })
+      screen.queryByRole('button', {name: 'Create Organization-Level Allocation'})
     ).not.toBeInTheDocument();
 
     MockApiClient.clearMockResponses();
@@ -321,16 +276,10 @@ describe('enabled Spend Allocations page', () => {
     });
 
     await userEvent.click(
-      screen.getByRole('button', {
-        name: 'Disable Spend Allocations',
-      })
+      screen.getByRole('button', {name: 'Disable Spend Allocations'})
     );
     renderGlobalModal();
-    await userEvent.click(
-      screen.getByRole('button', {
-        name: 'Confirm',
-      })
-    );
+    await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
     expect(mockDelete).toHaveBeenCalledTimes(1);
     expect(mockGet).toHaveBeenCalledTimes(2);
   });
@@ -340,9 +289,7 @@ describe('enabled Spend Allocations page without root', () => {
   let organization: any, subscription: any, dateTs: any, mockGet: any;
   beforeEach(() => {
     organization = initializeOrg({
-      organization: {
-        features: ['spend-allocations'],
-      },
+      organization: {features: ['spend-allocations']},
     }).organization;
     organization.access = [
       'org:read',
@@ -352,11 +299,7 @@ describe('enabled Spend Allocations page without root', () => {
       'project:read',
       'project:admin',
     ];
-    subscription = SubscriptionFixture({
-      organization,
-      plan: 'am1_f',
-      planTier: 'am1',
-    });
+    subscription = SubscriptionFixture({organization, plan: 'am1_f'});
     MockApiClient.clearMockResponses();
     dateTs = Math.max(
       Date.now() / 1000,
@@ -373,21 +316,15 @@ describe('enabled Spend Allocations page without root', () => {
   });
 
   it('renders missing root card', async () => {
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
     expect(mockGet).toHaveBeenCalledTimes(1);
     await screen.findByTestId('missing-root');
   });
 
   it('creates root allocation for billing metric', async () => {
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
 
-    await screen.findByRole('button', {
-      name: 'Create Organization-Level Allocation',
-    });
+    await screen.findByRole('button', {name: 'Create Organization-Level Allocation'});
     expect(mockGet).toHaveBeenCalledTimes(2);
     const enableSpendAllocation = screen.getByRole('button', {
       name: 'Create Organization-Level Allocation',
@@ -411,6 +348,27 @@ describe('enabled Spend Allocations page without root', () => {
     expect(requestMock).toHaveBeenCalled();
     expect(mockGet_success).toHaveBeenCalledTimes(2);
   });
+
+  it('shows a fallback error when the create request fails without a response body', async () => {
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
+
+    const enableSpendAllocation = await screen.findByRole('button', {
+      name: 'Create Organization-Level Allocation',
+    });
+
+    const requestMock = MockApiClient.addMockResponse({
+      url: `/organizations/${organization.slug}/spend-allocations/`,
+      method: 'POST',
+      statusCode: 500,
+      body: undefined,
+    });
+
+    await userEvent.click(enableSpendAllocation);
+    expect(requestMock).toHaveBeenCalled();
+    expect(
+      await screen.findByText('Unable to create spend allocation. Please try again.')
+    ).toBeInTheDocument();
+  });
 });
 
 describe('POST Create spend allocation', () => {
@@ -432,15 +390,9 @@ describe('POST Create spend allocation', () => {
       }),
     ];
     organization = initializeOrg({
-      organization: {
-        features: ['spend-allocations'],
-      },
+      organization: {features: ['spend-allocations']},
     }).organization;
-    subscription = SubscriptionFixture({
-      organization,
-      plan: 'am1_f',
-      planTier: 'am1',
-    });
+    subscription = SubscriptionFixture({organization, plan: 'am1_f'});
     MockApiClient.clearMockResponses();
     dateTs = Math.max(
       Date.now() / 1000,
@@ -464,9 +416,7 @@ describe('POST Create spend allocation', () => {
   });
 
   it('opens and closes form', async () => {
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
     expect(
       await screen.findByRole('button', {name: 'New Allocation'})
     ).toBeInTheDocument();
@@ -485,14 +435,36 @@ describe('POST Create spend allocation', () => {
     expect(screen.queryByTestId('spend-allocation-form')).not.toBeInTheDocument();
   });
 
+  it('creates an allocation without period timestamps', async () => {
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
+    await screen.findByText('Un-Allocated Errors Pool');
+    await userEvent.click(screen.getByRole('button', {name: 'New Allocation'}));
+    renderGlobalModal();
+
+    await screen.findByTestId('spend-allocation-form');
+    await selectEvent.select(
+      screen.getByText('Select a project to continue'),
+      'Projfoo-transaction'
+    );
+    await userEvent.clear(screen.getByTestId('allocation-input'));
+    await userEvent.type(screen.getByTestId('allocation-input'), '35');
+    await userEvent.click(screen.getByTestId('spend-allocation-submit'));
+
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(mockPost.mock.calls[0][1].data).toEqual({
+      billing_metric: 'error',
+      target_id: '3',
+      target_type: 'Project',
+      desired_quantity: '35',
+    });
+  });
+
   it('filters target project list', async () => {
     // TODO: figure out how to write tests for SelectField component.
   });
 
   it('prevents submit on incomplete form', async () => {
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
     expect(
       await screen.findByRole('button', {name: 'New Allocation'})
     ).toBeInTheDocument();
@@ -524,15 +496,9 @@ describe('Disable Submit button in Spend Allocation', () => {
       }),
     ];
     organization = initializeOrg({
-      organization: {
-        features: ['spend-allocations'],
-      },
+      organization: {features: ['spend-allocations']},
     }).organization;
-    subscription = SubscriptionFixture({
-      organization,
-      plan: 'am1_f',
-      planTier: 'am1',
-    });
+    subscription = SubscriptionFixture({organization, plan: 'am1_f'});
     MockApiClient.clearMockResponses();
     dateTs = Math.max(
       Date.now() / 1000,
@@ -550,9 +516,7 @@ describe('Disable Submit button in Spend Allocation', () => {
   });
 
   it('prevents submit with no root allocations', async () => {
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
     expect(
       await screen.findByRole('button', {name: 'New Allocation'})
     ).toBeInTheDocument();
@@ -571,15 +535,9 @@ describe('DELETE spend allocation', () => {
   let organization: any, subscription: any, mockDelete: any, mockGet: any, dateTs: number;
   beforeEach(() => {
     organization = initializeOrg({
-      organization: {
-        features: ['spend-allocations'],
-      },
+      organization: {features: ['spend-allocations']},
     }).organization;
-    subscription = SubscriptionFixture({
-      organization,
-      plan: 'am1_f',
-      planTier: 'am1',
-    });
+    subscription = SubscriptionFixture({organization, plan: 'am1_f'});
     MockApiClient.clearMockResponses();
     dateTs = Math.max(
       Date.now() / 1000,
@@ -608,25 +566,30 @@ describe('DELETE spend allocation', () => {
     });
   });
   it('renders delete button for project allocations', async () => {
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
-    await screen.findAllByTestId('allocation-row');
-    const tableRows = screen.getAllByTestId('allocation-row');
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
+    await screen.findByRole('table', {name: 'Project allocations'});
+    const tableRows = getAllocationRows();
     expect(tableRows).toHaveLength(2);
-    expect(within(tableRows[0]!).getByTestId('delete')).toBeInTheDocument();
-    expect(within(tableRows[1]!).getByTestId('delete')).toBeInTheDocument();
+    expect(
+      within(tableRows[0]!).getByRole('button', {name: 'Delete'})
+    ).toBeInTheDocument();
+    expect(
+      within(tableRows[1]!).getByRole('button', {name: 'Delete'})
+    ).toBeInTheDocument();
   });
   it('fires delete request on click', async () => {
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
     expect(mockGet.mock.calls).toHaveLength(1);
-    await screen.findAllByTestId('allocation-row');
-    const tableRows = screen.getAllByTestId('allocation-row');
-    await userEvent.click(within(tableRows[0]!).getByTestId('delete'));
+    await screen.findByRole('table', {name: 'Project allocations'});
+    const tableRows = getAllocationRows();
+    await userEvent.click(within(tableRows[0]!).getByRole('button', {name: 'Delete'}));
 
     expect(mockDelete.mock.calls).toHaveLength(1);
+    expect(mockDelete.mock.calls[0][1].query).toEqual({
+      billing_metric: 'error',
+      target_id: 1,
+      target_type: 'Project',
+    });
     // Assert that it refetches allocations on success
     expect(mockGet.mock.calls).toHaveLength(4);
   });
@@ -651,15 +614,9 @@ describe('PUT edit spend allocation', () => {
       }),
     ];
     organization = initializeOrg({
-      organization: {
-        features: ['spend-allocations'],
-      },
+      organization: {features: ['spend-allocations']},
     }).organization;
-    subscription = SubscriptionFixture({
-      organization,
-      plan: 'am1_f',
-      planTier: 'am1',
-    });
+    subscription = SubscriptionFixture({organization, plan: 'am1_f'});
     MockApiClient.clearMockResponses();
     dateTs = Math.max(
       Date.now() / 1000,
@@ -683,16 +640,14 @@ describe('PUT edit spend allocation', () => {
   });
 
   it('opens, initializes form on edit, and submits PUT', async () => {
-    render(
-      <SpendAllocationsRoot organization={organization} subscription={subscription} />
-    );
-    await screen.findAllByTestId('allocation-row');
-    const tableRows = screen.getAllByTestId('allocation-row');
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
+    await screen.findByRole('table', {name: 'Project allocations'});
+    const tableRows = getAllocationRows();
     expect(tableRows).toHaveLength(2);
-    expect(within(tableRows[0]!).getByTestId('edit')).toBeInTheDocument();
+    expect(within(tableRows[0]!).getByRole('button', {name: 'Edit'})).toBeInTheDocument();
 
     // Should be editing the first 'error' allocation (mockSpendAllocations[2])
-    await userEvent.click(within(tableRows[0]!).getByTestId('edit'));
+    await userEvent.click(within(tableRows[0]!).getByRole('button', {name: 'Edit'}));
     renderGlobalModal();
 
     expect(await screen.findByRole('button', {name: 'Cancel'})).toBeInTheDocument();
@@ -716,5 +671,80 @@ describe('PUT edit spend allocation', () => {
     await userEvent.click(screen.getByText('Save Changes'));
 
     expect(mockPut.mock.calls).toHaveLength(1);
+  });
+
+  it('edits an allocation without period timestamps', async () => {
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
+    await screen.findByRole('table', {name: 'Project allocations'});
+
+    await userEvent.click(
+      within(getAllocationRows()[1]!).getByRole('button', {name: 'Edit'})
+    );
+    renderGlobalModal();
+    await screen.findByTestId('spend-allocation-form');
+    expect(screen.getByTestId('allocation-input')).toHaveValue(50);
+
+    await userEvent.clear(screen.getByTestId('allocation-input'));
+    await userEvent.type(screen.getByTestId('allocation-input'), '80');
+    await userEvent.click(screen.getByText('Save Changes'));
+
+    expect(mockPut).toHaveBeenCalledTimes(1);
+    expect(mockPut.mock.calls[0][1].data).toEqual({
+      billing_metric: 'error',
+      target_id: '2',
+      target_type: 'Project',
+      desired_quantity: '80',
+    });
+  });
+
+  it('shows a fallback error when the save request fails without a response body', async () => {
+    jest.spyOn(toast, 'error');
+    const failedPut = MockApiClient.addMockResponse({
+      url: `/organizations/${organization.slug}/spend-allocations/`,
+      method: 'PUT',
+      statusCode: 500,
+      body: undefined,
+    });
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
+    await screen.findByRole('table', {name: 'Project allocations'});
+
+    await userEvent.click(
+      within(getAllocationRows()[0]!).getByRole('button', {name: 'Edit'})
+    );
+    renderGlobalModal();
+    await screen.findByTestId('spend-allocation-form');
+    await userEvent.click(screen.getByText('Save Changes'));
+
+    expect(failedPut).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Unable to save spend allocation. Please try again.'
+      )
+    );
+    // The form stays open so the allocation can be saved again.
+    expect(screen.getByTestId('spend-allocation-form')).toBeInTheDocument();
+  });
+
+  it('shows the server error detail when the save request is rejected', async () => {
+    jest.spyOn(toast, 'error');
+    const detail =
+      'The quantity specified is greater than the amount available. Contact sales@sentry.io to increase your limit.';
+    MockApiClient.addMockResponse({
+      url: `/organizations/${organization.slug}/spend-allocations/`,
+      method: 'PUT',
+      statusCode: 409,
+      body: {detail},
+    });
+    render(<SpendAllocationsRoot subscription={subscription} />, {organization});
+    await screen.findByRole('table', {name: 'Project allocations'});
+
+    await userEvent.click(
+      within(getAllocationRows()[0]!).getByRole('button', {name: 'Edit'})
+    );
+    renderGlobalModal();
+    await screen.findByTestId('spend-allocation-form');
+    await userEvent.click(screen.getByText('Save Changes'));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(detail));
   });
 });

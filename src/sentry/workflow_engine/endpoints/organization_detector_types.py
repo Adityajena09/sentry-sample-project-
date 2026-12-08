@@ -1,8 +1,10 @@
 from drf_spectacular.utils import extend_schema
+from rest_framework.request import Request
+from rest_framework.response import Response
 
 from sentry.api.api_owners import ApiOwner
 from sentry.api.api_publish_status import ApiPublishStatus
-from sentry.api.base import region_silo_endpoint
+from sentry.api.base import cell_silo_endpoint
 from sentry.api.bases import OrganizationEndpoint
 from sentry.api.paginator import OffsetPaginator
 from sentry.apidocs.constants import (
@@ -13,10 +15,13 @@ from sentry.apidocs.constants import (
 )
 from sentry.apidocs.parameters import GlobalParams
 from sentry.apidocs.utils import inline_sentry_response_serializer
-from sentry.issues import grouptype
+from sentry.models.organization import Organization
+from sentry.workflow_engine.endpoints.utils.detector_filters import get_excluded_detector_types
+from sentry.workflow_engine.registry import detector_settings_registry
+from sentry.workflow_engine.types import WorkflowEngineAPIOperation
 
 
-@region_silo_endpoint
+@cell_silo_endpoint
 class OrganizationDetectorTypeIndexEndpoint(OrganizationEndpoint):
     publish_status = {
         "GET": ApiPublishStatus.EXPERIMENTAL,
@@ -36,14 +41,17 @@ class OrganizationDetectorTypeIndexEndpoint(OrganizationEndpoint):
             404: RESPONSE_NOT_FOUND,
         },
     )
-    def get(self, request, organization):
+    def get(self, request: Request, organization: Organization) -> Response[list[str]]:
         """
         Returns a list of detector types for a given org
         """
+        excluded_types = get_excluded_detector_types(
+            WorkflowEngineAPIOperation.DISCOVER, organization, actor=request.user
+        )
         type_slugs = [
-            gt.slug
-            for gt in grouptype.registry.get_visible(organization)
-            if gt.detector_handler is not None
+            detector_type
+            for detector_type, settings in detector_settings_registry.registrations.items()
+            if settings.handler is not None and detector_type not in excluded_types
         ]
         type_slugs.sort()
 

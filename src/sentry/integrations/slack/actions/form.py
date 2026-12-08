@@ -9,7 +9,13 @@ from django.core.exceptions import ValidationError
 from django.utils.translation import gettext_lazy as _
 
 from sentry.integrations.services.integration import integration_service
-from sentry.integrations.slack.utils.channel import strip_channel_name, validate_channel_id
+from sentry.integrations.slack.utils.channel import (
+    get_channel_id,
+    get_slack_entity_info,
+    get_slack_entity_name,
+    strip_channel_name,
+    validate_slack_entity_id,
+)
 from sentry.integrations.slack.utils.constants import SLACK_RATE_LIMITED_MESSAGE
 from sentry.shared_integrations.exceptions import ApiRateLimitedError, DuplicateDisplayNameError
 from sentry.utils.forms import set_field_choices
@@ -19,14 +25,13 @@ logger = logging.getLogger("sentry.rules")
 
 class SlackNotifyServiceForm(forms.Form):
     workspace = forms.ChoiceField(choices=(), widget=forms.Select())
-    channel = forms.CharField(widget=forms.TextInput())
+    channel = forms.CharField(required=False, widget=forms.TextInput())
     channel_id = forms.CharField(required=False, widget=forms.TextInput())
     tags = forms.CharField(required=False, widget=forms.TextInput())
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         # NOTE: Workspace maps directly to the integration ID
         self._workspace_list = [(i.id, i.name) for i in kwargs.pop("integrations")]
-        self.channel_transformer = kwargs.pop("channel_transformer")
 
         super().__init__(*args, **kwargs)
 
@@ -34,11 +39,6 @@ class SlackNotifyServiceForm(forms.Form):
             self.fields["workspace"].initial = self._workspace_list[0][0]
 
         set_field_choices(self.fields["workspace"], self._workspace_list)
-
-        # XXX(meredith): When this gets set to True, it lets the RuleSerializer
-        # know to only save if and when we have the channel_id. The rule will get saved
-        # in the task (integrations/slack/tasks.py) if the channel_id is found.
-        self._pending_save = False
 
     def _format_slack_error_message(self, message: str) -> Any:
         return _(f"Slack: {message}")
@@ -49,6 +49,7 @@ class SlackNotifyServiceForm(forms.Form):
             or self.data.get("input_channel_id")
             or self.data.get("channel_id")
         )
+        channel_name = str(self.data.get("channel") or "").strip()
         if channel_id:
             logger.info(
                 "rule.slack.provide_channel_id",
@@ -57,13 +58,11 @@ class SlackNotifyServiceForm(forms.Form):
                     "channel_id": self.data.get("channel_id"),
                 },
             )
-            if not self.data.get("channel"):
-                raise forms.ValidationError(
-                    self._format_slack_error_message("Channel name is a required field."),
-                    code="invalid",
-                )
-            # default to "#" if they have the channel name without the prefix
-            channel_prefix = self.data["channel"][0] if self.data["channel"][0] == "@" else "#"
+        elif not channel_name:
+            raise forms.ValidationError(
+                self._format_slack_error_message("Channel name or channel ID is required."),
+                code="invalid",
+            )
 
         cleaned_data = super().clean()
         if cleaned_data is None:
@@ -77,11 +76,16 @@ class SlackNotifyServiceForm(forms.Form):
 
         if channel_id:
             try:
-                validate_channel_id(
-                    self.data["channel"],
-                    integration_id=workspace,
-                    input_channel_id=channel_id,
-                )
+                if channel_name:
+                    validate_slack_entity_id(
+                        integration_id=workspace,
+                        input_name=self.data["channel"],
+                        input_id=channel_id,
+                    )
+                else:
+                    # Only the ID was provided: resolve the name from Slack.
+                    info = get_slack_entity_info(integration_id=workspace, input_id=channel_id)
+                    cleaned_data["channel"] = get_slack_entity_name(info)
             except ValidationError as e:
                 params = {"channel": self.data.get("channel"), "channel_id": channel_id}
                 raise forms.ValidationError(
@@ -106,7 +110,7 @@ class SlackNotifyServiceForm(forms.Form):
         # are assuming that they passed in the correct channel_id for the channel
         if not channel_id:
             try:
-                channel_data = self.channel_transformer(integration, channel)
+                channel_data = get_channel_id(integration, channel)
                 channel_prefix, channel_id, timed_out = asdict(channel_data).values()
             except DuplicateDisplayNameError:
                 domain = integration.metadata["domain_name"]
@@ -130,7 +134,6 @@ class SlackNotifyServiceForm(forms.Form):
         channel = strip_channel_name(channel)
         if channel_id is None and timed_out:
             cleaned_data["channel"] = channel_prefix + channel
-            self._pending_save = True
             return cleaned_data
 
         if channel_id is None and workspace is not None:

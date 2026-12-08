@@ -1,19 +1,21 @@
 import styled from '@emotion/styled';
+import {IconBusiness} from '@sentry/icons/business';
+import {IconCheckmark} from '@sentry/icons/checkmark';
+import {IconWarning} from '@sentry/icons/warning';
 
-import Link from 'sentry/components/links/link';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import {IconBusiness, IconCheckmark, IconWarning} from 'sentry/icons';
+import {Link} from '@sentry/scraps/link';
+
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {Organization} from 'sentry/types/organization';
-import {OrganizationContext} from 'sentry/views/organizationContext';
+import {OrganizationContext} from 'sentry/utils/organizationContext';
 
-import TrialStarter from 'getsentry/components/trialStarter';
-import UpgradeOrTrialButton from 'getsentry/components/upgradeOrTrialButton';
+import {SubscriptionLoadingFallback} from 'getsentry/components/subscriptionLoadingFallback';
+import {TrialStarter} from 'getsentry/components/trialStarter';
+import {UpgradeOrTrialButton} from 'getsentry/components/upgradeOrTrialButton';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
 import type {Subscription} from 'getsentry/types';
-import {getTrialLength, hasJustStartedPlanTrial} from 'getsentry/utils/billing';
-
-import withSubscription from './withSubscription';
+import {getTrialLength, hasJustStartedPlanTrial, isTrial} from 'getsentry/utils/billing';
 
 type MemberInviteProps = {
   children: (opts: {
@@ -24,27 +26,137 @@ type MemberInviteProps = {
   }) => React.ReactElement;
   onSendInvites: () => void;
   organization: Organization;
-  subscription: Subscription;
   willInvite: boolean;
 };
 
-function MemberInviteModalCustomization({
+type TrialStarterRenderProps = Parameters<
+  React.ComponentProps<typeof TrialStarter>['children']
+>[0];
+
+type TrialHeaderInfoProps = Pick<
+  TrialStarterRenderProps,
+  'trialStarting' | 'trialStarted' | 'trialFailed'
+> & {
+  canTrial: Subscription['canTrial'];
+  isOverMemberLimit: boolean;
+  organization: Organization;
+  subscription: Subscription;
+  totalLicenses: Subscription['totalLicenses'];
+  trialLength: ReturnType<typeof getTrialLength>;
+};
+
+function TrialHeaderInfo({
+  canTrial,
+  isOverMemberLimit,
+  organization,
+  subscription,
+  totalLicenses,
+  trialLength,
+  trialStarting,
+  trialStarted,
+  trialFailed,
+}: TrialHeaderInfoProps) {
+  const allowedToStartTrial = organization.access.includes('org:billing');
+  const isExpired = !canTrial && !isTrial(subscription);
+  const trialStartText = t('Start your %s day Business Plan trial today!', trialLength);
+
+  const upgradeOrTrialButton = (
+    <UpgradeOrTrialButton
+      source="member_invite_modal"
+      subscription={subscription}
+      organization={organization}
+      upgradePriority="secondary"
+    />
+  );
+
+  if (isOverMemberLimit) {
+    return (
+      <TrialInfo status="error">
+        <IconWarning />
+        {tct(
+          'You have reached your [totalLicenses] member limit. Upgrade to invite more members.',
+          {totalLicenses}
+        )}
+        {upgradeOrTrialButton}
+      </TrialInfo>
+    );
+  }
+
+  // hasJustStartedPlanTrial based on isTrial (plan is a trial plan) and isTrialStarted which comes from updating the subscription after a trial, trialStarted comes from the trial starter widget
+  if (hasJustStartedPlanTrial(subscription) || trialStarted) {
+    return (
+      <TrialInfo status="success">
+        <IconCheckmark />
+        {t('Your %s day Business Plan Trial has been activated!', trialLength)}
+      </TrialInfo>
+    );
+  }
+  if (isExpired) {
+    return (
+      <TrialInfo status="error">
+        <IconWarning />
+        {t(
+          'Your %s day Business Plan Trial has expired. Upgrade to invite more members.',
+          trialLength
+        )}
+        {upgradeOrTrialButton}
+      </TrialInfo>
+    );
+  }
+  if (trialStarting) {
+    return (
+      <TrialInfo>
+        <LoadingIndicator mini relative size={16} />
+        {trialStartText}
+      </TrialInfo>
+    );
+  }
+  if (trialFailed) {
+    return (
+      <TrialInfo status="error">
+        <IconWarning />
+        {tct(
+          `There was a problem starting your trial. Check your
+       [settings:subscription settings].`,
+          {settings: <Link to={`/settings/${organization.slug}/billing/`} />}
+        )}
+      </TrialInfo>
+    );
+  }
+  if (!allowedToStartTrial) {
+    return (
+      <TrialInfo status="error">
+        <IconWarning />
+        {t(
+          `You do not have permission to upgrade or start a trial to invite
+       members. Contact your organization owner or billing manager.`
+        )}
+        {upgradeOrTrialButton}
+      </TrialInfo>
+    );
+  }
+  return (
+    <TrialInfo>
+      <IconBusiness size="md" />
+      {trialStartText}
+      {upgradeOrTrialButton}
+    </TrialInfo>
+  );
+}
+
+function MemberInviteModalCustomizationContent({
   organization,
   willInvite,
   onSendInvites,
   children,
   subscription,
-}: MemberInviteProps) {
-  const {totalMembers, canTrial, isTrial, totalLicenses} = subscription;
+}: MemberInviteProps & {subscription: Subscription}) {
+  const {totalMembers, canTrial, totalLicenses} = subscription;
   const usedSeats = totalMembers ?? 0;
-  const isOverMemberLimit: boolean = totalLicenses > 0 && usedSeats >= totalLicenses;
+  const isOverMemberLimit = totalLicenses > 0 && usedSeats >= totalLicenses;
 
   const renderPassthrough = () =>
-    children({
-      sendInvites: onSendInvites,
-      canSend: true,
-      isOverMemberLimit,
-    });
+    children({sendInvites: onSendInvites, canSend: true, isOverMemberLimit});
 
   // We don't need to do anything if the modal isn't going to actually sent
   // member invites.
@@ -52,13 +164,11 @@ function MemberInviteModalCustomization({
     return renderPassthrough();
   }
 
-  type RenderProps = Parameters<React.ComponentProps<typeof TrialStarter>['children']>[0];
-
   const trialStarterRenderer = ({
     trialStarting,
     trialStarted,
     trialFailed,
-  }: RenderProps) => {
+  }: TrialStarterRenderProps) => {
     // maxMembers is null for paid plans
     const hasSeats = !totalLicenses || usedSeats < totalLicenses;
 
@@ -67,98 +177,21 @@ function MemberInviteModalCustomization({
       return renderPassthrough();
     }
 
-    const allowedToStartTrial = organization.access.includes('org:billing');
-    const isExpired = !canTrial && !isTrial;
     const trialLength = getTrialLength(organization);
-
-    const trialStartText = t('Start your %s day Business Plan trial today!', trialLength);
-
-    const upgradeOrTrialButton = (
-      <UpgradeOrTrialButton
-        source="member_invite_modal"
-        subscription={subscription}
-        organization={organization}
-        upgradePriority="default"
-      />
-    );
-
-    function getHeaderInfo() {
-      if (isOverMemberLimit) {
-        return (
-          <TrialInfo status="error">
-            <IconWarning />
-            {tct(
-              'You have reached your [totalLicenses] member limit. Upgrade to invite more members.',
-              {totalLicenses}
-            )}
-            {upgradeOrTrialButton}
-          </TrialInfo>
-        );
-      }
-      // hasJustStartedPlanTrial based on isTrial (plan is a trial plan) and isTrialStarted which comes from updating the subscription after a trial, trialStarted comes from the trial starter widget
-      if (hasJustStartedPlanTrial(subscription) || trialStarted) {
-        return (
-          <TrialInfo status="success">
-            <IconCheckmark />
-            {t('Your %s day Business Plan Trial has been activated!', trialLength)}
-          </TrialInfo>
-        );
-      }
-      if (isExpired) {
-        return (
-          <TrialInfo status="error">
-            <IconWarning />
-            {t(
-              'Your %s day Business Plan Trial has expired. Upgrade to invite more members.',
-              trialLength
-            )}
-            {upgradeOrTrialButton}
-          </TrialInfo>
-        );
-      }
-      if (trialStarting) {
-        return (
-          <TrialInfo>
-            <LoadingIndicator mini relative hideMessage size={16} />
-            {trialStartText}
-          </TrialInfo>
-        );
-      }
-      if (trialFailed) {
-        return (
-          <TrialInfo status="error">
-            <IconWarning />
-            {tct(
-              `There was a problem starting your trial. Check your
-           [settings:subscription settings].`,
-              {settings: <Link to={`/settings/${organization.slug}/billing/`} />}
-            )}
-          </TrialInfo>
-        );
-      }
-      if (!allowedToStartTrial) {
-        return (
-          <TrialInfo status="error">
-            <IconWarning />
-            {t(
-              `You do not have permission to upgrade or start a trial to invite
-           members. Contact your organization owner or billing manager.`
-            )}
-            {upgradeOrTrialButton}
-          </TrialInfo>
-        );
-      }
-      return (
-        <TrialInfo>
-          <IconBusiness gradient withShine size="md" />
-          {trialStartText}
-          {upgradeOrTrialButton}
-        </TrialInfo>
-      );
-    }
-
     return children({
-      headerInfo: getHeaderInfo(),
+      headerInfo: (
+        <TrialHeaderInfo
+          canTrial={canTrial}
+          isOverMemberLimit={isOverMemberLimit}
+          organization={organization}
+          subscription={subscription}
+          totalLicenses={totalLicenses}
+          trialLength={trialLength}
+          trialStarting={trialStarting}
+          trialStarted={trialStarted}
+          trialFailed={trialFailed}
+        />
+      ),
       canSend: true,
       sendInvites: onSendInvites,
       isOverMemberLimit,
@@ -180,28 +213,31 @@ const TrialInfo = styled('div')<{status?: string}>`
   display: grid;
   min-height: 50px;
   grid-template-columns: 20px 1fr max-content;
-  gap: ${space(1.5)};
-  padding: ${space(1.5)};
-  margin: ${space(2)} 0;
+  gap: ${p => p.theme.space.lg};
+  padding: ${p => p.theme.space.lg};
+  margin: ${p => p.theme.space.xl} 0;
   align-items: center;
-  font-size: ${p => p.theme.fontSizeMedium};
-  background: ${p => p.theme.backgroundSecondary};
+  font-size: ${p => p.theme.font.size.md};
+  background: ${p => p.theme.tokens.background.secondary};
   border-radius: 3px;
-  ${p => p.status === 'error' && `color: ${p.theme.red300}`};
+  ${p => p.status === 'error' && `color: ${p.theme.colors.red400}`};
 
   > :first-child {
     justify-self: center;
-    ${p => p.status === 'success' && `color: ${p.theme.green300}`};
+    ${p => p.status === 'success' && `color: ${p.theme.colors.green400}`};
   }
 `;
 
-// wraps the component to add the organization context
-function MemberInviteModalCustomizationWrapper(props: MemberInviteProps) {
+export function MemberInviteModalCustomization(props: MemberInviteProps) {
+  const subscription = useSubscription({organization: props.organization});
+
+  if (!subscription) {
+    return <SubscriptionLoadingFallback organization={props.organization} />;
+  }
+
   return (
-    <OrganizationContext.Provider value={props.organization}>
-      <MemberInviteModalCustomization {...props} />
-    </OrganizationContext.Provider>
+    <OrganizationContext value={props.organization}>
+      <MemberInviteModalCustomizationContent {...props} subscription={subscription} />
+    </OrganizationContext>
   );
 }
-
-export default withSubscription(MemberInviteModalCustomizationWrapper);

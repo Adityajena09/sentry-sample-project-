@@ -1,59 +1,53 @@
-import Feature from 'sentry/components/acl/feature';
-import Breadcrumbs from 'sentry/components/breadcrumbs';
-import * as Layout from 'sentry/components/layouts/thirds';
+import {useQueryStates} from 'nuqs';
+
+import {Stack} from '@sentry/scraps/layout';
+
+import {Feature} from 'sentry/components/acl/feature';
 import {NoAccess} from 'sentry/components/noAccess';
-import PageFiltersContainer from 'sentry/components/organizations/pageFilters/container';
-import SentryDocumentTitle from 'sentry/components/sentryDocumentTitle';
+import {SentryDocumentTitle} from 'sentry/components/sentryDocumentTitle';
 import {t} from 'sentry/locale';
-import {useLocation} from 'sentry/utils/useLocation';
-import useOrganization from 'sentry/utils/useOrganization';
-import {getTitleFromLocation} from 'sentry/views/explore/contexts/pageParamsContext/title';
-import {MultiQueryModeContent} from 'sentry/views/explore/multiQueryMode/content';
+import {defined} from 'sentry/utils/defined';
+import {parseAsScalar} from 'sentry/utils/url/parseAsScalar';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {ExploreSavedQueryBreadcrumbs} from 'sentry/views/explore/components/exploreSavedQueryBreadcrumbs';
+import {TopBar} from 'sentry/views/navigation/topBar';
 import {makeTracesPathname} from 'sentry/views/traces/pathnames';
 
-export default function MultiQueryMode() {
-  const location = useLocation();
-  const organization = useOrganization();
-  const title = getTitleFromLocation(location);
+import {MultiQueryModeContent} from './content';
 
-  const hasSavedQueries = organization.features.includes('performance-saved-queries');
+export default function MultiQueryMode() {
+  const organization = useOrganization();
+  const [{title, id}] = useQueryStates({title: parseAsScalar, id: parseAsScalar});
 
   return (
     <Feature
-      features="explore-multi-query"
+      features="visibility-explore-view"
       organization={organization}
       renderDisabled={NoAccess}
     >
       <SentryDocumentTitle title={t('Compare Queries')} orgSlug={organization.slug}>
-        <Layout.Header>
-          <Layout.HeaderContent>
-            <Breadcrumbs
-              crumbs={[
-                {
-                  label: t('Explore'),
-                },
-                {
-                  label: t('Traces'),
-                  to: makeTracesPathname({
-                    organization,
-                    path: '/',
-                  }),
-                },
-                {
-                  label: t('Compare Queries'),
-                },
-              ]}
-            />
-            <Layout.Title>
-              {hasSavedQueries && title ? title : t('Compare Queries')}
-            </Layout.Title>
-          </Layout.HeaderContent>
-        </Layout.Header>
-        <Layout.Page>
-          <PageFiltersContainer>
-            <MultiQueryModeContent />
-          </PageFiltersContainer>
-        </Layout.Page>
+        {defined(id) && title ? (
+          <ExploreSavedQueryBreadcrumbs
+            surface="compare"
+            savedQueryId={id}
+            title={title}
+          />
+        ) : (
+          <TopBar.Slot
+            name="breadcrumbs"
+            title={{type: 'page-title', label: title || t('Compare Queries')}}
+            items={[
+              {
+                type: 'link',
+                label: t('Traces'),
+                to: makeTracesPathname({organization, path: '/'}),
+              },
+            ]}
+          />
+        )}
+        <Stack flex={1}>
+          <MultiQueryModeContent />
+        </Stack>
       </SentryDocumentTitle>
     </Feature>
   );

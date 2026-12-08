@@ -1,9 +1,8 @@
-import Color from 'color';
-import type {ZRLineType} from 'echarts/types/src/util/types';
+// eslint-disable-next-line no-restricted-imports
+import color from 'color';
 
 import type {Series} from 'sentry/types/echarts';
-
-import {ChartType} from '../../../views/insights/common/components/chart';
+import {ChartType} from 'sentry/views/insights/common/components/chartTypes';
 
 const AVERAGE_INGESTION_DELAY_MS = 90_000;
 /**
@@ -34,11 +33,8 @@ export function createIngestionSeries(
     return [orignalSeries];
   }
 
-  const series = [
-    {
-      ...orignalSeries,
-      data: orignalSeries.data.slice(0, -ingestionBuckets),
-    },
+  const series: Series[] = [
+    {...orignalSeries, data: orignalSeries.data.slice(0, -ingestionBuckets)},
   ];
 
   if (displayType === ChartType.BAR) {
@@ -86,9 +82,7 @@ function createIngestionLineSeries(series: Series, fogBucketCnt = 0) {
     silent: true,
     // We include the last non-fog of war bucket so that the line is connected
     data: series.data.slice(-fogBucketCnt - 1),
-    lineStyle: {
-      type: 'dotted' as ZRLineType,
-    },
+    lineStyle: {type: 'dotted' as const},
   };
 }
 
@@ -101,8 +95,8 @@ function createIngestionAreaSeries(series: Series, fogBucketCnt = 0) {
     // We include the last non-fog of war bucket so that the line is connected
     data: series.data.slice(-fogBucketCnt - 1),
     lineStyle: {
-      type: 'dotted' as ZRLineType,
-      color: Color(series.color).lighten(0.3).string(),
+      type: 'dotted' as const,
+      color: color(series.color).lighten(0.3).string(),
     },
   };
 }

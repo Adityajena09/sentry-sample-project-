@@ -1,27 +1,24 @@
 import styled from '@emotion/styled';
+import moment from 'moment-timezone';
 
-import {Button} from 'sentry/components/core/button';
-import Panel from 'sentry/components/panels/panel';
+import {Button} from '@sentry/scraps/button';
+import {Container, Flex, Grid} from '@sentry/scraps/layout';
+
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {Organization} from 'sentry/types/organization';
-import TextBlock from 'sentry/views/settings/components/text/textBlock';
+import {TextBlock} from 'sentry/views/settings/components/text/textBlock';
 
 import {openUpsellModal} from 'getsentry/actionCreators/modal';
 import type {Subscription} from 'getsentry/types';
-import {getTrialDaysLeft} from 'getsentry/utils/billing';
-import {listDisplayNames} from 'getsentry/utils/dataCategory';
+import {getTrialDaysLeft, isTrial} from 'getsentry/utils/billing';
 
-import TrialBadge from './trial/badge';
+import {TrialBadge} from './trial/badge';
 import {ButtonWrapper, SubscriptionBody} from './styles';
 
-type Props = {
-  organization: Organization;
-  subscription: Subscription;
-};
+type Props = {organization: Organization; subscription: Subscription};
 
-function TrialAlert({organization, subscription}: Props) {
-  if (!subscription.isTrial) {
+export function TrialAlert({organization, subscription}: Props) {
+  if (!isTrial(subscription)) {
     return null;
   }
 
@@ -33,48 +30,34 @@ function TrialAlert({organization, subscription}: Props) {
 
   const trialName = subscription.isEnterpriseTrial
     ? t('Enterprise Trial')
-    : subscription.isPerformancePlanTrial
-      ? t('Performance Trial')
-      : t('Business Plan Trial');
+    : t('Business Plan Trial');
 
-  const featuresName = subscription.isPerformancePlanTrial
-    ? 'performance'
-    : 'business plan';
-
-  const oxfordCategories = listDisplayNames({
-    plan: subscription.planDetails,
-    categories: subscription.planDetails.categories,
-    hadCustomDynamicSampling: subscription.hadCustomDynamicSampling,
-  });
+  const trialType = subscription.isEnterpriseTrial ? t('Enterprise') : t('Business');
+  const trialEndDate = moment(subscription.trialEnd).utc().format('MMM D, YYYY');
 
   return (
-    <Panel data-test-id="trial-alert">
-      <SubscriptionBody withPadding>
-        <TrialInfo>
-          <TrialHeader>
+    <Container
+      data-test-id="trial-alert"
+      background="primary"
+      borderColor="primary"
+      radius="md"
+    >
+      <SubscriptionBody>
+        <Grid gap="md" autoRows="auto">
+          <Flex align="center" gap="md">
             <StyledHeading>{trialName}</StyledHeading>
             <TrialBadge subscription={subscription} organization={organization} />
-          </TrialHeader>
+          </Flex>
           <StyledSubText>
-            {subscription.isEnterpriseTrial || subscription.isPerformancePlanTrial
-              ? tct(
-                  "With your trial you have access to Sentry's [featuresName] features, and [additionalData].",
-                  {
-                    featuresName,
-                    additionalData: subscription.isEnterpriseTrial
-                      ? t('unlimited %s', oxfordCategories)
-                      : t('unlimited transactions and attachments'),
-                  }
-                )
-              : tct(
-                  "With your trial you have access to Sentry's [featuresName] features.",
-                  {featuresName}
-                )}
+            {tct(
+              'Your [trialType] trial is separate from your plan and stays active until [trialEndDate].',
+              {trialType, trialEndDate}
+            )}
           </StyledSubText>
-        </TrialInfo>
+        </Grid>
 
         {subscription.canSelfServe && (
-          <ButtonWrapper>
+          <ButtonWrapper gap="0">
             <Button
               size="sm"
               data-test-id="trial-details-button"
@@ -85,30 +68,16 @@ function TrialAlert({organization, subscription}: Props) {
           </ButtonWrapper>
         )}
       </SubscriptionBody>
-    </Panel>
+    </Container>
   );
 }
 
-const TrialInfo = styled('div')`
-  display: grid;
-  grid-auto-rows: auto;
-  gap: ${space(1)};
-`;
-
-const TrialHeader = styled('div')`
-  display: flex;
-  gap: ${space(1)};
-  align-items: center;
-`;
-
 const StyledHeading = styled('span')`
   font-weight: 400;
-  font-size: ${p => p.theme.fontSizeExtraLarge};
+  font-size: ${p => p.theme.font.size.xl};
 `;
 
 const StyledSubText = styled(TextBlock)`
-  color: ${p => p.theme.subText};
+  color: ${p => p.theme.tokens.content.secondary};
   margin: 0;
 `;
-
-export default TrialAlert;

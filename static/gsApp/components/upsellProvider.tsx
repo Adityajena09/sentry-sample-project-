@@ -1,23 +1,23 @@
 import {useState} from 'react';
 
-import {addErrorMessage} from 'sentry/actionCreators/indicator';
-import type {Client} from 'sentry/api';
-import Confirm from 'sentry/components/confirm';
-import {Button} from 'sentry/components/core/button';
+import {Button} from '@sentry/scraps/button';
+import {Confirm} from '@sentry/scraps/confirm';
+import {toast} from '@sentry/scraps/toast';
+
 import {t, tct} from 'sentry/locale';
 import type {Organization} from 'sentry/types/organization';
-import {browserHistory} from 'sentry/utils/browserHistory';
-import normalizeUrl from 'sentry/utils/url/normalizeUrl';
-import withApi from 'sentry/utils/withApi';
-import withOrganization from 'sentry/utils/withOrganization';
+import {normalizeUrl} from 'sentry/utils/url/normalizeUrl';
+import {useApi} from 'sentry/utils/useApi';
+import {useNavigate} from 'sentry/utils/useNavigate';
+import {useOrganization} from 'sentry/utils/useOrganization';
 
 import {openUpsellModal} from 'getsentry/actionCreators/modal';
 import {sendTrialRequest, sendUpgradeRequest} from 'getsentry/actionCreators/upsell';
-import TrialStarter from 'getsentry/components/trialStarter';
-import withSubscription from 'getsentry/components/withSubscription';
-import type {Subscription} from 'getsentry/types';
-import {getTrialLength} from 'getsentry/utils/billing';
-import trackGetsentryAnalytics, {
+import {TrialStarter} from 'getsentry/components/trialStarter';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
+import {getTrialLength, isTrial} from 'getsentry/utils/billing';
+import {
+  trackGetsentryAnalytics,
   type GetsentryEventKey,
 } from 'getsentry/utils/trackGetsentryAnalytics';
 
@@ -35,13 +35,11 @@ type ChildRenderProps = {
 };
 
 type Props = {
-  api: Client;
   children: (opts: ChildRenderProps) => React.ReactNode;
-  organization: Organization;
   source: string;
-  subscription: Subscription;
   extraAnalyticsParams?: Record<string, any>;
   onTrialStarted?: () => void;
+  organization?: Organization;
   /**
    * When this is true, a Confirm modal will be displayed before activating the trial
    */
@@ -50,7 +48,6 @@ type Props = {
    * if true, non-billing users clicking will trigger trial and plan upgrade requests
    */
   triggerMemberRequests?: boolean;
-  upsellDefaultSelection?: string;
 };
 
 function LoadingButton(props: {
@@ -62,7 +59,7 @@ function LoadingButton(props: {
   return (
     <Button
       autoFocus
-      priority="primary"
+      variant="primary"
       busy={busy}
       onClick={async () => {
         setBusy(true);
@@ -75,18 +72,20 @@ function LoadingButton(props: {
   );
 }
 
-function UpsellProvider({
-  api,
+export function UpsellProvider({
   onTrialStarted,
-  organization,
-  subscription,
+  organization: organizationProp,
   source,
   extraAnalyticsParams,
   triggerMemberRequests,
   showConfirmation,
-  upsellDefaultSelection,
   children,
 }: Props) {
+  const api = useApi();
+  const navigate = useNavigate();
+  const contextOrganization = useOrganization({allowNull: true});
+  const organization = organizationProp ?? contextOrganization;
+  const subscription = useSubscription({organization: organizationProp});
   // if the org or subscription isn't loaded yet, don't render anything
   if (!organization || !subscription) {
     return null;
@@ -98,12 +97,9 @@ function UpsellProvider({
     return null;
   }
 
-  const canTrial = subscription.canTrial && !subscription.isTrial;
+  const canTrial = subscription.canTrial && !isTrial(subscription);
   const handleRequest = () => {
-    const args = {
-      api,
-      organization,
-    };
+    const args = {api, organization};
     if (canTrial) {
       return sendTrialRequest(args);
     }
@@ -146,7 +142,7 @@ function UpsellProvider({
     organization,
     source,
     onTrialFailed: () => {
-      addErrorMessage(t('Error starting trial. Please try again.'));
+      toast.error(t('Error starting trial. Please try again.'));
     },
     onTrialStarted,
   };
@@ -157,10 +153,8 @@ function UpsellProvider({
       return (
         <div data-test-id="confirm-content">
           {tct(
-            `Your organization is about to start a [trialLength]-day free trial. Click confirm to start your trial.`,
-            {
-              trialLength,
-            }
+            'Your organization is about to start a [trialLength]-day free trial. Click confirm to start your trial.',
+            {trialLength}
           )}
         </div>
       );
@@ -213,19 +207,15 @@ function UpsellProvider({
               } else {
                 // for self-serve can send them to checkout
                 const baseUrl = subscription.canSelfServe
-                  ? `/settings/${organization.slug}/billing/checkout/`
+                  ? `/checkout/${organization.slug}/`
                   : `/settings/${organization.slug}/billing/overview/`;
-                browserHistory.push(`${normalizeUrl(baseUrl)}?referrer=upsell-${source}`);
+                navigate(`${normalizeUrl(baseUrl)}?referrer=upsell-${source}`);
               }
             } else {
               if (triggerMemberRequests) {
                 handleRequest();
               } else {
-                openUpsellModal({
-                  organization,
-                  source,
-                  defaultSelection: upsellDefaultSelection,
-                });
+                openUpsellModal({organization, source});
               }
             }
           },
@@ -234,7 +224,3 @@ function UpsellProvider({
     </TrialStarter>
   );
 }
-
-export default withApi(
-  withOrganization(withSubscription(UpsellProvider, {noLoader: true}))
-);

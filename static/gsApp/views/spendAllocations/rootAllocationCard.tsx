@@ -1,18 +1,21 @@
 import {useMemo} from 'react';
 import {useTheme} from '@emotion/react';
 import styled from '@emotion/styled';
-import capitalize from 'lodash/capitalize';
+import {IconAdd} from '@sentry/icons/add';
 
-import {Button} from 'sentry/components/core/button';
-import ExternalLink from 'sentry/components/links/externalLink';
-import {Tooltip} from 'sentry/components/tooltip';
-import {IconAdd} from 'sentry/icons';
+import {Button} from '@sentry/scraps/button';
+import {InfoText} from '@sentry/scraps/info';
+import {Container, Flex} from '@sentry/scraps/layout';
+import {ExternalLink} from '@sentry/scraps/link';
+import {Text} from '@sentry/scraps/text';
+
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import {DataCategory} from 'sentry/types/core';
+import {toTitleCase} from 'sentry/utils/string/toTitleCase';
 
-import {PlanTier, type Subscription} from 'getsentry/types';
-import {displayPrice} from 'getsentry/views/amCheckout/utils';
+import type {Subscription} from 'getsentry/types';
+import {displayBudgetName} from 'getsentry/utils/billing';
+import {getCategoryInfoFromPlural} from 'getsentry/utils/dataCategory';
 
 import {Card, HalvedGrid} from './components/styles';
 import type {SpendAllocation} from './components/types';
@@ -25,13 +28,12 @@ type Props = {
   rootAllocation?: SpendAllocation;
 };
 
-function RootAllocationCard({
+export function RootAllocationCard({
   createRootAllocation,
   rootAllocation,
   selectedMetric,
   subscription,
 }: Props) {
-  const theme = useTheme();
   const availableEvents = useMemo(() => {
     return rootAllocation
       ? Math.max(rootAllocation.reservedQuantity - rootAllocation.consumedQuantity, 0)
@@ -39,143 +41,125 @@ function RootAllocationCard({
   }, [rootAllocation]);
 
   const metricUnit = useMemo(() => {
-    return selectedMetric === DataCategory.ATTACHMENTS
-      ? BigNumUnits.KILO_BYTES
-      : BigNumUnits.NUMBERS;
+    const categoryInfo = getCategoryInfoFromPlural(selectedMetric as DataCategory);
+    return categoryInfo?.formatting.bigNumUnit ?? BigNumUnits.NUMBERS;
   }, [selectedMetric]);
 
   return (
-    <RootAllocation>
+    <Container margin="xl 0">
       {!rootAllocation && (
         <Card data-test-id="missing-root">
-          <CreateRoot>
-            <NoRootInfo>
-              There is currently no organization-level allocation for this billing metric.
-              <p>
-                An organization-level allocation is required to distribute allocations to
-                projects.
-              </p>
-              Click the button to create one and to enable spend allocation for{' '}
-              {selectedMetric}.
-            </NoRootInfo>
-            <EnableRoot>
+          <Flex direction={{zero: 'column', md: 'row'}} justify="between" gap="xl">
+            <Container>
+              {t(
+                'There is currently no organization-level allocation for this billing metric. '
+              )}
+              <Text>
+                {t(
+                  'An organization-level allocation is required to distribute allocations to projects. '
+                )}
+              </Text>
+              <Text>
+                {tct(
+                  'Click the button to create one and to enable spend allocation for [selectedMetric].',
+                  {selectedMetric}
+                )}
+              </Text>
+            </Container>
+            <Flex justify="center" align="center" width={{zero: '100%', md: 'auto'}}>
               <Button
                 icon={<IconAdd />}
                 onClick={createRootAllocation}
                 disabled={rootAllocation}
+                style={{flexGrow: 1}}
               >
-                Create Organization-Level Allocation
+                {t('Create Organization-Level Allocation')}
               </Button>
-            </EnableRoot>
-          </CreateRoot>
+            </Flex>
+          </Flex>
         </Card>
       )}
       {rootAllocation && (
         <Card>
           <HalvedGrid>
-            <div>
-              <Header>
-                {t('Un-Allocated ')}
-                {capitalize(selectedMetric)}&nbsp;
-                {t('Pool')}
-              </Header>
-              <Body>
+            <Container>
+              <Container padding="md">
+                <Text bold size="lg" variant="muted">
+                  {tct('Un-Allocated [selectedMetric] Pool', {
+                    selectedMetric: toTitleCase(selectedMetric, {
+                      allowInnerUpperCase: true,
+                    }),
+                  })}
+                </Text>
+              </Container>
+              <Container padding="md">
                 {tct(
-                  `The un-allocated pool represents the remaining Reserved Volume available for your projects. Excess project consumption will first consume events from your un-allocated pool, and then from your [odLink] volume, if available`,
+                  'The un-allocated pool represents the remaining Reserved Volume available for your projects. Excess project consumption will first consume events from your un-allocated pool, and then from your [pricingLink] volume, if available',
                   {
-                    odLink: (
-                      <ExternalLink href="https://docs.sentry.io/product/accounts/pricing/#on-demand-capacity">
-                        {subscription.planTier === PlanTier.AM3
-                          ? 'Pay-as-you-go'
-                          : 'On-Demand'}
+                    pricingLink: (
+                      <ExternalLink href="https://docs.sentry.io/pricing/">
+                        {displayBudgetName(subscription.planDetails, {title: true})}
                       </ExternalLink>
                     ),
                   }
                 )}
-              </Body>
-            </div>
+              </Container>
+            </Container>
             <Table>
               <colgroup>
                 <col style={{width: '50%'}} />
-                <col />
                 <col />
               </colgroup>
               <tbody>
                 <tr>
                   <THead />
-                  <THead>$ Spend</THead>
-                  <THead>Event Volume</THead>
+                  <THead>{t('Event Volume')}</THead>
                 </tr>
                 <tr>
-                  <Cell>Available</Cell>
+                  <Cell>{t('Available')}</Cell>
                   <Cell>
-                    {rootAllocation.costPerItem === 0 ? (
-                      <Tooltip title="Cost per event is unavailable for base plans">
-                        --
-                      </Tooltip>
-                    ) : (
-                      displayPrice({
-                        cents: rootAllocation.costPerItem * availableEvents,
-                      })
-                    )}
-                  </Cell>
-                  <Cell>
-                    <Tooltip title={availableEvents.toLocaleString()}>
+                    <InfoText variant="inherit" title={availableEvents.toLocaleString()}>
                       {bigNumFormatter(availableEvents, 2, metricUnit)}
-                    </Tooltip>
+                    </InfoText>
                   </Cell>
                 </tr>
                 <tr>
-                  <Cell>Consumed</Cell>
+                  <Cell>{t('Consumed')}</Cell>
                   <Cell>
-                    {/* TODO: include OD costs if enabled */}
-                    {rootAllocation.costPerItem === 0 ? (
-                      <Tooltip title="Cost per event is unavailable for base plans">
-                        --
-                      </Tooltip>
-                    ) : (
-                      displayPrice({
-                        cents:
-                          rootAllocation.costPerItem *
+                    <Flex gap="md">
+                      <InfoText
+                        variant="inherit"
+                        title={rootAllocation.consumedQuantity.toLocaleString()}
+                      >
+                        {bigNumFormatter(
                           Math.min(
                             rootAllocation.reservedQuantity,
                             rootAllocation.consumedQuantity
                           ),
-                      })
-                    )}
-                  </Cell>
-                  <Cell>
-                    <Tooltip title={rootAllocation.consumedQuantity.toLocaleString()}>
-                      {bigNumFormatter(
-                        Math.min(
-                          rootAllocation.reservedQuantity,
-                          rootAllocation.consumedQuantity
-                        ),
-                        2,
-                        metricUnit
-                      )}
-                    </Tooltip>
-                    {rootAllocation.consumedQuantity >
-                      rootAllocation.reservedQuantity && (
-                      <Tooltip
-                        title={
-                          rootAllocation.consumedQuantity -
-                          rootAllocation.reservedQuantity
-                        }
-                      >
-                        &nbsp;
-                        <span style={{color: theme.red400, marginLeft: space(1)}}>
-                          (
-                          {bigNumFormatter(
+                          2,
+                          metricUnit
+                        )}
+                      </InfoText>
+                      {rootAllocation.consumedQuantity >
+                        rootAllocation.reservedQuantity && (
+                        <InfoText
+                          variant="danger"
+                          title={(
                             rootAllocation.consumedQuantity -
-                              rootAllocation.reservedQuantity,
-                            2,
-                            metricUnit
-                          )}{' '}
-                          over)
-                        </span>
-                      </Tooltip>
-                    )}
+                            rootAllocation.reservedQuantity
+                          ).toLocaleString()}
+                        >
+                          {tct('([overCount] over)', {
+                            overCount: bigNumFormatter(
+                              rootAllocation.consumedQuantity -
+                                rootAllocation.reservedQuantity,
+                              2,
+                              metricUnit
+                            ),
+                          })}
+                        </InfoText>
+                      )}
+                    </Flex>
                   </Cell>
                 </tr>
               </tbody>
@@ -183,51 +167,22 @@ function RootAllocationCard({
           </HalvedGrid>
         </Card>
       )}
-    </RootAllocation>
+    </Container>
   );
 }
 
-export default RootAllocationCard;
+function THead({children}: {children?: React.ReactNode}) {
+  const theme = useTheme();
+  return <th style={{padding: theme.space.md}}>{children}</th>;
+}
 
-const Header = styled('div')`
-  display: flex;
-  color: ${p => p.theme.gray400};
-  font-weight: 600;
-  font-size: ${p => p.theme.fontSizeLarge};
-  padding: ${space(1)};
-`;
-const Body = styled('div')`
-  padding: ${space(1)};
-`;
-
-const RootAllocation = styled('div')`
-  margin: ${space(2)} 0;
-`;
-
-const CreateRoot = styled('div')`
-  display: flex;
-  justify-content: space-between;
-`;
-const EnableRoot = styled('div')`
-  grid-column: -auto / span 1;
-  grid-area: bt;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-`;
-
-const NoRootInfo = styled('div')`
-  margin-right: ${space(2)};
-`;
+function Cell({children}: {children?: React.ReactNode}) {
+  const theme = useTheme();
+  return <td style={{padding: theme.space.md}}>{children}</td>;
+}
 
 const Table = styled('table')`
   tr:nth-child(even) {
-    background-color: ${p => p.theme.bodyBackground};
+    background-color: ${p => p.theme.tokens.background.secondary};
   }
-`;
-const THead = styled('th')`
-  padding: ${space(1)};
-`;
-const Cell = styled('td')`
-  padding: ${space(1)};
 `;

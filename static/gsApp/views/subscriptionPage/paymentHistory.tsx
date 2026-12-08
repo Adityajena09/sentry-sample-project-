@@ -1,156 +1,317 @@
-import {Fragment, useEffect} from 'react';
-import styled from '@emotion/styled';
+import {Fragment} from 'react';
+import {IconCheckmark} from '@sentry/icons/checkmark';
+import {IconClose} from '@sentry/icons/close';
+import {IconDownload} from '@sentry/icons/download';
+import {IconTimer} from '@sentry/icons/timer';
+import {IconWarning} from '@sentry/icons/warning';
+import {skipToken, useQuery} from '@tanstack/react-query';
+import moment from 'moment-timezone';
+import {useQueryState} from 'nuqs';
 
-import {LinkButton} from 'sentry/components/core/button';
-import {DateTime} from 'sentry/components/dateTime';
-import Link from 'sentry/components/links/link';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import Pagination from 'sentry/components/pagination';
-import {PanelTable} from 'sentry/components/panels/panelTable';
-import {IconDownload} from 'sentry/icons';
+import {Tag, type TagProps} from '@sentry/scraps/badge';
+import {LinkButton} from '@sentry/scraps/button';
+import {CompactSelect, type SelectOption} from '@sentry/scraps/compactSelect';
+import {Container, Flex, useResponsivePropValue} from '@sentry/scraps/layout';
+import {Link} from '@sentry/scraps/link';
+import {OverlayTrigger} from '@sentry/scraps/overlayTrigger';
+import {Pagination} from '@sentry/scraps/pagination';
+import {Table, type TableColumnConfig} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
+
+import {SentryDocumentTitle} from 'sentry/components/sentryDocumentTitle';
 import {t, tct} from 'sentry/locale';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
 import type {Organization} from 'sentry/types/organization';
-import {useApiQuery} from 'sentry/utils/queryClient';
-import {useLocation} from 'sentry/utils/useLocation';
-import withOrganization from 'sentry/utils/withOrganization';
+import {apiOptions, selectJsonWithHeaders} from 'sentry/utils/api/apiOptions';
+import {getPaginationProps} from 'sentry/utils/pagination';
+import {capitalize} from 'sentry/utils/string/capitalize';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useProjects} from 'sentry/utils/useProjects';
+import {SettingsPageHeader} from 'sentry/views/settings/components/settingsPageHeader';
 
-import withSubscription from 'getsentry/components/withSubscription';
-import type {InvoiceBase, Subscription} from 'getsentry/types';
-import {InvoiceStatus} from 'getsentry/types';
-import formatCurrency from 'getsentry/utils/formatCurrency';
-import ContactBillingMembers from 'getsentry/views/contactBillingMembers';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
+import type {InvoiceBase, Plan, ReceiptType} from 'getsentry/types';
+import {displayBudgetName} from 'getsentry/utils/billing';
+import {formatCurrency} from 'getsentry/utils/formatCurrency';
+import {trackGetsentryAnalytics} from 'getsentry/utils/trackGetsentryAnalytics';
+import {ContactBillingMembers} from 'getsentry/views/contactBillingMembers';
+import {SubscriptionPageContainer} from 'getsentry/views/subscriptionPage/components/subscriptionPageContainer';
 
-import SubscriptionHeader from './subscriptionHeader';
-import {trackSubscriptionView} from './utils';
+enum ReceiptStatus {
+  PAID = 'paid',
+  REFUNDED = 'refunded',
+  CLOSED = 'closed',
+  AWAITING_PAYMENT = 'awaiting_payment',
+}
 
-type Props = {
-  organization: Organization;
-  subscription: Subscription;
-} & RouteComponentProps<unknown, unknown>;
+function ReceiptStatusTag({payment}: {payment: InvoiceBase}) {
+  const status = payment.amountRefunded
+    ? ReceiptStatus.REFUNDED
+    : payment.isPaid
+      ? ReceiptStatus.PAID
+      : payment.isClosed
+        ? ReceiptStatus.CLOSED
+        : ReceiptStatus.AWAITING_PAYMENT;
+  let icon = <IconWarning />;
+  let tagType: TagProps['variant'] = 'warning';
 
-/**
- * Invoice/Payment list view.
- */
-function PaymentHistory({organization, subscription}: Props) {
-  const location = useLocation();
-
-  useEffect(() => {
-    trackSubscriptionView(organization, subscription, 'receipts');
-  }, [organization, subscription]);
-
-  const {
-    data: payments,
-    isPending,
-    isError,
-    getResponseHeader,
-  } = useApiQuery<InvoiceBase[]>(
-    [
-      `/customers/${organization.slug}/invoices/`,
-      {
-        query: {cursor: location.query.cursor},
-      },
-    ],
-    {
-      staleTime: 0,
-    }
-  );
-
-  const paymentsPageLinks = getResponseHeader?.('Link');
-
-  if (isPending) {
-    return (
-      <Fragment>
-        <SubscriptionHeader subscription={subscription} organization={organization} />
-        <LoadingIndicator />
-      </Fragment>
-    );
-  }
-
-  if (isError) {
-    return <LoadingError />;
-  }
-
-  const hasBillingPerms = organization.access?.includes('org:billing');
-  if (!hasBillingPerms) {
-    return <ContactBillingMembers />;
+  switch (status) {
+    case ReceiptStatus.PAID:
+      icon = <IconCheckmark />;
+      tagType = 'success';
+      break;
+    case ReceiptStatus.CLOSED:
+      icon = <IconClose />;
+      tagType = 'danger';
+      break;
+    case ReceiptStatus.REFUNDED:
+      icon = <IconTimer />;
+      tagType = 'promotion';
+      break;
+    default:
+      icon = <IconWarning />;
+      tagType = 'warning';
+      break;
   }
 
   return (
-    <Fragment>
-      <SubscriptionHeader organization={organization} subscription={subscription} />
-      <div className="ref-payment-list" data-test-id="payment-list">
-        <PanelTable
-          headers={[
-            t('Date'),
-            <RightAlign key="amount">{t('Amount')}</RightAlign>,
-            <RightAlign key="status">{t('Status')}</RightAlign>,
-            <CenterAlign key="status">{t('Receipt')}</CenterAlign>,
-          ]}
-        >
-          {payments.map((payment, i) => {
-            const url = `/settings/${organization.slug}/billing/receipts/${payment.id}/`;
-            return (
-              <Fragment key={i}>
-                <Column>
-                  <Link to={url}>
-                    <DateTime date={payment.dateCreated} dateOnly year />
-                  </Link>
-                </Column>
-                <RightAlign>
-                  <div>{formatCurrency(payment.amountBilled ?? 0)}</div>
-                  {!!payment.amountRefunded && (
-                    <small>
-                      {tct('[amount] refunded', {
-                        amount: formatCurrency(payment.amountRefunded),
-                      })}
-                    </small>
-                  )}
-                </RightAlign>
-                <Status>
-                  {payment.isPaid
-                    ? InvoiceStatus.PAID
-                    : payment.isClosed
-                      ? InvoiceStatus.CLOSED
-                      : InvoiceStatus.AWAITING_PAYMENT}
-                </Status>
-                <CenterAlign>
-                  <div>
-                    <LinkButton
-                      size="sm"
-                      icon={<IconDownload size="sm" />}
-                      href={payment.receipt.url}
-                      aria-label={t('Download')}
-                    />
-                  </div>
-                </CenterAlign>
-              </Fragment>
-            );
-          })}
-        </PanelTable>
+    <Tag icon={icon} variant={tagType}>
+      {capitalize(status.replace('_', ' '))}
+    </Tag>
+  );
+}
 
-        {paymentsPageLinks && <Pagination pageLinks={paymentsPageLinks} />}
-      </div>
+function getReceiptTypeLabel(receiptType: ReceiptType, plan: Plan | undefined) {
+  switch (receiptType) {
+    case 'payg':
+      return displayBudgetName(plan, {title: true});
+    case 'seer_token':
+      return t('Seer auto-reload');
+    case 'credit_grant':
+      return t('Credit from Sentry');
+    case 'subscription':
+      return t('Subscription');
+    default:
+      return null;
+  }
+}
+
+function UsageCsvDownloads({
+  links,
+  iconOnly,
+}: {
+  iconOnly: boolean;
+  links: NonNullable<InvoiceBase['usageCsvLinks']>;
+}) {
+  const organization = useOrganization();
+  const {projects, onSearch: onProjectSearch} = useProjects();
+
+  return (
+    <Fragment>
+      <LinkButton
+        icon={<IconDownload />}
+        href={links.csv}
+        aria-label={t('Download Usage CSV')}
+        onClick={() =>
+          trackGetsentryAnalytics('subscription_page.download_reports.clicked', {
+            organization,
+            reportType: 'summary',
+          })
+        }
+      >
+        {iconOnly ? undefined : t('Usage CSV')}
+      </LinkButton>
+      <CompactSelect
+        strategy="fixed"
+        trigger={triggerProps =>
+          iconOnly ? (
+            <OverlayTrigger.IconButton
+              {...triggerProps}
+              icon={<IconDownload />}
+              aria-label={t('Download Project Usage CSV')}
+            />
+          ) : (
+            <OverlayTrigger.Button
+              {...triggerProps}
+              icon={<IconDownload />}
+              aria-label={t('Download Project Usage CSV')}
+            >
+              {t('Project Usage CSV')}
+            </OverlayTrigger.Button>
+          )
+        }
+        search={{placeholder: t('Filter projects'), onChange: onProjectSearch}}
+        options={projects.map(project => ({
+          value: project.slug,
+          label: project.slug,
+          textValue: project.slug,
+        }))}
+        value={undefined}
+        onChange={(option: SelectOption<string>) => {
+          trackGetsentryAnalytics('subscription_page.download_reports.clicked', {
+            organization,
+            reportType: 'project_breakdown',
+          });
+          window.open(`${links.csvPerProject}${option.value}/`, '_blank');
+        }}
+      />
     </Fragment>
   );
 }
 
-const Column = styled('div')`
-  display: grid;
-  align-items: center;
-`;
+/**
+ * Invoice/Payment list view.
+ */
+export default function PaymentHistory() {
+  const organization = useOrganization();
+  const [cursor] = useQueryState('cursor');
+  const hasBillingPerms = organization.access?.includes('org:billing');
 
-const RightAlign = styled(Column)`
-  text-align: right;
-`;
+  const {data, isPending, isError, refetch} = useQuery({
+    ...apiOptions.as<InvoiceBase[]>()('/customers/$organizationIdOrSlug/invoices/', {
+      path: hasBillingPerms ? {organizationIdOrSlug: organization.slug} : skipToken,
+      query: {cursor: cursor ?? undefined},
+      staleTime: 0,
+    }),
+    select: selectJsonWithHeaders,
+  });
 
-const CenterAlign = styled(Column)`
-  text-align: center;
-`;
+  const paymentsPageLinks = data?.headers.Link;
 
-const Status = styled(RightAlign)`
-  text-transform: capitalize;
-`;
+  return (
+    <SubscriptionPageContainer>
+      <SentryDocumentTitle title={t('Receipts')} orgSlug={organization.slug} />
+      <SettingsPageHeader title={t('Receipts')} />
+      {hasBillingPerms ? (
+        <Fragment>
+          <ReceiptTable
+            isError={isError}
+            isPending={isPending}
+            onRetry={refetch}
+            organization={organization}
+            payments={data?.json}
+          />
+          {paymentsPageLinks && <Pagination {...getPaginationProps(paymentsPageLinks)} />}
+        </Fragment>
+      ) : (
+        <ContactBillingMembers />
+      )}
+    </SubscriptionPageContainer>
+  );
+}
 
-export default withOrganization(withSubscription(PaymentHistory));
+const COLUMNS: TableColumnConfig[] = [
+  {key: 'date', width: 'minmax(min-content, 1fr)'},
+  {key: 'type', width: 'minmax(max-content, 1fr)', visible: {sm: true}},
+  {key: 'amount', width: 'minmax(max-content, 1fr)'},
+  {
+    key: 'status',
+    width: {zero: 'minmax(112px, max-content)', sm: 'minmax(max-content, 1fr)'},
+  },
+  {key: 'receiptId', width: 'minmax(0, 1fr)', visible: {sm: true}},
+  {key: 'download', width: {zero: 'max-content', xl: 'minmax(max-content, 2fr)'}},
+];
+
+const COLUMNS_WITHOUT_TYPE = COLUMNS.filter(column => column.key !== 'type');
+
+function ReceiptTable({
+  isError,
+  isPending,
+  onRetry,
+  organization,
+  payments,
+}: {
+  isError: boolean;
+  isPending: boolean;
+  onRetry: () => void;
+  organization: Organization;
+  payments: InvoiceBase[] | undefined;
+}) {
+  const isSmallContainer = useResponsivePropValue({zero: true, xl: false});
+  // Only token-billed Seer has auto-reloads and credit grants to tell apart.
+  const showReceiptType = organization.features.includes('token-billed-seer-enabled');
+  const subscription = useSubscription();
+
+  return (
+    <Table
+      aria-label={t('Receipts')}
+      columns={showReceiptType ? COLUMNS : COLUMNS_WITHOUT_TYPE}
+      data-test-id="payment-list"
+      scrollable
+      header={
+        <Table.HeaderRow>
+          <Table.HeaderCell>{t('Date')}</Table.HeaderCell>
+          {showReceiptType && <Table.HeaderCell>{t('Type')}</Table.HeaderCell>}
+          <Table.HeaderCell align="right">{t('Amount')}</Table.HeaderCell>
+          <Table.HeaderCell>{t('Status')}</Table.HeaderCell>
+          <Table.HeaderCell>{t('Receipt ID')}</Table.HeaderCell>
+          <Table.HeaderCell />
+        </Table.HeaderRow>
+      }
+    >
+      {isError ? (
+        <Table.Error onRetry={onRetry} />
+      ) : isPending ? (
+        <Table.Loading />
+      ) : payments?.length ? (
+        payments.map(payment => (
+          <Table.Row key={payment.id}>
+            <Table.RowCell>
+              <Link to={`/settings/${organization.slug}/billing/receipts/${payment.id}/`}>
+                {moment(payment.dateCreated).format('MMM D, YYYY')}
+              </Link>
+            </Table.RowCell>
+            {showReceiptType && (
+              <Table.RowCell>
+                {payment.receiptType && (
+                  <Text>
+                    {getReceiptTypeLabel(payment.receiptType, subscription?.planDetails)}
+                  </Text>
+                )}
+              </Table.RowCell>
+            )}
+            <Table.RowCell justify="end">
+              <Container>
+                <Text align="right">{formatCurrency(payment.amountBilled ?? 0)}</Text>
+                {!!payment.amountRefunded && (
+                  <Text size="sm" align="right">
+                    {tct('[amount] refunded', {
+                      amount: formatCurrency(payment.amountRefunded),
+                    })}
+                  </Text>
+                )}
+              </Container>
+            </Table.RowCell>
+            <Table.RowCell>
+              <ReceiptStatusTag payment={payment} />
+            </Table.RowCell>
+            <Table.RowCell>
+              <Text monospace ellipsis>
+                {payment.id}
+              </Text>
+            </Table.RowCell>
+            <Table.RowCell justify="end">
+              <Flex justify="end" gap="md" wrap="wrap">
+                {organization.features.includes('invoice-usage-downloads') &&
+                  payment.usageCsvLinks && (
+                    <UsageCsvDownloads
+                      links={payment.usageCsvLinks}
+                      iconOnly={isSmallContainer}
+                    />
+                  )}
+                <LinkButton
+                  aria-label={t('Download PDF')}
+                  icon={<IconDownload />}
+                  href={payment.receipt.url}
+                >
+                  {isSmallContainer ? undefined : t('Download PDF')}
+                </LinkButton>
+              </Flex>
+            </Table.RowCell>
+          </Table.Row>
+        ))
+      ) : (
+        <Table.Empty>{t('No receipts found')}</Table.Empty>
+      )}
+    </Table>
+  );
+}

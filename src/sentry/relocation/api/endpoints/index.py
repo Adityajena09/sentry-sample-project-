@@ -3,8 +3,8 @@ import re
 from datetime import timedelta
 from functools import reduce
 from string import Template
+from typing import Any
 
-from django.contrib.auth.models import AnonymousUser
 from django.db import router
 from django.db.models import Q
 from django.utils import timezone
@@ -14,15 +14,16 @@ from rest_framework.response import Response
 from sentry_sdk import capture_exception
 
 from sentry import analytics, options
+from sentry.analytics.events.relocation_created import RelocationCreatedEvent
 from sentry.api.api_owners import ApiOwner
 from sentry.api.api_publish_status import ApiPublishStatus
-from sentry.api.base import Endpoint, region_silo_endpoint
+from sentry.api.base import Endpoint, cell_silo_endpoint
 from sentry.api.paginator import OffsetPaginator
-from sentry.api.permissions import SentryIsAuthenticated
+from sentry.api.permissions import DisallowAgentToken, SentryIsAuthenticated
 from sentry.api.serializers import serialize
 from sentry.auth.elevated_mode import has_elevated_mode
+from sentry.auth.principal import acting_user_id, is_owned_by_acting_user, require_user
 from sentry.models.files.file import File
-from sentry.options import get
 from sentry.relocation.api.endpoints import ERR_FEATURE_DISABLED
 from sentry.relocation.api.serializers.relocation import RelocationSerializer
 from sentry.relocation.models.relocation import Relocation, RelocationFile
@@ -30,11 +31,11 @@ from sentry.relocation.tasks.process import uploading_start
 from sentry.relocation.utils import RELOCATION_BLOB_SIZE, RELOCATION_FILE_TYPE
 from sentry.search.utils import tokenize_query
 from sentry.signals import relocation_link_promo_code
-from sentry.slug.patterns import ORG_SLUG_PATTERN
 from sentry.users.models.user import MAX_USERNAME_LENGTH, User
 from sentry.users.services.user.model import RpcUser
 from sentry.users.services.user.service import user_service
 from sentry.utils.db import atomic_transaction
+from sentry.utils.slug import ORG_SLUG_PATTERN
 
 ERR_DUPLICATE_RELOCATION = "An in-progress relocation already exists for this owner."
 ERR_INVALID_ORG_SLUG = Template("Org slug is invalid: `$org_slug`.")
@@ -53,7 +54,8 @@ RELOCATION_FILE_SIZE_SMALL = 10 * 1024**2
 RELOCATION_FILE_SIZE_MEDIUM = 100 * 1024**2
 
 
-def get_relocation_size_category(size) -> str:
+def get_relocation_size_category(size: int | None) -> str:
+    assert size is not None
     if size < RELOCATION_FILE_SIZE_SMALL:
         return "small"
     elif size < RELOCATION_FILE_SIZE_MEDIUM:
@@ -74,14 +76,14 @@ def should_throttle_relocation(relocation_bucket_size: str) -> bool:
         recent_relocation_files,
         0,
     )
-    if num_recent_same_size_relocation_files < get(
+    if num_recent_same_size_relocation_files < options.get(
         f"relocation.daily-limit.{relocation_bucket_size}"
     ):
         return False
     return True
 
 
-class RelocationsPostSerializer(serializers.Serializer):
+class RelocationsPostSerializer(serializers.Serializer[dict[str, Any]]):
     file = serializers.FileField(required=True)
     orgs = serializers.CharField(required=True, allow_blank=False, allow_null=False)
     owner = serializers.CharField(
@@ -100,8 +102,11 @@ def validate_new_relocation_request(
     if not options.get("relocation.enabled") and not elevated_user:
         return Response({"detail": ERR_FEATURE_DISABLED}, status=status.HTTP_403_FORBIDDEN)
 
+    if not request.user.is_authenticated:
+        return Response(status=status.HTTP_400_BAD_REQUEST)
+
     # Only superuser/staff can start relocations for other users.
-    creator = user_service.get_user(user_id=request.user.id)
+    creator = user_service.get_user(user_id=require_user(request).id)
     if creator is None:
         raise RuntimeError("Could not ascertain request user's username")
     if not elevated_user and creator.username != owner_username:
@@ -129,7 +134,7 @@ def validate_new_relocation_request(
     return None
 
 
-def validate_relocation_uniqueness(owner: RpcUser | AnonymousUser | User) -> Response | None:
+def validate_relocation_uniqueness(owner: RpcUser | User) -> Response | None:
     # Check that this `owner` does not have more than one active `Relocation` in flight.
     if Relocation.objects.filter(
         owner_id=owner.id,
@@ -154,7 +159,7 @@ def get_autopause_value(provenance: Relocation.Provenance) -> int | None:
             return None
 
 
-@region_silo_endpoint
+@cell_silo_endpoint
 class RelocationIndexEndpoint(Endpoint):
     owner = ApiOwner.HYBRID_CLOUD
     publish_status = {
@@ -162,7 +167,7 @@ class RelocationIndexEndpoint(Endpoint):
         "GET": ApiPublishStatus.EXPERIMENTAL,
         "POST": ApiPublishStatus.EXPERIMENTAL,
     }
-    permission_classes = (SentryIsAuthenticated,)
+    permission_classes = (SentryIsAuthenticated, DisallowAgentToken)
 
     def get(self, request: Request) -> Response:
         """
@@ -175,14 +180,17 @@ class RelocationIndexEndpoint(Endpoint):
         :auth: required
         """
 
-        logger.info("relocations.index.get.start", extra={"caller": request.user.id})
+        logger.info("relocations.index.get.start", extra={"caller": acting_user_id(request.user)})
+
+        if not request.user.is_authenticated:
+            return Response(status=status.HTTP_400_BAD_REQUEST)
 
         queryset = Relocation.objects.all()
 
         # TODO(schew2381): Remove the superuser reference below after feature flag is removed.
         # Non-superuser/staff can only see their own relocations.
         if not has_elevated_mode(request):
-            queryset = queryset.filter(owner_id=request.user.id)
+            queryset = queryset.filter(is_owned_by_acting_user(request.user, "owner_id"))
 
         query = request.GET.get("query")
         if query:
@@ -236,7 +244,10 @@ class RelocationIndexEndpoint(Endpoint):
         :auth: required
         """
 
-        logger.info("relocations.index.post.start", extra={"caller": request.user.id})
+        logger.info("relocations.index.post.start", extra={"caller": acting_user_id(request.user)})
+
+        if not request.user.is_authenticated:
+            return Response(status=status.HTTP_400_BAD_REQUEST)
 
         serializer = RelocationsPostSerializer(data=request.data)
         if not serializer.is_valid():
@@ -267,12 +278,13 @@ class RelocationIndexEndpoint(Endpoint):
         file = File.objects.create(name="raw-relocation-data.tar", type=RELOCATION_FILE_TYPE)
         file.putfile(fileobj, blob_size=RELOCATION_BLOB_SIZE, logger=logger)
 
+        creator = require_user(request)
         with atomic_transaction(
             using=(router.db_for_write(Relocation), router.db_for_write(RelocationFile))
         ):
             provenance = Relocation.Provenance.SELF_HOSTED
             relocation: Relocation = Relocation.objects.create(
-                creator_id=request.user.id,
+                creator_id=creator.id,
                 owner_id=owner.id,
                 want_org_slugs=org_slugs,
                 step=Relocation.Step.UPLOADING.value,
@@ -287,13 +299,14 @@ class RelocationIndexEndpoint(Endpoint):
         relocation_link_promo_code.send_robust(
             relocation_uuid=relocation.uuid, promo_code=promo_code, sender=self.__class__
         )
-        uploading_start.apply_async(args=[relocation.uuid, None, None])
+        uploading_start.apply_async(args=[str(relocation.uuid), None, None])
         try:
             analytics.record(
-                "relocation.created",
-                creator_id=request.user.id,
-                owner_id=owner.id,
-                uuid=str(relocation.uuid),
+                RelocationCreatedEvent(
+                    creator_id=creator.id,
+                    owner_id=owner.id,
+                    uuid=str(relocation.uuid),
+                )
             )
         except Exception as e:
             capture_exception(e)

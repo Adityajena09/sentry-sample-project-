@@ -7,7 +7,6 @@ from sentry.sentry_apps.models.sentry_app import SentryApp
 from sentry.sentry_apps.services.app_request import RpcSentryAppRequest, SentryAppRequestFilterArgs
 from sentry.sentry_apps.services.app_request.serial import serialize_rpc_sentry_app_request
 from sentry.sentry_apps.services.app_request.service import app_request_service
-from sentry.types.region import find_all_region_names
 from sentry.utils.sentry_apps import SentryAppWebhookRequestsBuffer
 
 
@@ -16,7 +15,7 @@ class BufferedRequest:
     id: int
     data: RpcSentryAppRequest
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         return self.id
 
 
@@ -82,16 +81,17 @@ def get_buffer_requests_from_control(
     )
 
 
-def get_buffer_requests_from_regions(
-    sentry_app_id: int,
+def get_buffer_requests_from_cells(
+    sentry_app: SentryApp,
     filter: SentryAppRequestFilterArgs,
     datetime_org_filter: DatetimeOrganizationFilterArgs,
 ) -> list[BufferedRequest]:
     requests: list[RpcSentryAppRequest] = []
-    for region_name in find_all_region_names():
-        buffer_requests = app_request_service.get_buffer_requests_for_region(
-            sentry_app_id=sentry_app_id,
-            region_name=region_name,
+    # Only request buffers from cells that have an installation for this app.
+    for cell_name in sorted(sentry_app.cells_with_installations()):
+        buffer_requests = app_request_service.get_buffer_requests_for_cell(
+            sentry_app_id=sentry_app.id,
+            cell_name=cell_name,
             filter=filter,
         )
         if buffer_requests:

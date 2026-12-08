@@ -1,21 +1,29 @@
+from collections.abc import Set
 from datetime import timedelta
 
-import sentry_sdk
 from django.utils import timezone
+from sentry_sdk import traces
 
 from sentry.models.files import FileBlob
 
 
-def find_missing_chunks(organization_id: int, chunks: set[str]):
+def find_missing_chunks(organization_id: int, chunks: Set[str]) -> list[str]:
     """Returns a list of chunks which are missing for an org."""
-    with sentry_sdk.start_span(op="find_missing_chunks") as span:
-        span.set_tag("organization_id", organization_id)
-        span.set_data("chunks_size", len(chunks))
-
+    with traces.start_span(
+        name="find_missing_chunks",
+        attributes={
+            "sentry.op": "find_missing_chunks",
+            "organization_id": organization_id,
+            "chunks_size": len(chunks),
+        },
+    ):
         if not chunks:
             return []
 
-        with sentry_sdk.start_span(op="find_missing_chunks.fetch_owned_file_blobs"):
+        with traces.start_span(
+            name="find_missing_chunks.fetch_owned_file_blobs",
+            attributes={"sentry.op": "find_missing_chunks.fetch_owned_file_blobs"},
+        ):
             owned_file_blobs = FileBlob.objects.filter(
                 checksum__in=chunks, fileblobowner__organization_id=organization_id
             ).values_list(
@@ -29,7 +37,10 @@ def find_missing_chunks(organization_id: int, chunks: set[str]):
         owned_file_chunks = {checksum for _, checksum, _ in owned_file_blobs}
         unowned_file_chunks = chunks - owned_file_chunks
 
-        with sentry_sdk.start_span(op="find_missing_chunks.fetch_unowned_file_blobs"):
+        with traces.start_span(
+            name="find_missing_chunks.fetch_unowned_file_blobs",
+            attributes={"sentry.op": "find_missing_chunks.fetch_unowned_file_blobs"},
+        ):
             unowned_file_blobs = FileBlob.objects.filter(
                 checksum__in=unowned_file_chunks,
             ).values_list(
@@ -49,7 +60,10 @@ def find_missing_chunks(organization_id: int, chunks: set[str]):
                 file_blobs_to_renew.add(id)
 
         if file_blobs_to_renew:
-            with sentry_sdk.start_span(op="find_missing_chunks_new.update_timestamp"):
+            with traces.start_span(
+                name="find_missing_chunks_new.update_timestamp",
+                attributes={"sentry.op": "find_missing_chunks_new.update_timestamp"},
+            ):
                 # We update the timestamp of the file blobs that need renewal.
                 FileBlob.objects.filter(id__in=file_blobs_to_renew).update(timestamp=now)
 

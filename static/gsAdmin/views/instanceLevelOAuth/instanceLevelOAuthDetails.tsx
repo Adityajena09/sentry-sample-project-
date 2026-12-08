@@ -1,20 +1,26 @@
-import {Fragment, useCallback, useEffect, useState} from 'react';
-import styled from '@emotion/styled';
+import {Fragment} from 'react';
+import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
+import {z} from 'zod';
 
-import {addErrorMessage} from 'sentry/actionCreators/indicator';
-import {openModal} from 'sentry/actionCreators/modal';
-import {Button} from 'sentry/components/core/button';
-import ApiForm from 'sentry/components/forms/apiForm';
-import TextField from 'sentry/components/forms/fields/textField';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import {getFormattedDate} from 'sentry/utils/dates';
-import {handleXhrErrorResponse} from 'sentry/utils/handleXhrErrorResponse';
-import useApi from 'sentry/utils/useApi';
-import useRouter from 'sentry/utils/useRouter';
+import {Button} from '@sentry/scraps/button';
+import {defaultFormOptions, setFieldErrors, useScrapsForm} from '@sentry/scraps/form';
+import {Flex, Stack} from '@sentry/scraps/layout';
+import {useModal} from '@sentry/scraps/modal';
+import {Text} from '@sentry/scraps/text';
+import {toast} from '@sentry/scraps/toast';
 
-import PageHeader from 'admin/components/pageHeader';
+import {formatChartDateTime} from 'sentry/components/charts/formatChartDateTime';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {fetchMutation} from 'sentry/utils/queryClient';
+import {RequestError} from 'sentry/utils/requestError/requestError';
+import {requestErrorToFieldErrors} from 'sentry/utils/requestError/requestErrorToFieldErrors';
+import {useParams} from 'sentry/utils/useParams';
 
-import ConfirmClientDeleteModal from './components/confirmClientDeleteModal';
+import {PageHeader} from 'admin/components/pageHeader';
+
+import {ConfirmClientDeleteModal} from './components/confirmClientDeleteModal';
 
 type ClientDetails = {
   allowedOrigins: string | null;
@@ -28,161 +34,273 @@ type ClientDetails = {
   termsUrl: string | null;
 };
 
-const fieldProps = {
-  stacked: true,
-  inline: false,
-  flexibleControlStateSize: true,
-} as const;
+type ClientDetailsResponse = {
+  allowedOrigins: string[];
+  clientID: string | null;
+  dateAdded: string;
+  homepageUrl: string | null;
+  id: string | null;
+  name: string | null;
+  privacyUrl: string | null;
+  redirectUris: string[];
+  termsUrl: string | null;
+};
 
-function InstanceLevelOAuthDetails() {
-  const api = useApi();
-  const router = useRouter();
+const optionalUrlValidation = z.url('Enter a valid URL').or(z.literal(''));
 
-  const [clientDetails, setClientDetails] = useState<ClientDetails | null>();
-  const [errorMessage, setErrorMessage] = useState<string | null>();
-  const [loading, setLoading] = useState<boolean>(true);
+const clientSchema = z.object({
+  clientID: z.string(),
+  name: z.string().trim().min(1, 'Client name is required'),
+  redirectUris: z
+    .string()
+    .trim()
+    .min(1, 'Redirect URIs are required')
+    .refine(
+      value =>
+        value === '' ||
+        (!value.includes(',') &&
+          value.split(/\s+/).every(url => z.url().safeParse(url).success)),
+      'Enter valid redirect URLs separated by spaces'
+    ),
+  allowedOrigins: z
+    .string()
+    .trim()
+    .refine(
+      value =>
+        value === '' ||
+        (!value.includes(',') &&
+          value.split(/\s+/).every(url => z.url().safeParse(url).success)),
+      'Enter valid allowed origins separated by spaces'
+    ),
+  homepageUrl: optionalUrlValidation,
+  privacyUrl: optionalUrlValidation,
+  termsUrl: optionalUrlValidation,
+});
 
-  const fetchClientData = useCallback(async () => {
-    try {
-      const response = await api.requestPromise(
-        `/_admin/instance-level-oauth/${router.params.clientID}/`,
-        {}
-      );
+function clientDetailsQueryOptions(clientID: string) {
+  return apiOptions.as<ClientDetailsResponse>()(
+    '/_admin/instance-level-oauth/$clientId/',
+    {path: {clientId: clientID}, staleTime: 0}
+  );
+}
 
-      setClientDetails({
-        name: response.name,
-        id: response.id,
-        clientID: response.clientID,
-        createdAt: getFormattedDate(response.dateAdded, 'MMM Do YYYY'),
-        allowedOrigins: response.allowedOrigins.join(' '),
-        homepageUrl: response.homepageUrl,
-        redirectUris: response.redirectUris.join(' '),
-        privacyUrl: response.privacyUrl,
-        termsUrl: response.termsUrl,
-      });
-    } catch (err) {
-      const message = 'Unable to load client data';
-      handleXhrErrorResponse(message, err);
-      addErrorMessage(message);
-      setErrorMessage(message);
-    } finally {
-      setLoading(false);
-    }
-  }, [router.params.clientID, api]);
+function ClientDetailsForm({clientDetails}: {clientDetails: ClientDetails}) {
+  const queryClient = useQueryClient();
+  const mutation = useMutation({
+    mutationFn: (data: z.infer<typeof clientSchema>) =>
+      fetchMutation({
+        url: getApiUrl('/_admin/instance-level-oauth/$clientId/', {
+          path: {clientId: clientDetails.clientID ?? ''},
+        }),
+        method: 'PUT',
+        data,
+      }),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: clientDetailsQueryOptions(clientDetails.clientID ?? '').queryKey,
+      }),
+    onError: error => {
+      if (
+        error instanceof RequestError &&
+        setFieldErrors(form, requestErrorToFieldErrors(error, form.state.values))
+      ) {
+        return;
+      }
+      toast.error('Unable to update client settings.');
+    },
+  });
+  const form = useScrapsForm({
+    ...defaultFormOptions,
+    defaultValues: {
+      clientID: clientDetails.clientID ?? '',
+      name: clientDetails.name ?? '',
+      redirectUris: clientDetails.redirectUris ?? '',
+      allowedOrigins: clientDetails.allowedOrigins ?? '',
+      homepageUrl: clientDetails.homepageUrl ?? '',
+      privacyUrl: clientDetails.privacyUrl ?? '',
+      termsUrl: clientDetails.termsUrl ?? '',
+    },
+    validators: {onDynamic: clientSchema},
+    onSubmit: ({value}) =>
+      mutation.mutateAsync(clientSchema.parse(value)).catch(() => {}),
+  });
+  return (
+    <form.AppForm form={form}>
+      <Stack gap="lg">
+        <form.AppField name="clientID">
+          {field => (
+            <field.Layout.Stack
+              label="Client ID"
+              hintText="ID of the selected client (not modifiable)"
+            >
+              <field.Input
+                value={field.state.value}
+                onChange={field.handleChange}
+                disabled
+              />
+            </field.Layout.Stack>
+          )}
+        </form.AppField>
+        <form.AppField name="name">
+          {field => (
+            <field.Layout.Stack
+              label="Client Name"
+              hintText="Human readable name for the client"
+              required
+            >
+              <field.Input
+                value={field.state.value}
+                onChange={field.handleChange}
+                placeholder="e.g. CodeCov"
+                disabled={mutation.isPending}
+              />
+            </field.Layout.Stack>
+          )}
+        </form.AppField>
+        <form.AppField name="redirectUris">
+          {field => (
+            <field.Layout.Stack
+              label="Redirect URIs (space separated)"
+              hintText="The URL that users will redirect to after login/signup"
+              required
+            >
+              <field.Input
+                value={field.state.value}
+                onChange={field.handleChange}
+                placeholder="e.g. https://notsentry.io/redirect"
+                disabled={mutation.isPending}
+              />
+            </field.Layout.Stack>
+          )}
+        </form.AppField>
+        <form.AppField name="allowedOrigins">
+          {field => (
+            <field.Layout.Stack
+              label="Allowed Origins (space separated)"
+              hintText="Allowed origins for the client"
+            >
+              <field.Input
+                value={field.state.value}
+                onChange={field.handleChange}
+                placeholder="e.g. https://notsentry.io/origin"
+                disabled={mutation.isPending}
+              />
+            </field.Layout.Stack>
+          )}
+        </form.AppField>
+        <form.AppField name="homepageUrl">
+          {field => (
+            <field.Layout.Stack label="Homepage URL" hintText="Client's homepage">
+              <field.Input
+                value={field.state.value}
+                onChange={field.handleChange}
+                placeholder="e.g. https://notsentry.io/home"
+                disabled={mutation.isPending}
+              />
+            </field.Layout.Stack>
+          )}
+        </form.AppField>
+        <form.AppField name="privacyUrl">
+          {field => (
+            <field.Layout.Stack
+              label="Privacy Policy URL"
+              hintText="URL to client's privacy policy"
+            >
+              <field.Input
+                value={field.state.value}
+                onChange={field.handleChange}
+                placeholder="e.g. https://notsentry.io/privacy"
+                disabled={mutation.isPending}
+              />
+            </field.Layout.Stack>
+          )}
+        </form.AppField>
+        <form.AppField name="termsUrl">
+          {field => (
+            <field.Layout.Stack
+              label="Terms and Conditions URL"
+              hintText="URL to client's terms and conditions"
+            >
+              <field.Input
+                value={field.state.value}
+                onChange={field.handleChange}
+                placeholder="e.g. https://notsentry.io/terms"
+                disabled={mutation.isPending}
+              />
+            </field.Layout.Stack>
+          )}
+        </form.AppField>
+        <Text as="p">
+          <Text bold>Date added:</Text> {clientDetails.createdAt}
+        </Text>
+        <form.SubmitButton>Save Client Settings</form.SubmitButton>
+      </Stack>
+    </form.AppForm>
+  );
+}
 
-  useEffect(() => {
-    fetchClientData();
-  }, [fetchClientData]);
+export function InstanceLevelOAuthDetails() {
+  const {openModal} = useModal();
+  const params = useParams<{clientID: string}>();
+  const {data, isPending, isError, isFetching, refetch} = useQuery({
+    ...clientDetailsQueryOptions(params.clientID),
+    retry: false,
+  });
+
+  const clientDetails: ClientDetails | null = data
+    ? {
+        name: data.name,
+        id: data.id,
+        clientID: data.clientID,
+        createdAt: formatChartDateTime(data.dateAdded, 'ordinalDateWithYear', {
+          timezone: 'UTC',
+        }),
+        allowedOrigins: data.allowedOrigins.join(' '),
+        homepageUrl: data.homepageUrl,
+        redirectUris: data.redirectUris.join(' '),
+        privacyUrl: data.privacyUrl,
+        termsUrl: data.termsUrl,
+      }
+    : null;
 
   return (
     <div>
-      {loading && <LoadingIndicator />}
+      {isPending && <LoadingIndicator />}
+      {isError && !clientDetails && (
+        <Stack gap="md" align="start">
+          <Text>Unable to load client data.</Text>
+          <Button onClick={() => refetch()} disabled={isFetching}>
+            Retry
+          </Button>
+        </Stack>
+      )}
       {clientDetails && (
         <Fragment>
           <PageHeader
             title={`Details For Instance Level OAuth Client: ${clientDetails.name}`}
           />
-          <ApiForm
-            apiMethod="PUT"
-            apiEndpoint={`/_admin/instance-level-oauth/${clientDetails.clientID}/`}
-            onSubmitSuccess={() => window.location.reload()}
-            submitLabel="Save Client Settings"
-          >
-            <TextField
-              {...fieldProps}
-              name="clientID"
-              label="Client ID"
-              defaultValue={clientDetails.clientID}
-              help="ID of the selected client (not modifiable)"
-              disabled
-            />
-            <TextField
-              {...fieldProps}
-              name="name"
-              label="Client Name"
-              defaultValue={clientDetails.name}
-              help="Human readable name for the client"
-              placeholder="e.g. CodeCov"
-              required
-            />
-            <TextField
-              {...fieldProps}
-              name="redirectUris"
-              label="Redirect URIs (space separated)"
-              defaultValue={clientDetails.redirectUris}
-              help="The URL that users will redirect to after login/signup"
-              placeholder="e.g. https://notsentry.io/redirect"
-              required
-            />
-            <TextField
-              {...fieldProps}
-              name="allowedOrigins"
-              label="Allowed Origins (space separated)"
-              placeholder="e.g. https://notsentry.io/origin"
-              defaultValue={clientDetails.allowedOrigins}
-              help="Allowed origins for the client"
-            />
-            <TextField
-              {...fieldProps}
-              name="homepageUrl"
-              label="Homepage URL"
-              placeholder="e.g. https://notsentry.io/home"
-              defaultValue={clientDetails.homepageUrl}
-              help="Client's homepage"
-            />
-            <TextField
-              {...fieldProps}
-              name="privacyUrl"
-              label="Privacy Policy URL"
-              placeholder="e.g. https://notsentry.io/privacy"
-              defaultValue={clientDetails.privacyUrl}
-              help="URL to client's privacy policy"
-            />
-            <TextField
-              {...fieldProps}
-              name="termsUrl"
-              label="Terms and Conditions URL"
-              placeholder="e.g. https://notsentry.io/terms"
-              defaultValue={clientDetails.termsUrl}
-              help="URL to client's terms and conditions"
-            />
-            <p>
-              <b>Date added:</b> {clientDetails.createdAt}
-            </p>
-          </ApiForm>
-          <FlexDiv>
-            <StyledButton
-              size="sm"
-              priority="danger"
-              onClick={() =>
-                openModal(deps => (
-                  <ConfirmClientDeleteModal
-                    {...deps}
-                    clientID={clientDetails.clientID}
-                    name={clientDetails.name}
-                  />
-                ))
-              }
-            >
-              Delete client
-            </StyledButton>
-          </FlexDiv>
+          <Stack gap="lg">
+            <ClientDetailsForm clientDetails={clientDetails} />
+            <Flex justify="right">
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() =>
+                  openModal(deps => (
+                    <ConfirmClientDeleteModal
+                      {...deps}
+                      clientID={clientDetails.clientID}
+                      name={clientDetails.name}
+                    />
+                  ))
+                }
+              >
+                Delete client
+              </Button>
+            </Flex>
+          </Stack>
         </Fragment>
       )}
-      {errorMessage && <p>{errorMessage}</p>}
     </div>
   );
 }
-
-export default InstanceLevelOAuthDetails;
-
-const StyledButton = styled(Button)`
-  margin-top: 20px;
-  margin-bottom: 15px;
-`;
-
-const FlexDiv = styled('div')`
-  display: flex;
-  width: 100%;
-  justify-content: right;
-`;

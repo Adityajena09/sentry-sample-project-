@@ -1,22 +1,10 @@
-import type {Location} from 'history';
+import type {PlatformKey} from 'sentry/types/platform';
 
-import type {PlatformKey} from 'sentry/types/project';
-
-export function didProjectOrEnvironmentChange(location1: Location, location2: Location) {
-  return (
-    location1.query.environment !== location2.query.environment ||
-    location1.query.project !== location2.query.project
-  );
-}
-
-export function isPlatformANRCompatible(platform?: PlatformKey, features?: string[]) {
+export function isPlatformANRCompatible(platform?: PlatformKey) {
   if (isPlatformForegroundANRCompatible(platform)) {
     return true;
   }
-  if (
-    isAppHangPlatform(platform) &&
-    features?.includes('project-detail-apple-app-hang-rate')
-  ) {
+  if (isAppHangPlatform(platform)) {
     return true;
   }
   return false;
@@ -39,7 +27,15 @@ export function getANRIssueQueryText(platform?: PlatformKey) {
     return 'error.type:["Fatal App Hang Fully Blocked","Fatal App Hang Non Fully Blocked"]';
   }
 
+  if (areFatalANRsUnhandledForPlatform(platform)) {
+    return 'mechanism:[ANR,AppExitInfo] error.unhandled:True';
+  }
+
   return 'mechanism:[ANR,AppExitInfo]';
+}
+
+export function areFatalANRsUnhandledForPlatform(platform?: PlatformKey): boolean {
+  return platform === 'android';
 }
 
 // Don't include apple-macos because the ANR rate requires app hangs V2,

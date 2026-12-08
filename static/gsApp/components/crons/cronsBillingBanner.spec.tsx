@@ -4,12 +4,13 @@ import {OrganizationFixture} from 'sentry-fixture/organization';
 import {BillingConfigFixture} from 'getsentry-test/fixtures/billingConfig';
 import {PlanDetailsLookupFixture} from 'getsentry-test/fixtures/planDetailsLookup';
 import {SubscriptionFixture} from 'getsentry-test/fixtures/subscription';
+import {PlanTier} from 'getsentry-test/planTier';
 import {render, screen} from 'sentry-test/reactTestingLibrary';
 
 import {CronsBillingBanner} from 'getsentry/components/crons/cronsBillingBanner';
-import {PlanTier} from 'getsentry/types';
+import {SubscriptionStore} from 'getsentry/stores/subscriptionStore';
 
-describe('CronsBillingBanner', function () {
+describe('CronsBillingBanner', () => {
   beforeEach(() => {
     const organization = OrganizationFixture();
     const billingConfig = BillingConfigFixture(PlanTier.AM2);
@@ -17,12 +18,7 @@ describe('CronsBillingBanner', function () {
     // TODO(davidenwang): Add monitorSeats to all test fixtures
     if (plan) {
       plan.planCategories.monitorSeats = [
-        {
-          events: 1,
-          unitPrice: 0,
-          price: 0,
-          onDemandPrice: 78,
-        },
+        {events: 1, unitPrice: 0, price: 0, onDemandPrice: 78},
       ];
     }
     MockApiClient.addMockResponse({
@@ -31,14 +27,14 @@ describe('CronsBillingBanner', function () {
     });
   });
 
-  it('Shows warning when trial is about to end', async function () {
+  it('Shows warning when trial is about to end', async () => {
     const now = moment();
-    const trialEnd = now.add(5, 'days').toString();
+    const trialEnd = now.add(5, 'days').toISOString();
     const organization = OrganizationFixture();
     const subscription = SubscriptionFixture({
       organization,
       trialEnd,
-      isTrial: true,
+      trialPlan: 'am1_t',
     });
 
     const mockApiCall = MockApiClient.addMockResponse({
@@ -46,9 +42,9 @@ describe('CronsBillingBanner', function () {
       body: {enabledMonitorCount: 5, disabledMonitorCount: 0},
     });
 
-    const {rerender} = render(
-      <CronsBillingBanner organization={organization} subscription={subscription} />
-    );
+    SubscriptionStore.set(organization.slug, subscription);
+
+    const {rerender} = render(<CronsBillingBanner organization={organization} />);
     expect(mockApiCall).toHaveBeenCalled();
     expect(
       await screen.findByText(
@@ -57,12 +53,7 @@ describe('CronsBillingBanner', function () {
     ).toBeInTheDocument();
 
     const organizationWithBillingAccess = OrganizationFixture({access: ['org:billing']});
-    rerender(
-      <CronsBillingBanner
-        organization={organizationWithBillingAccess}
-        subscription={subscription}
-      />
-    );
+    rerender(<CronsBillingBanner organization={organizationWithBillingAccess} />);
     expect(
       await screen.findByText(
         "Your organization's free business trial ends in 5 days. To continue monitoring your cron jobs, make sure your on-demand budget is set to a minimum of $3.12."
@@ -70,38 +61,30 @@ describe('CronsBillingBanner', function () {
     ).toBeInTheDocument();
   });
 
-  it('Shows warning when trial has ended', async function () {
+  it('Shows warning when trial has ended', async () => {
     const now = moment();
-    const lastTrialEnd = now.subtract(5, 'days').toString();
+    const lastTrialEnd = now.subtract(5, 'days').toISOString();
     const organization = OrganizationFixture();
-    const subscription = SubscriptionFixture({
-      organization,
-      lastTrialEnd,
-    });
+    const subscription = SubscriptionFixture({organization, lastTrialEnd});
 
     const mockApiCall = MockApiClient.addMockResponse({
       url: `/organizations/${organization.slug}/monitor-count/`,
       body: {enabledMonitorCount: 5, disabledMonitorCount: 0},
     });
 
-    const {rerender} = render(
-      <CronsBillingBanner organization={organization} subscription={subscription} />
-    );
+    SubscriptionStore.set(organization.slug, subscription);
+
+    const {rerender} = render(<CronsBillingBanner organization={organization} />);
 
     expect(mockApiCall).toHaveBeenCalled();
     expect(
       await screen.findByText(
-        "Your free business trial has ended. One cron job monitor is included in your current plan. If you want to monitor more than one cron job, please ask your organization's owner or billing manager to set up an on-demand budget for cron monitoring."
+        "Your free business trial has ended. One cron job monitor is included in your current plan. If you want to monitor more than one cron job, please ask your organization's owner or billing manager to set up on-demand for cron monitoring."
       )
     ).toBeInTheDocument();
 
     const organizationWithBillingAccess = OrganizationFixture({access: ['org:billing']});
-    rerender(
-      <CronsBillingBanner
-        organization={organizationWithBillingAccess}
-        subscription={subscription}
-      />
-    );
+    rerender(<CronsBillingBanner organization={organizationWithBillingAccess} />);
     expect(
       await screen.findByText(
         'Your free business trial has ended. One cron job monitor is included in your current plan. If you want to monitor more than one cron job, please increase your on-demand budget.'
@@ -109,7 +92,7 @@ describe('CronsBillingBanner', function () {
     ).toBeInTheDocument();
   });
 
-  it('Shows alert when monitors have been disabled due to on-demand overage', async function () {
+  it('Shows alert when monitors have been disabled due to on-demand overage', async () => {
     const organization = OrganizationFixture();
     const am2BusinessPlan = PlanDetailsLookupFixture('am2_business');
     const subscription = SubscriptionFixture({
@@ -122,9 +105,9 @@ describe('CronsBillingBanner', function () {
       body: {enabledMonitorCount: 0, disabledMonitorCount: 0, overQuotaMonitorCount: 5},
     });
 
-    const {rerender} = render(
-      <CronsBillingBanner organization={organization} subscription={subscription} />
-    );
+    SubscriptionStore.set(organization.slug, subscription);
+
+    const {rerender} = render(<CronsBillingBanner organization={organization} />);
 
     expect(mockApiCall).toHaveBeenCalled();
     expect(
@@ -134,12 +117,7 @@ describe('CronsBillingBanner', function () {
     ).toBeInTheDocument();
 
     const organizationWithBillingAccess = OrganizationFixture({access: ['org:billing']});
-    rerender(
-      <CronsBillingBanner
-        organization={organizationWithBillingAccess}
-        subscription={subscription}
-      />
-    );
+    rerender(<CronsBillingBanner organization={organizationWithBillingAccess} />);
     expect(
       await screen.findByText(
         "Your organization doesn't have sufficient on-demand budget to cover your active cron job monitors. To continue monitoring your jobs, increase your on-demand budget or reduce your active monitors."

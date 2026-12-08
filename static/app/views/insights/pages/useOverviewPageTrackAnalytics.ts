@@ -1,12 +1,13 @@
 import {useEffect} from 'react';
 
+import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
 import {trackAnalytics} from 'sentry/utils/analytics';
-import EventView from 'sentry/utils/discover/eventView';
+import {EventView} from 'sentry/utils/discover/eventView';
 import {useLocation} from 'sentry/utils/useLocation';
-import useOrganization from 'sentry/utils/useOrganization';
-import usePageFilters from 'sentry/utils/usePageFilters';
-import useProjects from 'sentry/utils/useProjects';
-import {useDomainViewFilters} from 'sentry/views/insights/pages/useFilters';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useProjects} from 'sentry/utils/useProjects';
+
+import {useDomainViewFilters} from './useFilters';
 
 export function useOverviewPageTrackPageload() {
   const organization = useOrganization();
@@ -33,7 +34,7 @@ export function useOverviewPageTrackPageload() {
   useEffect(() => {
     if (pageFilters.isReady && projects.initiallyLoaded) {
       const selectedPlatforms = JSON.parse(selectedPlatformsString);
-      trackAnalytics(`insights.page_loads.overview`, {
+      trackAnalytics('insights.page_loads.overview', {
         organization,
         platforms: selectedPlatforms,
         domain: view,

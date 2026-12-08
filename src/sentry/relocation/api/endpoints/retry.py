@@ -8,12 +8,14 @@ from rest_framework.response import Response
 from sentry_sdk import capture_exception
 
 from sentry import analytics
+from sentry.analytics.events.relocation_created import RelocationCreatedEvent
 from sentry.api.api_owners import ApiOwner
 from sentry.api.api_publish_status import ApiPublishStatus
-from sentry.api.base import Endpoint, region_silo_endpoint
+from sentry.api.base import Endpoint, cell_silo_endpoint
 from sentry.api.exceptions import ResourceDoesNotExist
-from sentry.api.permissions import SentryIsAuthenticated
+from sentry.api.permissions import DisallowAgentToken, SentryIsAuthenticated
 from sentry.api.serializers import serialize
+from sentry.auth.principal import acting_user_id, require_user
 from sentry.models.files.file import File
 from sentry.relocation.api.endpoints.index import (
     get_autopause_value,
@@ -37,14 +39,14 @@ ERR_FILE_NO_LONGER_EXISTS = (
 logger = logging.getLogger("sentry.relocation")
 
 
-@region_silo_endpoint
+@cell_silo_endpoint
 class RelocationRetryEndpoint(Endpoint):
     owner = ApiOwner.HYBRID_CLOUD
     publish_status = {
         # TODO(getsentry/team-ospo#214): Stabilize before GA.
         "POST": ApiPublishStatus.EXPERIMENTAL,
     }
-    permission_classes = (SentryIsAuthenticated,)
+    permission_classes = (SentryIsAuthenticated, DisallowAgentToken)
 
     def post(self, request: Request, relocation_uuid: str) -> Response:
         """
@@ -56,9 +58,12 @@ class RelocationRetryEndpoint(Endpoint):
         :auth: required
         """
 
-        logger.info("relocations.retry.post.start", extra={"caller": request.user.id})
+        logger.info("relocations.retry.post.start", extra={"caller": acting_user_id(request.user)})
 
-        relocation = Relocation.objects.filter(uuid=relocation_uuid).first()
+        if not request.user.is_authenticated:
+            return Response(status=status.HTTP_400_BAD_REQUEST)
+
+        relocation = Relocation.objects.get_or_none(uuid=relocation_uuid)
         if relocation is None:
             raise ResourceDoesNotExist
         if relocation.status != Relocation.Status.FAILURE.value:
@@ -72,7 +77,7 @@ class RelocationRetryEndpoint(Endpoint):
             )
 
         relocation_file = (
-            RelocationFile.objects.filter(relocation=relocation).select_related("file").first()
+            RelocationFile.objects.filter(relocation=relocation).select_related("file").first()  # noqa: S035
         )
         if relocation_file is None:
             return Response(
@@ -103,11 +108,12 @@ class RelocationRetryEndpoint(Endpoint):
         if err is not None:
             return err
 
+        creator = require_user(request)
         with atomic_transaction(
             using=(router.db_for_write(Relocation), router.db_for_write(RelocationFile))
         ):
             new_relocation = Relocation.objects.create(
-                creator_id=request.user.id,
+                creator_id=creator.id,
                 owner_id=relocation.owner_id,
                 want_org_slugs=relocation.want_org_slugs,
                 step=Relocation.Step.UPLOADING.value,
@@ -128,13 +134,14 @@ class RelocationRetryEndpoint(Endpoint):
                 kind=RelocationFile.Kind.RAW_USER_DATA.value,
             )
 
-        uploading_start.delay(new_relocation.uuid, None, None)
+        uploading_start.delay(str(new_relocation.uuid), None, None)
         try:
             analytics.record(
-                "relocation.created",
-                creator_id=request.user.id,
-                owner_id=owner.id,
-                uuid=str(new_relocation.uuid),
+                RelocationCreatedEvent(
+                    creator_id=creator.id,
+                    owner_id=owner.id,
+                    uuid=str(new_relocation.uuid),
+                )
             )
         except Exception as e:
             capture_exception(e)

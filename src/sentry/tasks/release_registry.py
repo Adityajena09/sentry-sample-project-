@@ -6,6 +6,7 @@ from django.core.cache import cache
 from sentry.net.http import Session
 from sentry.silo.base import SiloMode
 from sentry.tasks.base import instrumented_task
+from sentry.taskworker.namespaces import sdk_control_tasks, sdk_tasks
 from sentry.utils import metrics
 
 logger = logging.getLogger(__name__)
@@ -19,7 +20,7 @@ REQUEST_TIMEOUT = 10
 CACHE_TTL = 3600
 
 
-def _fetch_registry_url(relative_url):
+def _fetch_registry_url(relative_url: str) -> dict[str, object]:
     if not settings.SENTRY_RELEASE_REGISTRY_BASEURL:
         return {}
 
@@ -34,10 +35,11 @@ def _fetch_registry_url(relative_url):
         with Session() as session:
             response = session.get(full_url, timeout=REQUEST_TIMEOUT)
             response.raise_for_status()
-        return response.json()
+        data = response.json()
+        return data
 
 
-def _fetch_release_registry_data(**kwargs):
+def _fetch_release_registry_data(**kwargs: object) -> None:
     """
     Fetch information about the latest SDK version from the release registry.
 
@@ -67,21 +69,19 @@ def _fetch_release_registry_data(**kwargs):
 
 @instrumented_task(
     name="sentry.tasks.release_registry.fetch_release_registry_data",
-    time_limit=65,
-    soft_time_limit=60,
-    queue="release_registry",
-    silo_mode=SiloMode.REGION,
+    namespace=sdk_tasks,
+    processing_deadline_duration=65,
+    silo_mode=SiloMode.CELL,
 )
-def fetch_release_registry_data(**kwargs):
+def fetch_release_registry_data(**kwargs: object) -> None:
     _fetch_release_registry_data(**kwargs)
 
 
 @instrumented_task(
     name="sentry.tasks.release_registry.fetch_release_registry_data_control",
-    time_limit=65,
-    soft_time_limit=60,
-    queue="release_registry.control",
+    namespace=sdk_control_tasks,
+    processing_deadline_duration=65,
     silo_mode=SiloMode.CONTROL,
 )
-def fetch_release_registry_data_control(**kwargs):
+def fetch_release_registry_data_control(**kwargs: object) -> None:
     _fetch_release_registry_data(**kwargs)

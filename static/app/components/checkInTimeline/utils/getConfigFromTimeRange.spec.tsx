@@ -1,21 +1,25 @@
 import moment from 'moment-timezone';
 
-import {getFormat} from 'sentry/utils/dates';
-
 import {getConfigFromTimeRange} from './getConfigFromTimeRange';
 
-describe('getConfigFromTimeRange', function () {
+describe('getConfigFromTimeRange', () => {
   const timelineWidth = 800;
+  const timezone = 'UTC';
 
-  it('divides into minutes for small intervals', function () {
+  it('divides into minutes for small intervals', () => {
     const start = new Date('2023-06-15T11:00:00Z');
     const end = new Date('2023-06-15T11:05:00Z');
-    const config = getConfigFromTimeRange(start, end, timelineWidth);
+    const config = getConfigFromTimeRange(start, end, timelineWidth, timezone);
     expect(config).toEqual({
       periodStart: start,
       start,
       end,
-      dateLabelFormat: getFormat({timeOnly: true, seconds: true}),
+      dateLabelOptions: {
+        mode: 'time',
+        precision: 'second',
+        showTimezone: false,
+        timezone,
+      },
       elapsedMinutes: 5,
       rollupConfig: {
         bucketPixels: 40,
@@ -30,22 +34,29 @@ describe('getConfigFromTimeRange', function () {
         minimumMarkerInterval: 0.625,
         referenceMarkerInterval: 0.71875,
       },
-      dateTimeProps: {timeOnly: true},
+      dateTimeProps: {mode: 'time', showTimezone: false, timezone},
       timelineWidth,
+      timezone,
     });
   });
 
-  it('displays dates when more than 1 day window size', function () {
+  it('displays dates when more than 1 day window size', () => {
     const start = new Date('2023-06-15T11:00:00Z');
     const end = new Date('2023-06-16T11:05:00Z');
-    const config = getConfigFromTimeRange(start, end, timelineWidth);
+    const config = getConfigFromTimeRange(start, end, timelineWidth, timezone);
     expect(config).toEqual({
       periodStart: start,
       start: moment(start)
         .subtract(60 * 154, 'seconds')
         .toDate(),
       end,
-      dateLabelFormat: getFormat(),
+      dateLabelOptions: {
+        mode: 'dateTime',
+        year: 'never',
+        precision: 'minute',
+        showTimezone: false,
+        timezone,
+      },
       elapsedMinutes: 1445,
       rollupConfig: {
         bucketPixels: 0.5,
@@ -60,22 +71,28 @@ describe('getConfigFromTimeRange', function () {
         minimumMarkerInterval: 219.8478561549101,
         referenceMarkerInterval: 229.84094052558783,
       },
-      dateTimeProps: {timeOnly: false},
+      dateTimeProps: {mode: 'dateTime', showTimezone: false, timezone},
       timelineWidth: 723,
+      timezone,
     });
   });
 
-  it('divides into minutes without showing seconds for medium intervals', function () {
+  it('divides into minutes without showing seconds for medium intervals', () => {
     const start = new Date('2023-06-15T08:00:00Z');
     const end = new Date('2023-06-15T23:00:00Z');
-    const config = getConfigFromTimeRange(start, end, timelineWidth);
+    const config = getConfigFromTimeRange(start, end, timelineWidth, timezone);
     expect(config).toEqual({
       periodStart: start,
       start: moment(start)
         .subtract(900 * 2, 'seconds')
         .toDate(),
       end,
-      dateLabelFormat: getFormat({timeOnly: true}),
+      dateLabelOptions: {
+        mode: 'time',
+        precision: 'minute',
+        showTimezone: false,
+        timezone,
+      },
       elapsedMinutes: 900,
       rollupConfig: {
         bucketPixels: 13,
@@ -90,22 +107,23 @@ describe('getConfigFromTimeRange', function () {
         minimumMarkerInterval: 115.38461538461537,
         referenceMarkerInterval: 132.69230769230768,
       },
-      dateTimeProps: {timeOnly: true},
+      dateTimeProps: {mode: 'time', showTimezone: false, timezone},
       timelineWidth: 780,
+      timezone,
     });
   });
 
-  it('divides into days for larger intervals', function () {
+  it('divides into days for larger intervals', () => {
     const start = new Date('2023-05-15T11:00:00Z');
     const end = new Date('2023-06-15T11:00:00Z');
-    const config = getConfigFromTimeRange(start, end, timelineWidth);
+    const config = getConfigFromTimeRange(start, end, timelineWidth, timezone);
     expect(config).toEqual({
       periodStart: start,
       start: moment(start)
         .subtract(1800 * 112, 'seconds')
         .toDate(),
       end,
-      dateLabelFormat: getFormat(),
+      dateLabelOptions: {year: 'never', showTimezone: false, timezone},
       // 31 elapsed days
       elapsedMinutes: 31 * 24 * 60,
       rollupConfig: {
@@ -122,22 +140,29 @@ describe('getConfigFromTimeRange', function () {
         minimumMarkerInterval: 6000,
         referenceMarkerInterval: 6900,
       },
-      dateTimeProps: {dateOnly: true},
+      dateTimeProps: {mode: 'date', showTimezone: false, timezone},
       timelineWidth: 744,
+      timezone,
     });
   });
 
-  it('Includes dates when the window spans days', function () {
+  it('Includes dates when the window spans days', () => {
     const start = new Date('2023-05-14T20:00:00Z');
     const end = new Date('2023-05-15T10:00:00Z');
-    const config = getConfigFromTimeRange(start, end, timelineWidth);
+    const config = getConfigFromTimeRange(start, end, timelineWidth, timezone);
     expect(config).toEqual({
       periodStart: start,
       start: moment(start)
         .subtract(900 * 2, 'seconds')
         .toDate(),
       end,
-      dateLabelFormat: getFormat(),
+      dateLabelOptions: {
+        mode: 'dateTime',
+        year: 'never',
+        precision: 'minute',
+        showTimezone: false,
+        timezone,
+      },
       // 14 hours
       elapsedMinutes: 14 * 60,
       rollupConfig: {
@@ -153,8 +178,21 @@ describe('getConfigFromTimeRange', function () {
         minimumMarkerInterval: 117.85714285714285,
         referenceMarkerInterval: 123.21428571428571,
       },
-      dateTimeProps: {timeOnly: false},
+      dateTimeProps: {mode: 'dateTime', showTimezone: false, timezone},
       timelineWidth: 784,
+      timezone,
     });
+  });
+
+  it('does not pick an interval above maxBucketInterval', () => {
+    const start = new Date('2023-07-31T00:00:00Z');
+    const end = new Date('2023-08-30T00:00:00Z');
+    const oneDay = 24 * 60 * 60;
+
+    const uncapped = getConfigFromTimeRange(start, end, 80, timezone);
+    expect(uncapped.rollupConfig.interval).toBeGreaterThan(oneDay);
+
+    const capped = getConfigFromTimeRange(start, end, 80, timezone, oneDay);
+    expect(capped.rollupConfig.interval).toBeLessThanOrEqual(oneDay);
   });
 });

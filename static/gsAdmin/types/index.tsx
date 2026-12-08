@@ -1,7 +1,7 @@
 import type * as Sentry from '@sentry/react';
 
-import type ConfigStore from 'sentry/stores/configStore';
-import type {Region} from 'sentry/types/system';
+import type {ConfigStore} from 'sentry/stores/configStore';
+import type {Locality} from 'sentry/types/system';
 
 declare global {
   interface Window {
@@ -21,6 +21,29 @@ declare global {
   }
 }
 
+export type BroadcastDetailsData = {
+  category: string | null;
+  createdBy: string | null;
+  dateExpires: string | null;
+  id: string;
+  isActive: boolean;
+  link: string;
+  mediaUrl: string | null;
+  message: string;
+  syncLocked: boolean;
+  title: string;
+  upstreamId: string | null;
+  userCount: number;
+  earlyAdopter?: boolean;
+  organizations?: number[];
+  plans?: string[];
+  platform?: string[];
+  product?: string[];
+  region?: string | null;
+  roles?: string[];
+  trialStatus?: string[] | string | null;
+};
+
 export type PromoCode = {
   amount: string;
   campaign: string;
@@ -32,7 +55,7 @@ export type PromoCode = {
   newOnly: boolean;
   numClaims: number;
   status: 'active' | 'inactive' | 'expired';
-  trialDays: number;
+  trialDays: number | null;
   userEmail: string | null;
   userId: number;
 };
@@ -53,11 +76,7 @@ type RelocationStep = keyof typeof RelocationSteps;
 
 type RelocationProvenance = 'SELF_HOSTED' | 'SAAS_TO_SAAS';
 
-type RelocationAssociatedUser = {
-  email: string;
-  id: string;
-  username: string;
-};
+type RelocationAssociatedUser = {email: string; id: string; username: string};
 
 export type Relocation = {
   creator: RelocationAssociatedUser | null;
@@ -70,7 +89,7 @@ export type Relocation = {
   latestUnclaimedEmailsSentAt: string | null;
   owner: RelocationAssociatedUser | null;
   provenance: RelocationProvenance;
-  region: Region;
+  region: Locality;
   scheduledCancelAtStep: RelocationStep | null;
   scheduledPauseAtStep: RelocationStep | null;
   status: RelocationStatus;

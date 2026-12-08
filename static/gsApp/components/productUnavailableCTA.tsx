@@ -1,83 +1,40 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import styled from '@emotion/styled';
 
-import {Alert} from 'sentry/components/core/alert';
-import {Button, LinkButton} from 'sentry/components/core/button';
+import {Alert} from '@sentry/scraps/alert';
+import {Button, LinkButton} from '@sentry/scraps/button';
+
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {Organization} from 'sentry/types/organization';
-import useApi from 'sentry/utils/useApi';
+import {useApi} from 'sentry/utils/useApi';
 
-import {
-  sendReplayOnboardRequest,
-  sendUpgradeRequest,
-} from 'getsentry/actionCreators/upsell';
-import withSubscription from 'getsentry/components/withSubscription';
+import {sendUpgradeRequest} from 'getsentry/actionCreators/upsell';
 import {useAM2UpsellModal} from 'getsentry/hooks/useAM2UpsellModal';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
 import type {Subscription} from 'getsentry/types';
-import {PlanTier} from 'getsentry/types';
+import {hasPerformance} from 'getsentry/utils/billing';
 import type {ProductUnavailableUpsellAlert} from 'getsentry/utils/trackGetsentryAnalytics';
-import trackGetsentryAnalytics from 'getsentry/utils/trackGetsentryAnalytics';
+import {trackGetsentryAnalytics} from 'getsentry/utils/trackGetsentryAnalytics';
 
-function getUpdatePlanLabel({
-  hasSessionReplay,
-  hasPerformanceView,
-}: {
-  hasPerformanceView: boolean;
-  hasSessionReplay: boolean;
-}) {
-  if (!hasSessionReplay && !hasPerformanceView) {
-    return t(
-      'Update your organization to the latest version of its plan to use Performance and Session Replay.'
-    );
-  }
-
-  if (!hasSessionReplay) {
-    return t(
-      'Update your organization to the latest version of its plan to use Session Replay.'
-    );
-  }
-
+function getUpdatePlanLabel() {
   return t(
-    'Update your organization to the latest version of its plan to use Performance.'
+    'Update your organization to the latest version of its plan to use Session Replay.'
   );
 }
 
-function getRequestUpdateLabel({
-  hasSessionReplay,
-  hasPerformanceView,
-}: {
-  hasPerformanceView: boolean;
-  hasSessionReplay: boolean;
-}) {
-  if (!hasSessionReplay && !hasPerformanceView) {
-    return t(
-      'To use Performance and Session Replay, request an owner in your organization to update its plan to the latest version.'
-    );
-  }
-
-  if (!hasSessionReplay) {
-    return t(
-      'To use Session Replay, request an owner in your organization to update its plan to the latest version.'
-    );
-  }
-
+function getRequestUpdateLabel() {
   return t(
-    'To use Performance, request an owner in your organization to update its plan to the latest version.'
+    'To use Session Replay, request an owner in your organization to update its plan to the latest version.'
   );
 }
 
 function RequestUpdateAlert({
   children,
   organization,
-  isAncientPlan,
-  hasPerformanceView,
   hasSessionReplay,
 }: {
   children: React.ReactNode;
-  hasPerformanceView: boolean;
   hasSessionReplay: boolean;
-  isAncientPlan: boolean;
   organization: Organization;
 }) {
   const api = useApi();
@@ -89,11 +46,11 @@ function RequestUpdateAlert({
   } = useMemo(
     () => ({
       organization,
-      has_performance: hasPerformanceView,
+      has_performance: true,
       has_session_replay: hasSessionReplay,
       action: 'request_update',
     }),
-    [organization, hasPerformanceView, hasSessionReplay]
+    [organization, hasSessionReplay]
   );
 
   useEffect(() => {
@@ -103,7 +60,7 @@ function RequestUpdateAlert({
     );
   }, [analyticsCommonProps]);
 
-  const handleClick = useCallback(async () => {
+  const handleClick = async () => {
     setLoading(true);
 
     trackGetsentryAnalytics(
@@ -111,35 +68,26 @@ function RequestUpdateAlert({
       analyticsCommonProps
     );
 
-    if (isAncientPlan) {
-      await sendUpgradeRequest({
-        api,
-        organization,
-        handleSuccess: () => setRequestSent(true),
-      });
-    } else {
-      await sendReplayOnboardRequest({
-        api,
-        orgSlug: organization.slug,
-        currentPlan: 'am1-non-beta',
-        onSuccess: () => setRequestSent(true),
-      });
-    }
+    await sendUpgradeRequest({
+      api,
+      organization,
+      handleSuccess: () => setRequestSent(true),
+    });
 
     setLoading(false);
-  }, [api, isAncientPlan, organization, analyticsCommonProps]);
+  };
 
   return (
     <AlertWithCustomMargin
       system
-      type="info"
+      variant="info"
       trailingItems={
         <Button
           size="xs"
           onClick={handleClick}
           busy={loading}
           disabled={requestSent}
-          title={requestSent ? t('Request sent!') : undefined}
+          tooltipProps={{title: requestSent ? t('Request sent!') : undefined}}
         >
           {t('Request Update')}
         </Button>
@@ -156,12 +104,10 @@ function UpdatePlanAlert({
   subscription,
   isAncientPlan,
   canSelfServe,
-  hasPerformanceView,
   hasSessionReplay,
 }: {
   canSelfServe: boolean;
   children: React.ReactNode;
-  hasPerformanceView: boolean;
   hasSessionReplay: boolean;
   isAncientPlan: boolean;
   organization: Organization;
@@ -180,11 +126,11 @@ function UpdatePlanAlert({
   } = useMemo(
     () => ({
       organization,
-      has_performance: hasPerformanceView,
+      has_performance: true,
       has_session_replay: hasSessionReplay,
       action: isAncientPlan || !canSelfServe ? 'manage_subscription' : 'update_plan',
     }),
-    [organization, hasPerformanceView, hasSessionReplay, isAncientPlan, canSelfServe]
+    [organization, hasSessionReplay, isAncientPlan, canSelfServe]
   );
 
   useEffect(() => {
@@ -194,7 +140,7 @@ function UpdatePlanAlert({
     );
   }, [analyticsCommonProps]);
 
-  const handleClick = useCallback(() => {
+  const handleClick = () => {
     trackGetsentryAnalytics(
       'product_unavailable_upsell_alert_button.clicked',
       analyticsCommonProps
@@ -205,11 +151,11 @@ function UpdatePlanAlert({
     }
 
     am2UpsellModal.showModal();
-  }, [analyticsCommonProps, canSelfServe, isAncientPlan, am2UpsellModal]);
+  };
 
   return (
     <AlertWithCustomMargin
-      type="info"
+      variant="info"
       system
       trailingItems={
         isAncientPlan || !canSelfServe ? (
@@ -232,25 +178,21 @@ function UpdatePlanAlert({
   );
 }
 
-function ProductUnavailableCTAContainer({
-  organization,
-  subscription,
-}: {
-  organization: Organization;
-  subscription: Subscription;
-}) {
-  const hasSessionReplay = organization.features.includes('session-replay');
-  const hasPerformanceView = organization.features.includes('performance-view');
+export function ProductUnavailableCTA({organization}: {organization: Organization}) {
+  const subscription = useSubscription({organization});
 
-  if (hasSessionReplay && hasPerformanceView) {
+  if (!subscription) {
     return null;
   }
 
-  // MM1 & MM2 plans have no direct update path into AM2, prices could be wildly different
-  // Members can email owners requesting a plan upgrade and owners can manage subscription
-  const isAncientPlan = [PlanTier.MM1, PlanTier.MM2].includes(
-    subscription.planTier as PlanTier
-  );
+  const hasSessionReplay = organization.features.includes('session-replay');
+  if (hasSessionReplay) {
+    return null;
+  }
+
+  // Legacy MM1 & MM2 plans predate performance/tracing and have no direct update
+  // path into AM2, prices could be wildly different. Owners can manage subscription
+  const isAncientPlan = !hasPerformance(subscription.planDetails);
 
   const hasBillingAccess = organization.access?.includes('org:billing');
   const canSelfServe = subscription.canSelfServe;
@@ -262,26 +204,17 @@ function ProductUnavailableCTAContainer({
       isAncientPlan={isAncientPlan}
       canSelfServe={canSelfServe}
       hasSessionReplay={hasSessionReplay}
-      hasPerformanceView={hasPerformanceView}
     >
-      {getUpdatePlanLabel({hasSessionReplay, hasPerformanceView})}
+      {getUpdatePlanLabel()}
     </UpdatePlanAlert>
   ) : (
-    <RequestUpdateAlert
-      hasSessionReplay={hasSessionReplay}
-      hasPerformanceView={hasPerformanceView}
-      organization={organization}
-      isAncientPlan={isAncientPlan}
-    >
-      {getRequestUpdateLabel({hasSessionReplay, hasPerformanceView})}
+    <RequestUpdateAlert hasSessionReplay={hasSessionReplay} organization={organization}>
+      {getRequestUpdateLabel()}
     </RequestUpdateAlert>
   );
 }
 
-export const ProductUnavailableCTA = withSubscription(ProductUnavailableCTAContainer, {
-  noLoader: true,
-});
-
 const AlertWithCustomMargin = styled(Alert)`
-  margin: -${space(3)} -${space(4)} ${space(2)} -${space(4)};
+  margin: -${p => p.theme.space['2xl']} -${p => p.theme.space['3xl']}
+    ${p => p.theme.space.xl} -${p => p.theme.space['3xl']};
 `;

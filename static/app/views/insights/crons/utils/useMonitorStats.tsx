@@ -1,9 +1,11 @@
-import type {TimeWindowConfig} from 'sentry/components/checkInTimeline/types';
-import {useApiQuery} from 'sentry/utils/queryClient';
-import {useLocation} from 'sentry/utils/useLocation';
-import useOrganization from 'sentry/utils/useOrganization';
+import {useQuery} from '@tanstack/react-query';
+import {useQueryStates} from 'nuqs';
 
-import type {MonitorBucket} from '../types';
+import type {TimeWindowConfig} from 'sentry/components/checkInTimeline/types';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {pageFilterParsers} from 'sentry/utils/url/pageFilterParsers';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import type {MonitorBucket} from 'sentry/views/insights/crons/types';
 
 interface Options {
   /**
@@ -14,16 +16,14 @@ interface Options {
    * The window configuration object
    */
   timeWindowConfig: TimeWindowConfig;
-  /**
-   * Do not query stats when set to false
-   */
-  enabled?: boolean;
 }
+
+type Result = Record<string, MonitorBucket[]>;
 
 /**
  * Fetches Monitor stats
  */
-export function useMonitorStats({monitors, timeWindowConfig, enabled = true}: Options) {
+export function useMonitorStats({monitors, timeWindowConfig}: Options) {
   const {start, end, rollupConfig} = timeWindowConfig;
 
   const selectionQuery = {
@@ -33,25 +33,15 @@ export function useMonitorStats({monitors, timeWindowConfig, enabled = true}: Op
   };
 
   const organization = useOrganization();
-  const location = useLocation();
+  const [{project, environment}] = useQueryStates(pageFilterParsers);
 
-  const monitorStatsQueryKey = `/organizations/${organization.slug}/monitors-stats/`;
-
-  return useApiQuery<Record<string, MonitorBucket[]>>(
-    [
-      monitorStatsQueryKey,
-      {
-        query: {
-          monitor: monitors,
-          project: location.query.project,
-          environment: location.query.environment,
-          ...selectionQuery,
-        },
-      },
-    ],
-    {
+  return useQuery({
+    ...apiOptions.as<Result>()('/organizations/$organizationIdOrSlug/monitors-stats/', {
+      path: {organizationIdOrSlug: organization.slug},
+      query: {monitor: monitors, project, environment, ...selectionQuery},
       staleTime: 0,
-      enabled: enabled && rollupConfig.totalBuckets > 0,
-    }
-  );
+    }),
+    enabled: rollupConfig.totalBuckets > 0,
+    retry: false,
+  });
 }

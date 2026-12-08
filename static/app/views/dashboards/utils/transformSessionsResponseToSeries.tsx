@@ -1,16 +1,15 @@
 import {t} from 'sentry/locale';
 import type {Series} from 'sentry/types/echarts';
 import type {SessionApiResponse} from 'sentry/types/organization';
-import {defined} from 'sentry/utils';
-
-import type {WidgetQuery} from '../types';
-import {DERIVED_STATUS_METRICS_PATTERN} from '../widgetBuilder/releaseWidget/fields';
+import {defined} from 'sentry/utils/defined';
 import {
   derivedMetricsToField,
   resolveDerivedStatusFields,
-} from '../widgetCard/releaseWidgetQueries';
+} from 'sentry/views/dashboards/datasetConfig/utils/releaseQueryFields';
+import type {WidgetQuery} from 'sentry/views/dashboards/types';
+import {DERIVED_STATUS_METRICS_PATTERN} from 'sentry/views/dashboards/widgetBuilder/releaseWidget/fields';
 
-export function getSeriesName(
+function getSeriesName(
   field: string,
   group: SessionApiResponse['groups'][number],
   queryAlias?: string
@@ -48,10 +47,7 @@ export function transformSessionsResponseToSeries(
     return [
       {
         seriesName: `(${t('no results')})`,
-        data: data.intervals.map(interval => ({
-          name: interval,
-          value: 0,
-        })),
+        data: data.intervals.map(interval => ({name: interval, value: 0})),
       },
     ];
   }
@@ -80,7 +76,7 @@ export function transformSessionsResponseToSeries(
       requestedStatusMetrics.forEach(status => {
         const result = status.match(DERIVED_STATUS_METRICS_PATTERN);
         if (result) {
-          let metricField: string | undefined = undefined;
+          let metricField: string | undefined;
           if (group.by['session.status'] === result[1]) {
             if (result[2] === 'session') {
               metricField = 'sum(session)';

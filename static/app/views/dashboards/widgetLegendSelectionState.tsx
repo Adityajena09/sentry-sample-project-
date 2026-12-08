@@ -1,17 +1,23 @@
 import type {Location} from 'history';
 
-import type {InjectedRouter} from 'sentry/types/legacyReactRouter';
+import {t} from 'sentry/locale';
 import type {Organization} from 'sentry/types/organization';
-import {decodeList} from 'sentry/utils/queryString';
-import WidgetLegendNameEncoderDecoder from 'sentry/views/dashboards/widgetLegendNameEncoderDecoder';
+import {parseAsStringArray} from 'sentry/utils/url/parseAsStringArray';
+import {
+  applyQueryParamsUpdates,
+  loadQueryParamsFromLocation,
+} from 'sentry/utils/url/queryParamsFromLocation';
+import type {ReactRouter3Navigate} from 'sentry/utils/useNavigate';
 
-import {type DashboardDetails, DisplayType, type Widget} from './types';
+import {widgetCanUseTimeSeriesVisualization} from './utils/widgetCanUseTimeSeriesVisualization';
+import {DisplayType, type DashboardDetails, type Widget} from './types';
+import {WidgetLegendNameEncoderDecoder} from './widgetLegendNameEncoderDecoder';
 
 type Props = {
   dashboard: DashboardDetails | null;
   location: Location;
+  navigate: ReactRouter3Navigate;
   organization: Organization;
-  router: InjectedRouter;
 };
 
 type LegendSelection = Record<string, boolean>;
@@ -19,28 +25,40 @@ type LegendSelection = Record<string, boolean>;
 const SERIES_LIST_DELIMITER = ',';
 const WIDGET_ID_DELIMITER = ':';
 
-const SERIES_NAME_DELIMITER = ';';
+const SERIES_NAME_DELIMITER = '|~|';
 
-class WidgetLegendSelectionState {
+const legendQueryParsers = {unselectedSeries: parseAsStringArray};
+
+export class WidgetLegendSelectionState {
   dashboard: DashboardDetails | null;
   location: Location;
   organization: Organization;
-  router: InjectedRouter;
+  navigate: ReactRouter3Navigate;
 
   constructor(props: Props) {
     this.dashboard = props.dashboard;
     this.location = props.location;
     this.organization = props.organization;
-    this.router = props.router;
+    this.navigate = props.navigate;
   }
 
   // Updates legend param when a legend selection has been changed
   setWidgetSelectionState(selected: LegendSelection, widget: Widget) {
-    const [dashboard, location, router] = [this.dashboard, this.location, this.router];
+    const [dashboard, location, navigate] = [
+      this.dashboard,
+      this.location,
+      this.navigate,
+    ];
     const widgets = dashboard ? dashboard.widgets : [];
-    let newLegendQuery: string[];
-    if (!location.query.unselectedSeries && widgets) {
-      newLegendQuery = widgets
+    const currentUnselectedSeries = this.getUnselectedSeries();
+    const navigateWithUnselectedSeries = (unselectedSeries: string[]) =>
+      navigate(
+        applyQueryParamsUpdates(legendQueryParsers, location, {unselectedSeries}),
+        {replace: true, preventScrollReset: true}
+      );
+
+    if (!currentUnselectedSeries.length && widgets) {
+      const newLegendQuery = widgets
         .filter(dashboardWidget => this.widgetIsChart(dashboardWidget))
         .map(dashboardWidget => {
           return dashboardWidget.id === widget.id
@@ -50,24 +68,29 @@ class WidgetLegendSelectionState {
         .filter(unselectedSeries => unselectedSeries !== undefined);
 
       const thisWidgetWithReleasesWasSelected =
-        Object.values(selected).filter(value => value === false).length !== 1 &&
-        Object.keys(selected).includes(`Releases${SERIES_NAME_DELIMITER}${widget.id}`);
+        Object.values(selected).filter(value => !value).length !== 1 &&
+        Object.keys(selected).includes(
+          `${t('Releases')}${SERIES_NAME_DELIMITER}${widget.id}`
+        );
 
       const thisWidgetWithoutReleasesWasSelected =
-        !Object.keys(selected).includes(`Releases${SERIES_NAME_DELIMITER}${widget.id}`) &&
-        Object.values(selected).filter(value => value === false).length === 1;
+        !Object.keys(selected).includes(
+          `${t('Releases')}${SERIES_NAME_DELIMITER}${widget.id}`
+        ) && Object.values(selected).filter(value => !value).length === 1;
 
-      if (thisWidgetWithReleasesWasSelected || thisWidgetWithoutReleasesWasSelected) {
-        router.replace({
-          query: {
-            ...location.query,
-            unselectedSeries: newLegendQuery,
-          },
-        });
+      // For new-path widgets the default is nothing hidden, so any toggle
+      // should update the URL. The two conditions above only cover old-path
+      // widgets where Releases-hidden was the implicit default state.
+      if (
+        thisWidgetWithReleasesWasSelected ||
+        thisWidgetWithoutReleasesWasSelected ||
+        !this.widgetRequiresLegendUnselection(widget)
+      ) {
+        navigateWithUnselectedSeries(newLegendQuery);
       }
-    } else if (Array.isArray(location.query.unselectedSeries)) {
+    } else {
       let isInQuery = false;
-      newLegendQuery = location.query.unselectedSeries.map(widgetLegend => {
+      const newLegendQuery = currentUnselectedSeries.map(widgetLegend => {
         if (widgetLegend.includes(widget.id!)) {
           isInQuery = true;
           // names of legend options are stored as seriesName:widgetId and are stored in
@@ -77,50 +100,22 @@ class WidgetLegendSelectionState {
         return widgetLegend;
       });
 
-      const unselectedSeries = isInQuery
-        ? newLegendQuery
-        : [
-            ...location.query.unselectedSeries,
-            this.encodeLegendQueryParam(widget, selected),
-          ];
-      router.replace({
-        query: {
-          ...location.query,
-          unselectedSeries,
-        },
-      });
-    } else {
-      if (location.query.unselectedSeries?.includes(widget.id!)) {
-        router.replace({
-          query: {
-            ...location.query,
-            unselectedSeries: [this.encodeLegendQueryParam(widget, selected)],
-          },
-        });
-      } else {
-        router.replace({
-          query: {
-            ...location.query,
-            unselectedSeries: [
-              location.query.unselectedSeries,
-              this.encodeLegendQueryParam(widget, selected),
-            ],
-          },
-        });
-      }
+      navigateWithUnselectedSeries(
+        isInQuery
+          ? newLegendQuery
+          : [...currentUnselectedSeries, this.encodeLegendQueryParam(widget, selected)]
+      );
     }
   }
 
   // sets unselected legend options by the legend query param
   getWidgetSelectionState(widget: Widget): LegendSelection {
-    const location = this.location;
-
-    return location.query.unselectedSeries
+    return this.getUnselectedSeries().length
       ? this.decodeLegendQueryParam(widget)
       : this.widgetRequiresLegendUnselection(widget)
         ? {
             [WidgetLegendNameEncoderDecoder.encodeSeriesNameForLegend(
-              'Releases',
+              t('Releases'),
               widget.id
             )]: false,
           }
@@ -128,6 +123,12 @@ class WidgetLegendSelectionState {
   }
 
   widgetRequiresLegendUnselection(widget: Widget) {
+    // The new chart path renders releases as bubble markers that don't
+    // clutter the chart, so there's no need to hide them by default.
+    if (widgetCanUseTimeSeriesVisualization(widget)) {
+      return false;
+    }
+
     return (
       widget.displayType === DisplayType.AREA || widget.displayType === DisplayType.LINE
     );
@@ -144,7 +145,7 @@ class WidgetLegendSelectionState {
 
   formatLegendDefaultQuery(widget: Widget) {
     return this.widgetRequiresLegendUnselection(widget)
-      ? `${widget.id}${WIDGET_ID_DELIMITER}Releases`
+      ? `${widget.id}${WIDGET_ID_DELIMITER}${t('Releases')}`
       : undefined;
   }
 
@@ -157,7 +158,7 @@ class WidgetLegendSelectionState {
         .filter(key => !selected[key])
         .map(series =>
           encodeURIComponent(
-            WidgetLegendNameEncoderDecoder.decodeSeriesNameForLegend(series)!
+            WidgetLegendNameEncoderDecoder.decodeSeriesNameForLegend(series, true)
           )
         )
         .join(SERIES_LIST_DELIMITER)
@@ -166,16 +167,16 @@ class WidgetLegendSelectionState {
 
   // going from query param to selected
   decodeLegendQueryParam(widget: Widget) {
-    const location = this.location;
-
-    const widgetLegendString = decodeList(location.query.unselectedSeries).find(
-      widgetLegend => widgetLegend.includes(widget.id!)
+    const widgetLegendString = this.getUnselectedSeries().find(widgetLegend =>
+      widgetLegend.includes(widget.id!)
     );
     if (widgetLegendString) {
       const [_, seriesNameString] = widgetLegendString.split(WIDGET_ID_DELIMITER);
-      const seriesNames = seriesNameString!.split(SERIES_LIST_DELIMITER);
-      return seriesNames.reduce((acc, series) => {
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
+      if (!seriesNameString) {
+        return {};
+      }
+      const seriesNames = seriesNameString.split(SERIES_LIST_DELIMITER);
+      return seriesNames.reduce<LegendSelection>((acc, series) => {
         acc[
           decodeURIComponent(
             WidgetLegendNameEncoderDecoder.encodeSeriesNameForLegend(series, widget.id)
@@ -188,67 +189,29 @@ class WidgetLegendSelectionState {
   }
 
   // when a widget has been changed/added/deleted update legend to incorporate that
-  setMultipleWidgetSelectionStateURL(newDashboard: DashboardDetails, newWidget?: Widget) {
-    const location = this.location;
-    if (!location.query.unselectedSeries) {
-      return location.query.unselectedSeries;
-    }
-
-    // if widget was updated it returns updated widget to default selection state
-    if (newWidget && newDashboard.widgets.includes(newWidget)) {
-      const formattedDefaultQuery = this.formatLegendDefaultQuery(newWidget);
-
-      const newQuery = Array.isArray(location.query.unselectedSeries)
-        ? location.query.unselectedSeries
-            .map(legend => {
-              if (legend.includes(newWidget.id!)) {
-                return this.formatLegendDefaultQuery(newWidget);
-              }
-              return legend;
-            })
-            .filter(Boolean)
-        : location.query.unselectedSeries.includes(newWidget.id!)
-          ? formattedDefaultQuery
-          : [location.query.unselectedSeries, formattedDefaultQuery].filter(Boolean);
-
-      return newQuery;
-    }
-
-    // if widget was deleted it removes it from the selection query (clean up the url)
-    if (newWidget) {
-      return Array.isArray(location.query.unselectedSeries)
-        ? location.query.unselectedSeries
-            .map(legend => {
-              if (legend.includes(newWidget.id!)) {
-                return undefined;
-              }
-              return legend;
-            })
-            .filter(Boolean)
-        : location.query.unselectedSeries.includes(newWidget.id!)
-          ? []
-          : location.query.unselectedSeries;
+  setMultipleWidgetSelectionStateURL(newDashboard: DashboardDetails) {
+    const currentUnselectedSeries = this.getUnselectedSeries();
+    if (!currentUnselectedSeries.length) {
+      return;
     }
 
     // widget added (since added widgets don't have an id until submitted), it sets selection state based on all widgets
     const unselectedSeries = newDashboard.widgets
       .map(widget => {
-        if (Array.isArray(location.query.unselectedSeries)) {
-          const widgetLegendQuery = location.query.unselectedSeries.find(legend =>
-            legend.includes(widget.id!)
-          );
-          if (!widgetLegendQuery && this.widgetRequiresLegendUnselection(widget)) {
-            return this.formatLegendDefaultQuery(widget);
-          }
-          return widgetLegendQuery;
+        const widgetLegendQuery = currentUnselectedSeries.find(legend =>
+          legend.includes(widget.id!)
+        );
+        if (!widgetLegendQuery && this.widgetRequiresLegendUnselection(widget)) {
+          return this.formatLegendDefaultQuery(widget);
         }
-        return location.query.unselectedSeries?.includes(widget.id!)
-          ? location.query.unselectedSeries
-          : this.formatLegendDefaultQuery(widget);
+        return widgetLegendQuery;
       })
       .filter(Boolean);
     return unselectedSeries;
   }
-}
 
-export default WidgetLegendSelectionState;
+  getUnselectedSeries() {
+    return loadQueryParamsFromLocation(legendQueryParsers, this.location)
+      .unselectedSeries;
+  }
+}

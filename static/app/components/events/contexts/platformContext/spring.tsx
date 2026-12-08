@@ -1,4 +1,4 @@
-import {getContextKeys} from 'sentry/components/events/contexts/utils';
+import {getContextKeys} from 'sentry/components/events/contexts/dataUtils';
 import {t} from 'sentry/locale';
 import type {KeyValueListData} from 'sentry/types/group';
 
@@ -12,28 +12,13 @@ export interface SpringContext {
   [SpringContextKeys.ACTIVE_PROFILES]?: string[];
 }
 
-export function getSpringContextData({
-  data,
-  meta,
-}: {
-  data: SpringContext;
-  meta?: Record<keyof SpringContext, any>;
-}): KeyValueListData {
+export function getSpringContextData({data}: {data: SpringContext}): KeyValueListData {
   return getContextKeys({data}).map(ctxKey => {
     switch (ctxKey) {
       case SpringContextKeys.ACTIVE_PROFILES:
-        return {
-          key: ctxKey,
-          subject: t('Active Profiles'),
-          value: data.active_profiles,
-        };
+        return {key: ctxKey, subject: t('Active Profiles'), value: data.active_profiles};
       default:
-        return {
-          key: ctxKey,
-          subject: ctxKey,
-          value: data[ctxKey],
-          meta: meta?.[ctxKey]?.[''],
-        };
+        return {key: ctxKey, subject: ctxKey, value: data[ctxKey]};
     }
   });
 }

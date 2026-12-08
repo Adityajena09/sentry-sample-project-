@@ -1,9 +1,7 @@
 import styled from '@emotion/styled';
 
-import {space} from 'sentry/styles/space';
-
 interface WarningsListProps {
-  warnings: string[];
+  warnings: React.ReactNode[];
 }
 
 export function WarningsList({warnings}: WarningsListProps) {
@@ -19,7 +17,7 @@ export function WarningsList({warnings}: WarningsListProps) {
 const UnstyledList = styled('ul')`
   display: flex;
   flex-direction: column;
-  gap: ${space(1)};
+  gap: ${p => p.theme.space.md};
   list-style-type: none;
   padding: 0;
   margin: 0;

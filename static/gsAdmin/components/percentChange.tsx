@@ -1,11 +1,8 @@
 import styled from '@emotion/styled';
 
-type Props = {
-  current: number;
-  prev: number;
-};
+type Props = {current: number; prev: number};
 
-function PercentChange({current, prev}: Props) {
+export function PercentChange({current, prev}: Props) {
   if (!current || !prev) {
     return null;
   }
@@ -25,7 +22,5 @@ function PercentChange({current, prev}: Props) {
 }
 
 const Indicator = styled('span')<{value: number}>`
-  color: ${p => (p.value < 0 ? p.theme.red300 : p.theme.green300)};
+  color: ${p => (p.value < 0 ? p.theme.colors.red400 : p.theme.colors.green400)};
 `;
-
-export default PercentChange;

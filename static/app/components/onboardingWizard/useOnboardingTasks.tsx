@@ -1,17 +1,16 @@
-import {getMergedTasks} from 'sentry/components/onboardingWizard/taskConfig';
+import {useQuery} from '@tanstack/react-query';
+
 import {
-  findCompleteOrOverdueTasks,
-  findCompleteTasks,
-  taskIsDone,
-} from 'sentry/components/onboardingWizard/utils';
-import {
-  type OnboardingTask,
   OnboardingTaskGroup,
+  type OnboardingTask,
   type OnboardingTaskStatus,
 } from 'sentry/types/onboarding';
-import {useApiQuery} from 'sentry/utils/queryClient';
-import useOrganization from 'sentry/utils/useOrganization';
-import useProjects from 'sentry/utils/useProjects';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useProjects} from 'sentry/utils/useProjects';
+
+import {getMergedTasks} from './taskConfig';
+import {findCompleteOrOverdueTasks, findCompleteTasks, taskIsDone} from './utils';
 
 // Merge supported onboarding tasks with their completion status from the server.
 function mergeTasks({
@@ -21,17 +20,14 @@ function mergeTasks({
   serverTasks: OnboardingTaskStatus[];
   supportedTasks: OnboardingTask[];
 }): OnboardingTask[] {
-  return supportedTasks.map(
-    supportedTask =>
-      ({
-        ...supportedTask,
-        ...serverTasks.find(
-          serverTask =>
-            serverTask.task === supportedTask.task ||
-            serverTask.task === supportedTask.serverTask
-        ),
-      }) as OnboardingTask
-  );
+  return supportedTasks.map(supportedTask => ({
+    ...supportedTask,
+    ...serverTasks.find(
+      serverTask =>
+        serverTask.task === supportedTask.task ||
+        serverTask.task === supportedTask.serverTask
+    ),
+  }));
 }
 
 // This hook polls the onboarding tasks endpoint every second until all supported tasks are complete and
@@ -47,21 +43,21 @@ export function useOnboardingTasks({disabled = false}: {disabled?: boolean} = {}
 } {
   const organization = useOrganization();
   const {projects} = useProjects();
-  const supportedTasks = getMergedTasks({
-    organization,
-    projects,
-  }).filter(task => task.display);
+  const supportedTasks = getMergedTasks({organization, projects}).filter(
+    task => task.display
+  );
 
   const allTasksDone = supportedTasks.every(findCompleteTasks);
 
-  const {data: serverTasks = {onboardingTasks: []}, refetch} = useApiQuery<{
-    onboardingTasks: OnboardingTaskStatus[];
-  }>([`/organizations/${organization.slug}/onboarding-tasks/`], {
-    staleTime: 0,
+  const {data: serverTasks = {onboardingTasks: []}, refetch} = useQuery({
+    ...apiOptions.as<{onboardingTasks: OnboardingTaskStatus[]}>()(
+      '/organizations/$organizationIdOrSlug/onboarding-tasks/',
+      {path: {organizationIdOrSlug: organization.slug}, staleTime: 0}
+    ),
     enabled:
       !!organization.features?.includes('onboarding') && !allTasksDone && !disabled,
     refetchInterval: query => {
-      const data = query.state.data?.[0]?.onboardingTasks;
+      const data = query.state.data?.json?.onboardingTasks;
       if (!data) {
         return false;
       }

@@ -1,5 +1,4 @@
 import {OrganizationFixture} from 'sentry-fixture/organization';
-import {RouterFixture} from 'sentry-fixture/routerFixture';
 
 import {
   render,
@@ -9,14 +8,11 @@ import {
   waitFor,
 } from 'sentry-test/reactTestingLibrary';
 
-import SentryAppDetailedView from 'sentry/views/settings/organizationIntegrations/sentryAppDetailedView';
+import {testableWindowLocation} from 'sentry/utils/testableWindowLocation';
 
-const mockNavigate = jest.fn();
-jest.mock('sentry/utils/useNavigate', () => ({
-  useNavigate: () => mockNavigate,
-}));
+import SentryAppDetailedView from './sentryAppDetailedView';
 
-describe('SentryAppDetailedView', function () {
+describe('SentryAppDetailedView', () => {
   const organization = OrganizationFixture({features: ['events']});
 
   afterEach(() => {
@@ -24,37 +20,29 @@ describe('SentryAppDetailedView', function () {
     jest.clearAllMocks();
   });
 
-  async function renderSentryAppDetailedView({
-    integrationSlug,
-  }: {
-    integrationSlug: string;
-  }) {
-    render(<SentryAppDetailedView />, {
-      router: {...RouterFixture(), params: {integrationSlug}},
+  function renderSentryAppDetailedView({integrationSlug}: {integrationSlug: string}) {
+    const renderResult = render(<SentryAppDetailedView />, {
+      initialRouterConfig: {
+        route: '/settings/:orgId/integrations/:integrationSlug/',
+        location: {
+          pathname: `/settings/${organization.slug}/integrations/${integrationSlug}/`,
+        },
+      },
       organization,
     });
     renderGlobalModal();
-    expect(await screen.findByTestId('loading-indicator')).not.toBeInTheDocument();
+    return renderResult;
   }
 
-  describe('Published Sentry App', function () {
+  describe('Published Sentry App', () => {
     let createRequest: jest.Mock;
     let deleteRequest: jest.Mock;
-    let sentryAppInteractionRequest: jest.Mock;
-
     beforeEach(() => {
-      sentryAppInteractionRequest = MockApiClient.addMockResponse({
-        url: `/sentry-apps/clickup/interaction/`,
-        method: 'POST',
-        statusCode: 200,
-        body: {},
-      });
-
       MockApiClient.addMockResponse({
         url: '/sentry-apps/clickup/',
         body: {
           status: 'published',
-          scopes: [],
+          scopes: ['org:ci'],
           isAlertable: false,
           clientSecret:
             '193583e573d14d61832de96a9efc32ceb64e59a494284f58b50328a656420a55',
@@ -92,7 +80,7 @@ describe('SentryAppDetailedView', function () {
         url: `/organizations/${organization.slug}/sentry-app-installations/`,
         body: {
           status: 'installed',
-          organization: {slug: `${organization.slug}`},
+          organization: {slug: organization.slug},
           app: {uuid: '5d547ecb-7eb8-4ed2-853b-40256177d526', slug: 'clickup'},
           code: '1dc8b0a28b7f45959d01bbc99d9bd568',
           uuid: '687323fd-9fa4-4f8f-9bee-ca0089224b3e',
@@ -108,47 +96,42 @@ describe('SentryAppDetailedView', function () {
     });
 
     it('renders a published sentry app', async () => {
-      await renderSentryAppDetailedView({integrationSlug: 'clickup'});
-
-      expect(sentryAppInteractionRequest).toHaveBeenCalledWith(
-        `/sentry-apps/clickup/interaction/`,
-        expect.objectContaining({
-          method: 'POST',
-          data: {
-            tsdbField: 'sentry_app_viewed',
-          },
-        })
-      );
+      renderSentryAppDetailedView({integrationSlug: 'clickup'});
 
       // Shows the Integration name and install status
-      expect(screen.getByText('ClickUp')).toBeInTheDocument();
+      expect(
+        await screen.findByRole('heading', {name: 'ClickUp', level: 1})
+      ).toBeInTheDocument();
       expect(screen.getByText('Not Installed')).toBeInTheDocument();
+      expect(screen.getByText(/Continuous Integration \(CI\)/)).toBeInTheDocument();
 
       // Shows the Accept & Install button
       expect(screen.getByRole('button', {name: 'Accept & Install'})).toBeEnabled();
     });
 
-    it('installs and uninstalls', async function () {
-      await renderSentryAppDetailedView({integrationSlug: 'clickup'});
+    it('installs and uninstalls', async () => {
+      renderSentryAppDetailedView({integrationSlug: 'clickup'});
 
-      await userEvent.click(screen.getByRole('button', {name: 'Accept & Install'}));
+      await userEvent.click(
+        await screen.findByRole('button', {name: 'Accept & Install'})
+      );
       expect(createRequest).toHaveBeenCalledTimes(1);
 
       expect(await screen.findByRole('button', {name: 'Uninstall'})).toBeInTheDocument();
       await userEvent.click(screen.getByRole('button', {name: 'Uninstall'}));
       await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
       expect(deleteRequest).toHaveBeenCalledTimes(1);
+
+      expect(await screen.findAllByText('Pending Deletion')).toHaveLength(2);
+
+      expect(
+        await screen.findByRole('button', {name: 'Pending Deletion'})
+      ).toBeInTheDocument();
     });
   });
 
-  describe('Internal Sentry App', function () {
+  describe('Internal Sentry App', () => {
     beforeEach(() => {
-      MockApiClient.addMockResponse({
-        url: `/sentry-apps/my-headband-washer-289499/interaction/`,
-        method: 'POST',
-        statusCode: 200,
-        body: {},
-      });
       MockApiClient.addMockResponse({
         url: '/sentry-apps/my-headband-washer-289499/',
         body: {
@@ -198,24 +181,22 @@ describe('SentryAppDetailedView', function () {
     });
 
     it('should get redirected to Developer Settings', async () => {
-      await renderSentryAppDetailedView({integrationSlug: 'my-headband-washer-289499'});
+      const {router} = renderSentryAppDetailedView({
+        integrationSlug: 'my-headband-washer-289499',
+      });
 
-      expect(mockNavigate).toHaveBeenLastCalledWith(
-        `/settings/${organization.slug}/developer-settings/my-headband-washer-289499/`
-      );
+      await waitFor(() => {
+        expect(router.location.pathname).toBe(
+          `/settings/${organization.slug}/developer-settings/my-headband-washer-289499/`
+        );
+      });
     });
   });
 
-  describe('Unpublished Sentry App without Redirect Url', function () {
+  describe('Unpublished Sentry App without Redirect Url', () => {
     let createRequest: jest.Mock;
 
     beforeEach(() => {
-      MockApiClient.addMockResponse({
-        url: `/sentry-apps/la-croix-monitor/interaction/`,
-        method: 'POST',
-        statusCode: 200,
-        body: {},
-      });
       MockApiClient.addMockResponse({
         url: '/sentry-apps/la-croix-monitor/',
         body: {
@@ -273,28 +254,26 @@ describe('SentryAppDetailedView', function () {
         },
       });
     });
-    it('shows the Integration name and install status', async function () {
-      await renderSentryAppDetailedView({integrationSlug: 'la-croix-monitor'});
-      expect(screen.getByText('La Croix Monitor')).toBeInTheDocument();
+    it('shows the Integration name and install status', async () => {
+      renderSentryAppDetailedView({integrationSlug: 'la-croix-monitor'});
+      expect(
+        await screen.findByRole('heading', {name: 'La Croix Monitor', level: 1})
+      ).toBeInTheDocument();
       expect(screen.getByText('Not Installed')).toBeInTheDocument();
     });
 
-    it('installs and uninstalls', async function () {
-      await renderSentryAppDetailedView({integrationSlug: 'la-croix-monitor'});
-      await userEvent.click(screen.getByRole('button', {name: 'Accept & Install'}));
+    it('installs and uninstalls', async () => {
+      renderSentryAppDetailedView({integrationSlug: 'la-croix-monitor'});
+      await userEvent.click(
+        await screen.findByRole('button', {name: 'Accept & Install'})
+      );
       expect(createRequest).toHaveBeenCalledTimes(1);
     });
   });
 
-  describe('Unpublished Sentry App with Redirect Url', function () {
+  describe('Unpublished Sentry App with Redirect Url', () => {
     let createRequest: jest.Mock;
     beforeEach(() => {
-      MockApiClient.addMockResponse({
-        url: `/sentry-apps/go-to-google/interaction/`,
-        method: 'POST',
-        statusCode: 200,
-        body: {},
-      });
       MockApiClient.addMockResponse({
         url: '/sentry-apps/go-to-google/',
         body: {
@@ -345,23 +324,26 @@ describe('SentryAppDetailedView', function () {
         method: 'POST',
       });
     });
-    it('shows the Integration name and install status', async function () {
-      await renderSentryAppDetailedView({integrationSlug: 'go-to-google'});
-      expect(screen.getByText('Go to Google')).toBeInTheDocument();
+    it('shows the Integration name and install status', async () => {
+      renderSentryAppDetailedView({integrationSlug: 'go-to-google'});
+      expect(
+        await screen.findByRole('heading', {name: 'Go to Google', level: 1})
+      ).toBeInTheDocument();
       expect(screen.getByText('Not Installed')).toBeInTheDocument();
 
       // Shows the Accept & Install button
       expect(screen.getByRole('button', {name: 'Accept & Install'})).toBeEnabled();
     });
-    it('onClick: redirects url', async function () {
-      await renderSentryAppDetailedView({integrationSlug: 'go-to-google'});
-      const locationAssignSpy = jest.spyOn(window.location, 'assign');
+    it('onClick: redirects url', async () => {
+      renderSentryAppDetailedView({integrationSlug: 'go-to-google'});
 
-      await userEvent.click(screen.getByRole('button', {name: 'Accept & Install'}));
+      await userEvent.click(
+        await screen.findByRole('button', {name: 'Accept & Install'})
+      );
 
       expect(createRequest).toHaveBeenCalled();
       await waitFor(() => {
-        expect(locationAssignSpy).toHaveBeenLastCalledWith(
+        expect(testableWindowLocation.assign).toHaveBeenLastCalledWith(
           'https://www.google.com/?code=1f0e7c1b99b940abac7a19b86e69bbe1&installationId=4d803538-fd42-4278-b410-492f5ab677b5&orgSlug=org-slug'
         );
       });

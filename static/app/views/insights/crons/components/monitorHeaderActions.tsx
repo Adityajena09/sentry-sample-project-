@@ -1,46 +1,43 @@
+import {IconDelete} from '@sentry/icons/delete';
+import {IconEdit} from '@sentry/icons/edit';
+import {IconSubscribed} from '@sentry/icons/subscribed';
+import {IconUnsubscribed} from '@sentry/icons/unsubscribed';
+
+import {Button, LinkButton, type ButtonProps} from '@sentry/scraps/button';
+import {Confirm} from '@sentry/scraps/confirm';
+import {Flex} from '@sentry/scraps/layout';
+import {Link} from '@sentry/scraps/link';
+
 import {deleteMonitor, updateMonitor} from 'sentry/actionCreators/monitors';
 import {hasEveryAccess} from 'sentry/components/acl/access';
-import Confirm from 'sentry/components/confirm';
-import {Button, LinkButton} from 'sentry/components/core/button';
-import {ButtonBar} from 'sentry/components/core/button/buttonBar';
-import FeedbackWidgetButton from 'sentry/components/feedback/widget/feedbackWidgetButton';
-import Link from 'sentry/components/links/link';
-import {IconDelete, IconEdit, IconSubscribed, IconUnsubscribed} from 'sentry/icons';
+import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
 import {t, tct} from 'sentry/locale';
-import {browserHistory} from 'sentry/utils/browserHistory';
-import normalizeUrl from 'sentry/utils/url/normalizeUrl';
-import useApi from 'sentry/utils/useApi';
-import useOrganization from 'sentry/utils/useOrganization';
-import usePageFilters from 'sentry/utils/usePageFilters';
+import {normalizeUrl} from 'sentry/utils/url/normalizeUrl';
+import {useApi} from 'sentry/utils/useApi';
+import {useNavigate} from 'sentry/utils/useNavigate';
+import {useOrganization} from 'sentry/utils/useOrganization';
 import {makeAlertsPathname} from 'sentry/views/alerts/pathnames';
-
-import type {Monitor} from '../types';
+import type {Monitor} from 'sentry/views/insights/crons/types';
 
 import {StatusToggleButton} from './statusToggleButton';
 
-type Props = {
-  monitor: Monitor;
-  onUpdate: (data: Monitor) => void;
-  orgSlug: string;
-};
+type Props = {monitor: Monitor; onUpdate: (data: Monitor) => void; orgSlug: string};
 
-function MonitorHeaderActions({monitor, orgSlug, onUpdate}: Props) {
+export function MonitorHeaderActions({monitor, orgSlug, onUpdate}: Props) {
   const api = useApi();
+  const navigate = useNavigate();
   const organization = useOrganization();
   const {selection} = usePageFilters();
 
   const endpointOptions = {
-    query: {
-      project: selection.projects,
-      environment: selection.environments,
-    },
+    query: {project: selection.projects, environment: selection.environments},
   };
 
   const handleDelete = async () => {
     await deleteMonitor(api, orgSlug, monitor);
-    browserHistory.push(
+    navigate(
       normalizeUrl({
-        pathname: `/organizations/${orgSlug}/insights/backend/crons/`,
+        pathname: `/organizations/${orgSlug}/insights/crons/`,
         query: endpointOptions.query,
       })
     );
@@ -60,22 +57,34 @@ function MonitorHeaderActions({monitor, orgSlug, onUpdate}: Props) {
   });
   const permissionTooltipText = tct(
     'Ask your organization owner or manager to [settingsLink:enable alerts access] for you.',
-    {settingsLink: <Link to={`/settings/${organization.slug}`} />}
+    {settingsLink: <Link to={`/settings/${organization.slug}/`} />}
   );
 
-  const disableProps = {
+  const disableProps: Pick<ButtonProps, 'disabled' | 'tooltipProps'> = {
     disabled: !canEdit,
-    title: canEdit ? undefined : permissionTooltipText,
   };
 
+  if (!canEdit) {
+    disableProps.tooltipProps = {title: permissionTooltipText};
+  }
+
+  const hasEnvironments = monitor.environments.length > 0;
+  const muteDisableProps = {...disableProps};
+
+  if (!hasEnvironments) {
+    muteDisableProps.disabled = true;
+    muteDisableProps.tooltipProps = {
+      title: t('Muting is only available when there are monitor environments'),
+    };
+  }
+
   return (
-    <ButtonBar gap={1}>
-      <FeedbackWidgetButton />
+    <Flex direction="row" align="center" gap="md" wrap="wrap">
       <Button
         size="sm"
         icon={monitor.isMuted ? <IconSubscribed /> : <IconUnsubscribed />}
         onClick={() => handleUpdate({isMuted: !monitor.isMuted})}
-        {...disableProps}
+        {...muteDisableProps}
       >
         {monitor.isMuted ? t('Unmute') : t('Mute')}
       </Button>
@@ -94,7 +103,7 @@ function MonitorHeaderActions({monitor, orgSlug, onUpdate}: Props) {
           size="sm"
           icon={<IconDelete size="xs" />}
           aria-label={t('Delete')}
-          title={canEdit ? undefined : permissionTooltipText}
+          tooltipProps={{title: canEdit ? undefined : permissionTooltipText}}
         />
       </Confirm>
       <LinkButton
@@ -109,17 +118,12 @@ function MonitorHeaderActions({monitor, orgSlug, onUpdate}: Props) {
           // through the URL so that when we save the monitor and are
           // redirected back to the details page it queries the backend
           // for a monitor environment with check-in data
-          query: {
-            environment: selection.environments,
-            project: selection.projects,
-          },
+          query: {environment: selection.environments, project: selection.projects},
         }}
         {...disableProps}
       >
         {t('Edit Monitor')}
       </LinkButton>
-    </ButtonBar>
+    </Flex>
   );
 }
-
-export default MonitorHeaderActions;

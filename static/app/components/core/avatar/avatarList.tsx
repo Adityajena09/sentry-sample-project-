@@ -1,59 +1,44 @@
-import {forwardRef} from 'react';
 import {css, type Theme} from '@emotion/react';
 import styled from '@emotion/styled';
 
-import {TeamAvatar} from 'sentry/components/core/avatar/teamAvatar';
-import {UserAvatar, type UserAvatarProps} from 'sentry/components/core/avatar/userAvatar';
-import {Tooltip} from 'sentry/components/tooltip';
-import {space} from 'sentry/styles/space';
+import {Tag} from '@sentry/scraps/badge';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
 import type {Actor} from 'sentry/types/core';
 import type {Team} from 'sentry/types/organization';
 import type {AvatarUser} from 'sentry/types/user';
-import {useHasStreamlinedUI} from 'sentry/views/issueDetails/utils';
+
+import {TeamAvatar} from './teamAvatar';
+import {UserAvatar, type UserAvatarProps} from './userAvatar';
 
 type Props = {
   avatarSize?: number;
   className?: string;
   maxVisibleAvatars?: number;
-  renderCollapsedAvatars?: (
-    avatarSize: number,
-    numCollapsedAvatars: number
-  ) => React.ReactNode;
   renderTooltip?: UserAvatarProps['renderTooltip'];
-  renderUsersFirst?: boolean;
   teams?: Team[];
   tooltipOptions?: UserAvatarProps['tooltipOptions'];
+  /** Total users when only a page of users is available. */
+  totalUsers?: number;
   typeAvatars?: string;
   users?: Array<Actor | AvatarUser>;
 };
 
-export const CollapsedAvatars = forwardRef(function CollapsedAvatars(
-  {
-    size,
-    children,
-  }: {
-    children: React.ReactNode;
-    size: number;
-  },
-  ref: React.ForwardedRef<HTMLDivElement>
-) {
-  const hasStreamlinedUI = useHasStreamlinedUI();
-
-  if (hasStreamlinedUI) {
-    return <CollapsedAvatarPill ref={ref}>{children}</CollapsedAvatarPill>;
-  }
+export function CollapsedAvatars({
+  ref,
+  children,
+}: {
+  children: React.ReactNode;
+  ref?: React.Ref<HTMLDivElement>;
+}) {
   return (
-    <CollapsedAvatarsCicle
-      ref={ref}
-      size={size}
-      data-test-id="avatarList-collapsedavatars"
-    >
+    <Tag ref={ref} data-test-id="avatarList-collapsedavatars" variant="muted">
       {children}
-    </CollapsedAvatarsCicle>
+    </Tag>
   );
-});
+}
 
-function AvatarList({
+export function AvatarList({
   avatarSize = 28,
   maxVisibleAvatars = 5,
   typeAvatars = 'users',
@@ -61,10 +46,10 @@ function AvatarList({
   className,
   users = [],
   teams = [],
-  renderUsersFirst = false,
+  totalUsers,
   renderTooltip,
-  renderCollapsedAvatars,
 }: Props) {
+  const numUsers = Math.max(users.length, totalUsers ?? 0);
   const numTeams = teams.length;
   const numVisibleTeams = maxVisibleAvatars - numTeams > 0 ? numTeams : maxVisibleAvatars;
   const maxVisibleUsers =
@@ -74,103 +59,78 @@ function AvatarList({
   const visibleTeamAvatars = teams.slice(0, numVisibleTeams).reverse();
   const visibleUserAvatars = users.slice(0, maxVisibleUsers).reverse();
   let numCollapsedAvatars =
-    users.length + teams.length - (visibleUserAvatars.length + visibleTeamAvatars.length);
+    numUsers + numTeams - visibleUserAvatars.length - visibleTeamAvatars.length;
 
-  if (numCollapsedAvatars === 1) {
+  if (numCollapsedAvatars === 1 && numUsers === users.length) {
     if (visibleTeamAvatars.length < teams.length) {
+      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
       visibleTeamAvatars.unshift(teams[teams.length - 1]!);
     } else if (visibleUserAvatars.length < users.length) {
+      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
       visibleUserAvatars.unshift(users[users.length - 1]!);
     }
     numCollapsedAvatars = 0;
   }
 
-  if (!tooltipOptions.position) {
-    tooltipOptions.position = 'top';
-  }
+  const resolvedTooltipOptions = {position: 'top' as const, ...tooltipOptions};
 
   return (
     <AvatarListWrapper className={className}>
-      {!!numCollapsedAvatars &&
-        (renderCollapsedAvatars ? (
-          renderCollapsedAvatars(avatarSize, numCollapsedAvatars)
-        ) : (
-          <Tooltip title={`${numCollapsedAvatars} other ${typeAvatars}`} skipWrapper>
-            <CollapsedAvatars
-              size={avatarSize}
-              data-test-id="avatarList-collapsedavatars"
-            >
-              {numCollapsedAvatars < 99 && <Plus>+</Plus>}
-              {numCollapsedAvatars}
-            </CollapsedAvatars>
-          </Tooltip>
-        ))}
+      {!!numCollapsedAvatars && (
+        <Tooltip title={`${numCollapsedAvatars} other ${typeAvatars}`} skipWrapper>
+          <CollapsedAvatars data-test-id="avatarList-collapsedavatars">
+            {numCollapsedAvatars < 99 && '+'}
+            {numCollapsedAvatars}
+          </CollapsedAvatars>
+        </Tooltip>
+      )}
 
-      {renderUsersFirst
-        ? visibleTeamAvatars.map(team => (
-            <StyledTeamAvatar
-              key={`${team.id}-${team.name}`}
-              team={team}
-              size={avatarSize}
-              tooltipOptions={tooltipOptions}
-              hasTooltip
-            />
-          ))
-        : visibleUserAvatars.map(user => (
-            <StyledUserAvatar
-              key={user.id}
-              user={user}
-              size={avatarSize}
-              tooltipOptions={tooltipOptions}
-              renderTooltip={renderTooltip}
-              hasTooltip
-            />
-          ))}
+      {visibleUserAvatars.map(user => (
+        <StyledUserAvatar
+          key={user.id}
+          user={user}
+          size={avatarSize}
+          tooltipOptions={resolvedTooltipOptions}
+          renderTooltip={renderTooltip}
+          hasTooltip
+        />
+      ))}
 
-      {renderUsersFirst
-        ? visibleUserAvatars.map(user => (
-            <StyledUserAvatar
-              key={user.id}
-              user={user}
-              size={avatarSize}
-              tooltipOptions={tooltipOptions}
-              renderTooltip={renderTooltip}
-              hasTooltip
-            />
-          ))
-        : visibleTeamAvatars.map(team => (
-            <StyledTeamAvatar
-              key={`${team.id}-${team.name}`}
-              team={team}
-              size={avatarSize}
-              tooltipOptions={tooltipOptions}
-              hasTooltip
-            />
-          ))}
+      {visibleTeamAvatars.map(team => (
+        <StyledTeamAvatar
+          key={`${team.id}-${team.name}`}
+          team={team}
+          size={avatarSize}
+          tooltipOptions={resolvedTooltipOptions}
+          hasTooltip
+        />
+      ))}
     </AvatarListWrapper>
   );
 }
 
-export default AvatarList;
-
 // used in releases list page to do some alignment
-export const AvatarListWrapper = styled('div')`
+const AvatarListWrapper = styled('div')`
   display: flex;
   align-items: center;
   flex-direction: row-reverse;
 `;
 
 const AvatarStyle = (p: {theme: Theme}) => css`
-  border: 2px solid ${p.theme.background};
+  border: 2px solid ${p.theme.tokens.border.primary};
   margin-left: -8px;
   cursor: default;
+
+  &:last-child {
+    margin-left: 0;
+  }
 
   &:hover {
     z-index: 1;
   }
 
   ${AvatarListWrapper}:hover & {
-    border-color: ${p.theme.translucentBorder};
+    border-color: ${p.theme.tokens.border.transparent.neutral.muted};
     cursor: pointer;
   }
 `;
@@ -184,46 +144,4 @@ const StyledUserAvatar = styled(UserAvatar)`
 const StyledTeamAvatar = styled(TeamAvatar)`
   overflow: hidden;
   ${AvatarStyle}
-`;
-
-const CollapsedAvatarsCicle = styled('div')<{size: number}>`
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  position: relative;
-  text-align: center;
-  font-weight: ${p => p.theme.fontWeightBold};
-  background-color: ${p => p.theme.gray200};
-  color: ${p => p.theme.subText};
-  font-size: ${p => Math.floor(p.size / 2.3)}px;
-  width: ${p => p.size}px;
-  height: ${p => p.size}px;
-  border-radius: 50%;
-  ${AvatarStyle};
-`;
-
-const CollapsedAvatarPill = styled('div')`
-  ${AvatarStyle};
-
-  display: flex;
-  align-items: center;
-  gap: ${space(0.25)};
-  font-weight: ${p => p.theme.fontWeightNormal};
-  color: ${p => p.theme.subText};
-  height: 24px;
-  padding: 0 ${space(1)};
-  background-color: ${p => p.theme.surface400};
-  border: 1px solid ${p => p.theme.border};
-  border-radius: 24px;
-
-  ${AvatarListWrapper}:hover & {
-    background-color: ${p => p.theme.surface100};
-    cursor: pointer;
-  }
-`;
-
-const Plus = styled('span')`
-  font-size: 10px;
-  margin-left: 1px;
-  margin-right: -1px;
 `;

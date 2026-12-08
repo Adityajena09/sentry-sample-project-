@@ -1,28 +1,25 @@
 import {Fragment} from 'react';
 import styled from '@emotion/styled';
+import {IconBusiness} from '@sentry/icons/business';
 
-import List from 'sentry/components/list';
-import ListItem from 'sentry/components/list/listItem';
-import {IconBusiness} from 'sentry/icons';
+import {List} from 'sentry/components/list';
+import {ListItem} from 'sentry/components/list/listItem';
 import {t, tct} from 'sentry/locale';
 import type {Organization} from 'sentry/types/organization';
 
 import {displayPlanName} from 'getsentry/utils/billing';
 
-import DiscoverBackground from './illustrations/discoverBackground';
-import PageUpsellOverlay from './pageUpsellOverlay';
-import PlanFeature from './planFeature';
+import {DiscoverBackground} from './illustrations/discoverBackground';
+import {PageUpsellOverlay} from './pageUpsellOverlay';
+import {PlanFeature} from './planFeature';
 
-type Props = React.PropsWithChildren<{
-  features: string[];
-  organization: Organization;
-}>;
+type Props = React.PropsWithChildren<{features: string[]; organization: Organization}>;
 
 const TextWrapper = styled('div')`
   width: 550px;
 `;
 
-function DisabledDiscover2Page({
+export default function DisabledDiscover2Page({
   organization,
   children: _children,
   features,
@@ -82,7 +79,6 @@ function DisabledDiscover2Page({
       requiredPlan={requiredPlan}
       features={features}
       background={DiscoverBackground}
-      defaultUpsellSelection="discover-query"
       animateDelay={0.8}
       customWrapper={TextWrapper}
       positioningStrategy={({mainRect, anchorRect, wrapperRect}) => {
@@ -108,5 +104,3 @@ const FeatureList = styled(List)`
   display: grid;
   grid-template-columns: 1fr 1fr;
 `;
-
-export default DisabledDiscover2Page;

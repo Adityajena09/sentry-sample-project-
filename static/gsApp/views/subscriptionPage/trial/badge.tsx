@@ -1,22 +1,19 @@
 import styled from '@emotion/styled';
 
-import {Tag} from 'sentry/components/core/badge/tag';
+import {Tag} from '@sentry/scraps/badge';
+
 import {t, tn} from 'sentry/locale';
 import type {Organization} from 'sentry/types/organization';
 
 import type {Subscription} from 'getsentry/types';
-import {getTrialDaysLeft, getTrialLength} from 'getsentry/utils/billing';
+import {getTrialDaysLeft, getTrialLength, isTrial} from 'getsentry/utils/billing';
 
-type Props = {
-  organization: Organization;
-  subscription: Subscription;
-};
-const TAG_TYPE = 'promotion';
+type Props = {organization: Organization; subscription: Subscription};
 
-function TrialBadge({subscription, organization}: Props) {
-  if (subscription.isTrial) {
+export function TrialBadge({subscription, organization}: Props) {
+  if (isTrial(subscription)) {
     return (
-      <Tag type={TAG_TYPE}>
+      <Tag variant="promotion">
         <TrialText>
           {tn('%s Day Left', '%s Days Left', getTrialDaysLeft(subscription) || 0)}
         </TrialText>
@@ -26,7 +23,7 @@ function TrialBadge({subscription, organization}: Props) {
 
   if (subscription.canTrial) {
     return (
-      <Tag type={TAG_TYPE}>
+      <Tag variant="promotion">
         <TrialText>{t('%s Day Trial', getTrialLength(organization))}</TrialText>
       </Tag>
     );
@@ -37,5 +34,3 @@ function TrialBadge({subscription, organization}: Props) {
 const TrialText = styled('span')`
   font-weight: 400;
 `;
-
-export default TrialBadge;

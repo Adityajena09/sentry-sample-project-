@@ -1,45 +1,27 @@
-import {
-  type ApiQueryKey,
-  type QueryClient,
-  setApiQueryData,
-  useApiQuery,
-  type UseApiQueryOptions,
-} from 'sentry/utils/queryClient';
-import useOrganization from 'sentry/utils/useOrganization';
-import type {UptimeRule} from 'sentry/views/alerts/rules/uptime/types';
+import {useQuery} from '@tanstack/react-query';
+
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import type {UptimeRule} from 'sentry/views/detectors/components/uptime/types';
 
 interface UseUptimeRuleOptions {
+  detectorId: string;
   projectSlug: string;
-  uptimeRuleId: string;
 }
 
-export function useUptimeRule(
-  {projectSlug, uptimeRuleId}: UseUptimeRuleOptions,
-  options: Partial<UseApiQueryOptions<UptimeRule>> = {}
-) {
+export function useUptimeRule({projectSlug, detectorId}: UseUptimeRuleOptions) {
   const organization = useOrganization();
 
-  const queryKey: ApiQueryKey = [
-    `/projects/${organization.slug}/${projectSlug}/uptime/${uptimeRuleId}/`,
-  ];
-  return useApiQuery<UptimeRule>(queryKey, {staleTime: 0, ...options});
-}
-
-interface SetUptimeRuleDataOptions {
-  organizationSlug: string;
-  projectSlug: string;
-  queryClient: QueryClient;
-  uptimeRule: UptimeRule;
-}
-
-export function setUptimeRuleData({
-  queryClient,
-  organizationSlug,
-  projectSlug,
-  uptimeRule,
-}: SetUptimeRuleDataOptions) {
-  const queryKey: ApiQueryKey = [
-    `/projects/${organizationSlug}/${projectSlug}/uptime/${uptimeRule.id}/`,
-  ];
-  setApiQueryData(queryClient, queryKey, uptimeRule);
+  const options = apiOptions.as<UptimeRule>()(
+    '/projects/$organizationIdOrSlug/$projectIdOrSlug/uptime/$uptimeDetectorId/',
+    {
+      staleTime: 0,
+      path: {
+        organizationIdOrSlug: organization.slug,
+        projectIdOrSlug: projectSlug,
+        uptimeDetectorId: detectorId,
+      },
+    }
+  );
+  return useQuery(options);
 }

@@ -1,88 +1,76 @@
-import {Component, Fragment} from 'react';
+import {useCallback, useEffect, useState} from 'react';
 
 import {Client} from 'sentry/api';
-import SelectField from 'sentry/components/forms/fields/selectField';
-import {t} from 'sentry/locale';
+import {SelectField} from 'sentry/components/forms/fields/selectField';
 import type {Organization} from 'sentry/types/organization';
-import {browserHistory} from 'sentry/utils/browserHistory';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
 import {
-  getRegionChoices,
-  getRegionDataFromOrganization,
-  getRegions,
-} from 'sentry/utils/regions';
+  getLocalityUrlOptions,
+  getLocalityDataFromOrganization,
+  getLocalities,
+} from 'sentry/utils/cells';
+import {useNavigate} from 'sentry/utils/useNavigate';
 
 import type {
   AdminConfirmParams,
   AdminConfirmRenderProps,
 } from 'admin/components/adminConfirmationModal';
 
-type Props = AdminConfirmRenderProps & {
-  organization: Organization;
-};
-
-type State = {
-  regionUrl: string;
-};
+type Props = AdminConfirmRenderProps & {organization: Organization};
 
 /**
  * Rendered as part of a openAdminConfirmModal call
  */
-class ForkCustomerAction extends Component<Props> {
-  state: State = {
-    regionUrl: '',
-  };
+export function ForkCustomerAction({organization, onConfirm, setConfirmCallback}: Props) {
+  const navigate = useNavigate();
+  const [regionUrl, setRegionUrl] = useState('');
 
-  componentDidMount() {
-    this.props.setConfirmCallback(this.handleConfirm);
-  }
+  const handleConfirm = useCallback(
+    async (params: AdminConfirmParams) => {
+      const api = new Client({headers: {Accept: 'application/json; charset=utf-8'}});
+      const localities = getLocalities();
+      const locality = localities.find(r => r.url === regionUrl);
 
-  handleConfirm = async (params: AdminConfirmParams) => {
-    const api = new Client({headers: {Accept: 'application/json; charset=utf-8'}});
-    const {organization} = this.props;
-    const {regionUrl} = this.state;
-    const regions = getRegions();
-    const region = regions.find(r => r.url === regionUrl);
+      try {
+        const response = await api.requestPromise(
+          getApiUrl('/organizations/$organizationIdOrSlug/fork/', {
+            path: {organizationIdOrSlug: organization.slug},
+          }),
+          {method: 'POST', host: locality?.url}
+        );
 
-    try {
-      const response = await api.requestPromise(
-        `/organizations/${organization.slug}/fork/`,
-        {
-          method: 'POST',
-          host: region?.url,
+        navigate(`/_admin/relocations/${locality?.name}/${response.uuid}/`);
+        onConfirm?.({regionUrl, ...params});
+      } catch (error: any) {
+        if (error.responseJSON) {
+          onConfirm?.({error});
         }
-      );
-
-      browserHistory.push(`/_admin/relocations/${region?.name}/${response.uuid}/`);
-      this.props.onConfirm?.({regionUrl, ...params});
-    } catch (error) {
-      if (error.responseJSON) {
-        this.props.onConfirm?.({error});
       }
-    }
-  };
+    },
+    [organization, regionUrl, onConfirm, navigate]
+  );
 
-  render() {
-    const {organization} = this.props;
-    const currentRegionData = getRegionDataFromOrganization(organization);
-    const regionChoices = getRegionChoices(currentRegionData ? [currentRegionData] : []);
-    return (
-      <Fragment>
-        <SelectField
-          name="regionUrl"
-          label={t('Duplicate into Region')}
-          help={t(
-            "Choose which region to duplicate this organization's low volume metadata into. This will kick off a SAAS->SAAS relocation job, but the source organization will not be affected."
-          )}
-          choices={regionChoices}
-          inline={false}
-          stacked
-          required
-          value={this.state.regionUrl}
-          onChange={(val: any) => this.setState({regionUrl: val})}
-        />
-      </Fragment>
-    );
-  }
+  // Register the confirm callback whenever it changes (regionUrl updates handleConfirm)
+  useEffect(() => {
+    setConfirmCallback(handleConfirm);
+  }, [setConfirmCallback, handleConfirm]);
+
+  const currentRegionData = getLocalityDataFromOrganization(organization);
+  const localityOptions = getLocalityUrlOptions(
+    currentRegionData ? [currentRegionData] : []
+  );
+
+  return (
+    <SelectField
+      name="regionUrl"
+      label="Duplicate into Region"
+      help="Choose which region to duplicate this organization's low volume metadata into. This will kick off a SAAS->SAAS relocation job, but the source organization will not be affected."
+      options={localityOptions}
+      inline={false}
+      stacked
+      required
+      value={regionUrl}
+      onChange={(val: any) => setRegionUrl(val)}
+    />
+  );
 }
-
-export default ForkCustomerAction;

@@ -1,17 +1,17 @@
 import moment from 'moment-timezone';
 
-import UserBadge from 'sentry/components/idBadge/userBadge';
-import Link from 'sentry/components/links/link';
-import Truncate from 'sentry/components/truncate';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
+import {Link} from '@sentry/scraps/link';
+import {Table} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
 
-import PageHeader from 'admin/components/pageHeader';
-import ResultGrid from 'admin/components/resultGrid';
+import {UserBadge} from 'sentry/components/idBadge/userBadge';
+import {ResultGrid} from 'sentry/components/resultGrid';
+import {Truncate} from 'sentry/components/truncate';
 
-type Props = RouteComponentProps<unknown, unknown>;
+import {PageHeader} from 'admin/components/pageHeader';
 
 const getRow = (row: any) => [
-  <td key="user">
+  <Table.RowCell key="user" overflow="visible">
     <Link to={`/_admin/users/${row.id}/`}>
       <UserBadge
         hideEmail
@@ -19,21 +19,23 @@ const getRow = (row: any) => [
         displayName={<Truncate maxLength={40} value={row.name} />}
       />
     </Link>
-  </td>,
-  <td key="email" style={{textAlign: 'center'}}>
-    {row.username}
-    <br />
-    {row.username !== row.email && row.email}
-  </td>,
-  <td key="status" style={{textAlign: 'center'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="email" direction="column" gap="xs">
+    <Text>{row.username}</Text>
+    {row.username !== row.email && <Text>{row.email}</Text>}
+  </Table.RowCell>,
+  <Table.RowCell key="status" justify="center">
     {row.isActive ? 'Active' : 'Disabled'}
-  </td>,
-  <td key="joined" style={{textAlign: 'right'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="joined" justify="end">
     {moment(row.dateJoined).fromNow()}
-  </td>,
+  </Table.RowCell>,
+  <Table.RowCell key="lastActive" justify="end">
+    {row.lastActive ? moment(row.lastActive).fromNow() : '—'}
+  </Table.RowCell>,
 ];
 
-function Users(props: Props) {
+export function Users() {
   return (
     <div>
       <PageHeader title="Users" />
@@ -41,18 +43,12 @@ function Users(props: Props) {
         inPanel
         path="/_admin/users/"
         endpoint="/users/"
-        method="GET"
         columns={[
-          <th key="user">User</th>,
-          <th key="email" style={{width: 100, textAlign: 'center'}}>
-            Email
-          </th>,
-          <th key="status" style={{width: 100, textAlign: 'center'}}>
-            Status
-          </th>,
-          <th key="joined" style={{width: 200, textAlign: 'right'}}>
-            Joined
-          </th>,
+          {key: 'user', label: 'User'},
+          {key: 'email', label: 'Email', width: 100, align: 'center'},
+          {key: 'status', label: 'Status', width: 100, align: 'center'},
+          {key: 'joined', label: 'Joined', width: 200, align: 'right'},
+          {key: 'lastActive', label: 'Last Active', width: 200, align: 'right'},
         ]}
         columnsForRow={getRow}
         hasSearch
@@ -65,12 +61,12 @@ function Users(props: Props) {
             ],
           },
         }}
-        sortOptions={[['date', 'Date Joined']]}
+        sortOptions={[
+          ['date', 'Date Joined'],
+          ['lastActive', 'Last Active'],
+        ]}
         defaultSort="date"
-        {...props}
       />
     </div>
   );
 }
-
-export default Users;

@@ -1,17 +1,18 @@
-import {Fragment, useEffect, useMemo, useState} from 'react';
-import styled from '@emotion/styled';
+import {useMutation} from '@tanstack/react-query';
+import {z} from 'zod';
 
-import {addErrorMessage, addSuccessMessage} from 'sentry/actionCreators/indicator';
-import type {ModalRenderProps} from 'sentry/actionCreators/modal';
-import {openModal} from 'sentry/actionCreators/modal';
-import InputField from 'sentry/components/forms/fields/inputField';
-import NumberField from 'sentry/components/forms/fields/numberField';
-import TextField from 'sentry/components/forms/fields/textField';
-import Form from 'sentry/components/forms/form';
-import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import {Button} from '@sentry/scraps/button';
+import {defaultFormOptions, useScrapsForm} from '@sentry/scraps/form';
+import {Container, Flex, Stack} from '@sentry/scraps/layout';
+import type {ModalRenderProps} from '@sentry/scraps/modal';
+import {openModal} from '@sentry/scraps/modal';
+import {Heading, Text} from '@sentry/scraps/text';
+import {toast} from '@sentry/scraps/toast';
+
+import type {DataCategory} from 'sentry/types/core';
 import type {Organization} from 'sentry/types/organization';
-import useApi from 'sentry/utils/useApi';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {fetchMutation} from 'sentry/utils/queryClient';
 
 import type {Subscription} from 'getsentry/types';
 import {getPlanCategoryName} from 'getsentry/utils/dataCategory';
@@ -24,6 +25,13 @@ type Props = {
 
 type ModalProps = Props & ModalRenderProps;
 
+const schema = z.object({
+  selectedBudgetId: z.string().min(1, 'Select a reserved budget'),
+  giftAmount: z.number().positive().max(10000),
+  ticketUrl: z.union([z.literal(''), z.url()]),
+  notes: z.string().min(1).max(500),
+});
+
 function AddGiftBudgetModal({
   onSuccess,
   organization,
@@ -31,192 +39,181 @@ function AddGiftBudgetModal({
   closeModal,
   Header,
   Body,
+  Footer,
 }: ModalProps) {
-  const api = useApi();
-  const [selectedBudgetId, setSelectedBudgetId] = useState<string | null>(null);
-  const [giftAmount, setGiftAmount] = useState<number>(0);
-  const [ticketUrl, setTicketUrl] = useState<string | null>(null);
-  const [notes, setNotes] = useState<string | null>(null);
+  const reservedBudgetOptions =
+    subscription.reservedBudgets?.filter(b => b.reservedBudget > 0) ?? [];
 
-  const reservedBudgetOptions = useMemo(
-    () => subscription.reservedBudgets ?? [],
-    [subscription.reservedBudgets]
-  );
+  const mutation = useMutation({
+    mutationFn: (value: z.infer<typeof schema>) => {
+      const selectedBudget = reservedBudgetOptions.find(
+        budget => budget.id === value.selectedBudgetId
+      );
 
-  useEffect(() => {
-    if (reservedBudgetOptions.length > 0 && !selectedBudgetId) {
-      setSelectedBudgetId(reservedBudgetOptions[0]?.id ?? null);
-    }
-  }, [reservedBudgetOptions, selectedBudgetId]);
-
-  const onSubmit = () => {
-    if (!selectedBudgetId || giftAmount <= 0) {
-      return;
-    }
-
-    const selectedBudget = reservedBudgetOptions.find(
-      budget => budget.id === selectedBudgetId
-    );
-
-    const data = {
-      freeReservedBudget: {
-        id: selectedBudgetId,
-        freeBudget: giftAmount * 100, // convert to cents
-        categories: Object.keys(selectedBudget?.categories ?? []),
-      },
-      ticketUrl,
-      notes,
-    };
-
-    api.request(`/customers/${organization.slug}/`, {
-      method: 'PUT',
-      data,
-      success: () => {
-        addSuccessMessage('Added gifted budget amount.');
-        closeModal();
-        onSuccess();
-      },
-      error: () => {
-        addErrorMessage('Unable to add gifted budget amount for org.');
-      },
-    });
-  };
-
-  function getHelp() {
-    return `Total Gift: $${giftAmount.toLocaleString()}`;
-  }
+      return fetchMutation({
+        url: getApiUrl('/customers/$organizationIdOrSlug/', {
+          path: {organizationIdOrSlug: organization.slug},
+        }),
+        method: 'PUT',
+        data: {
+          freeReservedBudget: {
+            id: value.selectedBudgetId,
+            freeBudget: Math.round(value.giftAmount * 100),
+            categories: Object.keys(selectedBudget?.categories ?? []),
+          },
+          ticketUrl: value.ticketUrl || null,
+          notes: value.notes,
+        },
+      });
+    },
+    onSuccess: () => {
+      toast.success('Added gifted budget amount.');
+      closeModal();
+      onSuccess();
+    },
+    onError: () => toast.error('Unable to add gifted budget amount for org.'),
+  });
+  const form = useScrapsForm({
+    ...defaultFormOptions,
+    defaultValues: {
+      selectedBudgetId: reservedBudgetOptions[0]?.id ?? '',
+      giftAmount: 0,
+      ticketUrl: '',
+      notes: '',
+    },
+    validators: {onDynamic: schema},
+    onSubmit: ({value}) => mutation.mutateAsync(value).catch(() => {}),
+  });
 
   return (
-    <Fragment>
-      <Header closeButton>Add Gift Budget</Header>
+    <form.AppForm form={form}>
+      <Header closeButton>
+        <Heading as="h2">Add Gift Budget</Heading>
+      </Header>
       <Body>
-        {reservedBudgetOptions.length > 1 ? (
-          <Fragment>
-            <div>Select a reserved budget to add gift amount.</div>
-            <br />
-          </Fragment>
-        ) : reservedBudgetOptions.length === 0 ? (
-          <div>No reserved budgets available.</div>
-        ) : (
-          <div />
-        )}
-        <Form onSubmit={onSubmit} submitLabel={t('Confirm')} onCancel={closeModal}>
-          {reservedBudgetOptions.map(budget => (
-            <BudgetCard
-              key={budget.id}
-              isSelected={selectedBudgetId === budget.id}
-              onClick={() => setSelectedBudgetId(budget.id)}
-            >
-              <BudgetHeader>
-                <div>
-                  <strong>Reserved Budget:</strong> $
-                  {(budget.reservedBudget / 100).toLocaleString()}
-                </div>
-                <div>
-                  <strong>Existing Free Budget:</strong> $
-                  {(budget.freeBudget / 100).toLocaleString()}
-                </div>
-              </BudgetHeader>
-              <BudgetCategories>
-                <strong>Categories:</strong>{' '}
-                {Object.keys(budget.categories)
-                  .map(category =>
-                    getPlanCategoryName({
-                      plan: subscription.planDetails,
-                      category,
-                      capitalize: false,
-                      hadCustomDynamicSampling: true,
-                    })
-                  )
-                  .join(', ') || 'None'}
-              </BudgetCategories>
-              {selectedBudgetId === budget.id && (
-                <NumberField
-                  inline={false}
-                  stacked
-                  flexibleControlStateSize
-                  label="Gift Amount ($)"
-                  help={
-                    <Fragment>
-                      <Fragment>Enter gift amount in dollars (max $10,000).</Fragment>
-                      <br />
-                      <Fragment>{getHelp()}</Fragment>
-                    </Fragment>
-                  }
-                  name="giftAmount"
-                  value={giftAmount}
-                  defaultValue={0}
-                  onChange={(value: number) => {
-                    const clampedValue = Math.min(10000, Math.max(0, value));
-                    setGiftAmount(clampedValue);
-                  }}
-                  required
-                  onClick={(e: React.MouseEvent) => e.stopPropagation()}
-                />
+        <form.AppField name="selectedBudgetId">
+          {budgetField => (
+            <Stack gap="lg">
+              <budgetField.RadioGroup
+                value={budgetField.state.value}
+                onChange={budgetField.handleChange}
+              >
+                {({Item}) => (
+                  <budgetField.Layout.Stack label="Reserved Budget">
+                    {reservedBudgetOptions.length > 1 && (
+                      <Text as="p">Select a reserved budget to add gift amount.</Text>
+                    )}
+                    {reservedBudgetOptions.length === 0 && (
+                      <Text as="p">No reserved budgets available.</Text>
+                    )}
+                    {reservedBudgetOptions.map(budget => (
+                      <Item key={budget.id} value={budget.id}>
+                        <Container
+                          as="span"
+                          display="block"
+                          data-test-id={`reserved-budget-${budget.id}`}
+                          padding="xl"
+                          borderColor="primary"
+                          radius="md"
+                          cursor="pointer"
+                          background={
+                            budgetField.state.value === budget.id
+                              ? 'secondary'
+                              : undefined
+                          }
+                        >
+                          <Stack as="span" gap="md">
+                            <Flex as="span" justify="between">
+                              <Text>
+                                <Text bold>Reserved Budget:</Text> $
+                                {(budget.reservedBudget / 100).toLocaleString()}
+                              </Text>
+                              <Text>
+                                <Text bold>Existing Free Budget:</Text> $
+                                {(budget.freeBudget / 100).toLocaleString()}
+                              </Text>
+                            </Flex>
+                            <Text>
+                              <Text bold>Categories:</Text>{' '}
+                              {Object.keys(budget.categories)
+                                .map(category =>
+                                  getPlanCategoryName({
+                                    plan: subscription.planDetails,
+                                    category: category as DataCategory,
+                                    capitalize: false,
+                                    hadCustomDynamicSampling: true,
+                                  })
+                                )
+                                .join(', ') || 'None'}
+                            </Text>
+                          </Stack>
+                        </Container>
+                      </Item>
+                    ))}
+                  </budgetField.Layout.Stack>
+                )}
+              </budgetField.RadioGroup>
+              {budgetField.state.value && (
+                <form.AppField name="giftAmount">
+                  {field => (
+                    <field.Layout.Stack
+                      label="Gift Amount ($)"
+                      hintText="Enter gift amount in dollars (max $10,000)."
+                      required
+                    >
+                      <field.Number
+                        min={0}
+                        max={10000}
+                        value={field.state.value}
+                        onChange={value => field.handleChange(value ?? 0)}
+                      />
+                      <Text>Total Gift: ${field.state.value.toLocaleString()}</Text>
+                    </field.Layout.Stack>
+                  )}
+                </form.AppField>
               )}
-            </BudgetCard>
-          ))}
-          {reservedBudgetOptions.length === 0 && (
-            <div>No reserved budgets available.</div>
+            </Stack>
           )}
-          <AuditFields>
-            <InputField
-              data-test-id="url-field"
-              name="ticket-url"
-              type="url"
-              label="TicketUrl"
-              inline={false}
-              stacked
-              flexibleControlStateSize
-              onChange={(ticketUrlInput: any) => setTicketUrl(ticketUrlInput)}
-            />
-            <TextField
-              data-test-id="notes-field"
-              name="notes"
-              label="Notes"
-              inline={false}
-              stacked
-              flexibleControlStateSize
-              maxLength={500}
-              required // serializer requires this to be present
-              onChange={(notesInput: any) => setNotes(notesInput)}
-            />
-          </AuditFields>
-        </Form>
+        </form.AppField>
+        <Stack gap="lg" marginTop="xl">
+          <form.AppField name="ticketUrl">
+            {field => (
+              <field.Layout.Stack label="Ticket URL">
+                <field.Input
+                  type="url"
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                />
+              </field.Layout.Stack>
+            )}
+          </form.AppField>
+          <form.AppField name="notes">
+            {field => (
+              <field.Layout.Stack label="Notes" required>
+                <field.Input
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                  maxLength={500}
+                />
+              </field.Layout.Stack>
+            )}
+          </form.AppField>
+        </Stack>
       </Body>
-    </Fragment>
+      <Footer>
+        <Flex gap="md" justify="end">
+          <Button onClick={closeModal}>Cancel</Button>
+          <form.SubmitButton>Confirm</form.SubmitButton>
+        </Flex>
+      </Footer>
+    </form.AppForm>
   );
 }
 
 type Options = Pick<Props, 'onSuccess' | 'organization' | 'subscription'>;
 
-const addGiftBudgetAction = (opts: Options) => {
+export const addGiftBudgetAction = (opts: Options) => {
   return openModal(deps => <AddGiftBudgetModal {...deps} {...opts} />, {
     closeEvents: 'escape-key',
   });
 };
-
-export default addGiftBudgetAction;
-
-const BudgetCard = styled('div')<{isSelected: boolean}>`
-  padding: ${space(2)};
-  margin: ${space(1)} 0;
-  border: 1px solid ${p => p.theme.border};
-  border-radius: ${p => p.theme.borderRadius};
-  background-color: ${p => (p.isSelected ? p.theme.surface100 : 'transparent')};
-  cursor: pointer;
-`;
-
-const BudgetHeader = styled('div')`
-  display: flex;
-  justify-content: space-between;
-  margin-bottom: ${space(1)};
-`;
-
-const BudgetCategories = styled('div')`
-  margin-bottom: ${space(1)};
-`;
-
-const AuditFields = styled('div')`
-  margin-top: ${space(2)};
-`;

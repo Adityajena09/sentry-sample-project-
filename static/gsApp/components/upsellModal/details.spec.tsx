@@ -2,20 +2,26 @@ import {OrganizationFixture} from 'sentry-fixture/organization';
 
 import {BillingConfigFixture} from 'getsentry-test/fixtures/billingConfig';
 import {SubscriptionFixture} from 'getsentry-test/fixtures/subscription';
-import {act, render, screen} from 'sentry-test/reactTestingLibrary';
+import {PlanTier} from 'getsentry-test/planTier';
+import {act, render, renderHook, screen} from 'sentry-test/reactTestingLibrary';
 
-import Details from 'getsentry/components/upsellModal/details';
-import {PlanTier} from 'getsentry/types';
+import {
+  Details,
+  useUpsellLandingAnalytics,
+} from 'getsentry/components/upsellModal/details';
+import {trackGetsentryAnalytics} from 'getsentry/utils/trackGetsentryAnalytics';
 
-describe('Upsell Modal Details', function () {
+jest.mock('getsentry/utils/trackGetsentryAnalytics');
+
+describe('Upsell Modal Details', () => {
   const organization = OrganizationFixture({access: ['org:billing']});
   const subscription = SubscriptionFixture({organization, plan: 'am1_f'});
   const billingConfig = BillingConfigFixture(PlanTier.AM2);
 
-  beforeEach(function () {
+  beforeEach(() => {
     MockApiClient.clearMockResponses();
     MockApiClient.addMockResponse({
-      url: `/subscriptions/${organization.slug}/`,
+      url: `/customers/${organization.slug}/`,
       method: 'GET',
       body: subscription,
     });
@@ -26,12 +32,11 @@ describe('Upsell Modal Details', function () {
     });
   });
 
-  it('renders', async function () {
+  it('renders', async () => {
     const sub = SubscriptionFixture({
       organization,
       plan: 'am1_f',
       canTrial: true,
-      isTrial: false,
       isFree: true,
     });
 
@@ -51,12 +56,12 @@ describe('Upsell Modal Details', function () {
     expect(screen.getByRole('button', {name: 'Upgrade now'})).toBeInTheDocument();
   });
 
-  it('renders team features with subscription trial plan', async function () {
+  it('renders team features with subscription trial plan', async () => {
     const sub = SubscriptionFixture({
       organization,
       plan: 'am1_t',
       canTrial: false,
-      isTrial: true,
+      trialPlan: 'am1_t',
       isFree: false,
     });
 
@@ -78,12 +83,11 @@ describe('Upsell Modal Details', function () {
     expect(screen.getByTestId('event-volume')).toHaveAttribute('aria-selected');
   });
 
-  it('renders team features with free plan', async function () {
+  it('renders team features with free plan', async () => {
     const sub = SubscriptionFixture({
       organization,
       plan: 'am1_f',
       canTrial: true,
-      isTrial: false,
       isFree: true,
     });
 
@@ -105,12 +109,11 @@ describe('Upsell Modal Details', function () {
     expect(screen.getByTestId('event-volume')).toHaveAttribute('aria-selected');
   });
 
-  it('renders business features with paid plan', async function () {
+  it('renders business features with paid plan', async () => {
     const sub = SubscriptionFixture({
       organization,
       plan: 'am1_team',
       canTrial: true,
-      isTrial: false,
       isFree: false,
     });
 
@@ -129,37 +132,35 @@ describe('Upsell Modal Details', function () {
     expect(screen.getByTestId('sso')).toHaveAttribute('aria-selected');
   });
 
-  it('shows performance features when on a old mm2 plan', async function () {
+  it('shows business features for an old plan without performance', async () => {
     const sub = SubscriptionFixture({
       organization,
       plan: 'mm2_a_100k',
       canTrial: true,
-      isTrial: false,
       isFree: false,
     });
 
     render(
       <Details
-        source="tracing"
+        source="event-volume"
         subscription={sub}
         organization={organization}
         onCloseModal={jest.fn()}
       />
     );
-    expect(await screen.findByText('Features Include')).toBeInTheDocument();
+    expect(await screen.findByText('Business Features Include')).toBeInTheDocument();
 
     // Check that the source feature is highlighted.
-    expect(screen.queryByTestId('global-views')).not.toBeInTheDocument();
-    expect(screen.getByTestId('tracing')).toHaveAttribute('aria-selected');
+    expect(screen.getByTestId('event-volume')).toHaveAttribute('aria-selected');
+    expect(screen.queryByText('Transaction Summary')).not.toBeInTheDocument();
   });
 
-  it('cycles the list on a timer when no section is clicked', async function () {
+  it('cycles the list on a timer when no section is clicked', async () => {
     jest.useFakeTimers();
     const sub = SubscriptionFixture({
       organization,
-      plan: 'mm2_a_100k',
+      plan: 'am1_team',
       canTrial: true,
-      isTrial: false,
       isFree: false,
     });
 
@@ -176,8 +177,8 @@ describe('Upsell Modal Details', function () {
     act(() => jest.advanceTimersByTime(10000));
 
     // First feature in the displayed list.
-    const tracing = screen.getByTestId('tracing');
-    expect(tracing).toHaveAttribute('aria-selected');
+    const eventVolume = screen.getByTestId('event-volume');
+    expect(eventVolume).toHaveAttribute('aria-selected');
 
     // Next timeout is for it to cycle to the _next_ feature
     act(() => jest.advanceTimersByTime(8000));
@@ -186,7 +187,56 @@ describe('Upsell Modal Details', function () {
     jest.useRealTimers();
     await act(tick);
 
-    // Tracing should now not be highlighted.
-    expect(tracing).not.toHaveAttribute('aria-selected');
+    // Event volume should now not be highlighted.
+    expect(eventVolume).not.toHaveAttribute('aria-selected');
+  });
+});
+
+describe('useUpsellLandingAnalytics', () => {
+  const organization = OrganizationFixture({access: ['org:billing']});
+  const subscription = SubscriptionFixture({organization});
+
+  const options: Parameters<typeof useUpsellLandingAnalytics>[0] = {
+    highlightedFeatureId: null,
+    organization,
+    source: 'test',
+    subscription,
+  };
+
+  beforeEach(() => {
+    jest.mocked(trackGetsentryAnalytics).mockClear();
+  });
+
+  it('tracks viewed on mount with the initial feature', () => {
+    renderHook(useUpsellLandingAnalytics, {
+      initialProps: {...options, highlightedFeatureId: 'sso'},
+    });
+
+    expect(trackGetsentryAnalytics).toHaveBeenCalledTimes(1);
+    expect(trackGetsentryAnalytics).toHaveBeenCalledWith('business_landing.viewed', {
+      organization,
+      subscription,
+      source: 'test',
+      initial_feature: 'sso',
+      has_permissions: true,
+    });
+  });
+
+  it('tracks closed on unmount with the feature highlighted at that time', () => {
+    const {rerender, unmount} = renderHook(useUpsellLandingAnalytics, {
+      initialProps: options,
+    });
+
+    rerender({...options, highlightedFeatureId: 'event-volume'});
+    expect(trackGetsentryAnalytics).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(trackGetsentryAnalytics).toHaveBeenCalledTimes(2);
+    expect(trackGetsentryAnalytics).toHaveBeenLastCalledWith('business_landing.closed', {
+      organization,
+      subscription,
+      source: 'test',
+      closing_feature: 'event-volume',
+    });
   });
 });

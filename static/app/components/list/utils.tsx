@@ -1,28 +1,27 @@
 import type {Theme} from '@emotion/react';
 import {css} from '@emotion/react';
 
-import {space} from 'sentry/styles/space';
-
 const bulletStyle = (theme: Theme) => css`
-  padding-left: ${space(3)};
+  padding-left: ${theme.space['2xl']};
   list-style-type: circle;
   & > li::marker {
-    color: ${theme.subText};
+    color: ${theme.tokens.content.secondary};
   }
 `;
 
-type Options = {
-  // setting initialCounterValue to 0 means the first visible step is 1
-  initialCounterValue?: number;
-  isSolid?: boolean;
-};
+type Options = {isSolid?: boolean};
 
-const numericStyle = (
-  theme: Theme,
-  {isSolid = false, initialCounterValue = 0}: Options
-) => css`
+const numericStyle = (theme: Theme, {isSolid = false}: Options) => css`
+  /* Registered so 1lh resolves against the li, not the :before (which has its own font) */
+  @property --list-item-line-height {
+    syntax: '<length>';
+    inherits: true;
+    initial-value: 24px;
+  }
+
   & > li {
-    padding-left: ${space(4)};
+    --list-item-line-height: 1lh;
+    padding-left: ${theme.space['3xl']};
     :before {
       border-radius: 50%;
       position: absolute;
@@ -34,26 +33,29 @@ const numericStyle = (
       text-align: center;
       left: 0;
       line-height: 1;
-      ${isSolid
-        ? css`
-            width: 24px;
-            height: 24px;
-            font-weight: ${theme.fontWeightNormal};
-            font-size: ${theme.fontSizeSmall};
-            background-color: ${theme.yellow300};
-            color: ${theme.black};
-          `
-        : css`
-            top: 3px;
-            width: 18px;
-            height: 18px;
-            font-weight: ${theme.fontWeightBold};
-            font-size: 10px;
-            border: 1px solid ${theme.gray500};
-          `}
+      ${
+        isSolid
+          ? css`
+              top: calc((var(--list-item-line-height) - 24px) / 2);
+              width: 24px;
+              height: 24px;
+              font-weight: ${theme.font.weight.sans.regular};
+              font-size: ${theme.font.size.sm};
+              background-color: ${theme.tokens.background.warning.vibrant};
+              color: ${theme.tokens.content.onVibrant.dark};
+            `
+          : css`
+              top: 3px;
+              width: 18px;
+              height: 18px;
+              font-weight: ${theme.font.weight.sans.medium};
+              font-size: 10px;
+              border: 1px solid ${theme.tokens.border.primary};
+            `
+      }
     }
   }
-  counter-reset: numberedList ${initialCounterValue};
+  counter-reset: numberedList 0;
 `;
 
 export const listSymbol = {
@@ -62,16 +64,12 @@ export const listSymbol = {
   bullet: 'bullet',
 };
 
-export function getListSymbolStyle(
-  theme: Theme,
-  symbol: keyof typeof listSymbol,
-  initialCounterValue?: number
-) {
+export function getListSymbolStyle(theme: Theme, symbol: keyof typeof listSymbol) {
   switch (symbol) {
     case 'numeric':
-      return numericStyle(theme, {initialCounterValue});
+      return numericStyle(theme, {});
     case 'colored-numeric':
-      return numericStyle(theme, {isSolid: true, initialCounterValue});
+      return numericStyle(theme, {isSolid: true});
     default:
       return bulletStyle(theme);
   }

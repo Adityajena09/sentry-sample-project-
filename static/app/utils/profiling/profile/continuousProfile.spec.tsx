@@ -1,18 +1,34 @@
-import {ContinuousProfile} from 'sentry/utils/profiling/profile/continuousProfile';
+import {ContinuousProfile} from './continuousProfile';
 import {
   eventedProfileToSampledProfile,
   importAndroidContinuousProfileChunk,
-} from 'sentry/utils/profiling/profile/importProfile';
-import {createContinuousProfileFrameIndex} from 'sentry/utils/profiling/profile/utils';
-
+} from './importProfile';
 import {
   makeSentryAndroidContinuousProfileChunk,
   makeSentryContinuousProfile,
   makeTestingBoilerplate,
 } from './testUtils';
+import {createContinuousProfileFrameIndex} from './utils';
 
 describe('ContinuousProfile', () => {
   describe('sampled profile', () => {
+    it('single sample renders using a default 10ms weight', () => {
+      const chunk: Profiling.ContinuousProfile = {
+        samples: [{timestamp: Date.now() / 1e3, stack_id: 0, thread_id: '0'}],
+        frames: [{function: 'foo', in_app: true}],
+        stacks: [[0]],
+      };
+
+      const profile = ContinuousProfile.FromProfile(
+        chunk,
+        createContinuousProfileFrameIndex(chunk.frames, 'node'),
+        {minTimestamp: 0, type: 'flamechart'}
+      );
+
+      expect(profile.samples).toHaveLength(1);
+      expect(profile.duration).toBe(10);
+    });
+
     it('imports the base properties', () => {
       const trace = makeSentryContinuousProfile({
         profile: {
@@ -84,9 +100,7 @@ describe('ContinuousProfile', () => {
   describe('android continuous profile chunk', () => {
     it('imports the base properties', () => {
       const trace = makeSentryAndroidContinuousProfileChunk({
-        metadata: {
-          timestamp: '2021-01-01T00:00:00.000Z',
-        },
+        metadata: {timestamp: '2021-01-01T00:00:00.000Z'},
         shared: {
           frames: [
             {name: 'foo', line: 0},
@@ -115,7 +129,6 @@ describe('ContinuousProfile', () => {
         span: undefined,
         type: 'flamechart',
         frameFilter: undefined,
-        profileIds: undefined,
       });
 
       expect(profile.profiles[0]!.duration).toBe(0);
@@ -125,9 +138,7 @@ describe('ContinuousProfile', () => {
 
     it('assigns stacks', () => {
       const trace = makeSentryAndroidContinuousProfileChunk({
-        metadata: {
-          timestamp: '2021-01-01T00:00:00.000Z',
-        },
+        metadata: {timestamp: '2021-01-01T00:00:00.000Z'},
         shared: {
           frames: [
             {name: 'foo', line: 0},

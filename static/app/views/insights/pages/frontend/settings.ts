@@ -1,11 +1,26 @@
 import {frontend} from 'sentry/data/platformCategories';
 import {t} from 'sentry/locale';
-import type {PlatformKey} from 'sentry/types/project';
+import type {PlatformKey} from 'sentry/types/platform';
 import {ModuleName} from 'sentry/views/insights/types';
 
 export const FRONTEND_LANDING_SUB_PATH = 'frontend';
 export const FRONTEND_LANDING_TITLE = t('Frontend');
 export const FRONTEND_SIDEBAR_LABEL = t('Frontend');
+
+// span.ops required to compute web vitals score
+export const WEB_VITALS_OPS = [
+  'ui.render',
+  'interaction',
+  'ui.interaction',
+  'ui.interaction.click',
+  'ui.interaction.hover',
+  'ui.interaction.drag',
+  'ui.interaction.press',
+  'ui.webvital.cls',
+  'ui.webvital.lcp',
+  'ui.webvital.fcp',
+  'pageload',
+];
 
 export const OVERVIEW_PAGE_ALLOWED_OPS = [
   'pageload',
@@ -14,14 +29,11 @@ export const OVERVIEW_PAGE_ALLOWED_OPS = [
   'interaction',
 ];
 
-export const OVERVIEW_PAGE_DISALLOWED_OPS = ['http.server'];
-
 export const MODULES = [
   ModuleName.VITAL,
   ModuleName.HTTP,
   ModuleName.RESOURCE,
   ModuleName.SESSIONS,
-  ModuleName.UPTIME,
 ];
 
 // Mirrors `FRONTEND` in src/sentry/utils/platform_categories.py, except shared platforms are removed

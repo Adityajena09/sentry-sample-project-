@@ -1,38 +1,69 @@
-import {Fragment, useCallback} from 'react';
+import {Fragment, useCallback, useMemo} from 'react';
+import {IconChevron} from '@sentry/icons/chevron';
+import {IconSliders} from '@sentry/icons/sliders';
+import {createSerializer, parseAsString, useQueryStates} from 'nuqs';
 
-import {Button} from 'sentry/components/core/button';
-import type {SelectOption} from 'sentry/components/core/compactSelect';
-import {CompactSelect} from 'sentry/components/core/compactSelect';
-import {IconSliders} from 'sentry/icons';
+import {Button, LinkButton} from '@sentry/scraps/button';
+import type {SelectOption} from '@sentry/scraps/compactSelect';
+import {CompactSelect} from '@sentry/scraps/compactSelect';
+import {OverlayTrigger} from '@sentry/scraps/overlayTrigger';
+
 import {t} from 'sentry/locale';
+import {trackAnalytics} from 'sentry/utils/analytics';
 import type {CanvasPoolManager} from 'sentry/utils/profiling/canvasScheduler';
 import type {FlamegraphPreferences} from 'sentry/utils/profiling/flamegraph/flamegraphStateProvider/reducers/flamegraphPreferences';
 import {useFlamegraphPreferences} from 'sentry/utils/profiling/flamegraph/hooks/useFlamegraphPreferences';
 import {useDispatchFlamegraphState} from 'sentry/utils/profiling/flamegraph/hooks/useFlamegraphState';
+import {useLocation} from 'sentry/utils/useLocation';
+import {useOrganization} from 'sentry/utils/useOrganization';
+
+import {ProfileChunkAttachmentsButton} from './profileChunkAttachmentsButton';
+
+const continuousProfileParsers = {
+  end: parseAsString,
+  profilerId: parseAsString,
+  start: parseAsString,
+};
+
+const serializeContinuousProfileParams = createSerializer(continuousProfileParsers);
 
 interface FlamegraphOptionsMenuProps {
   canvasPoolManager: CanvasPoolManager;
+  profileType: 'transaction profile' | 'continuous profile';
 }
 
 function FlamegraphOptionsMenu({
   canvasPoolManager,
+  profileType,
 }: FlamegraphOptionsMenuProps): React.ReactElement {
+  const location = useLocation();
+  const [{end, profilerId, start}] = useQueryStates(continuousProfileParsers);
+  const organization = useOrganization();
   const {colorCoding} = useFlamegraphPreferences();
   const dispatch = useDispatchFlamegraphState();
 
   const onColorChange = useCallback(
     (opt: SelectOption<any>) => {
-      dispatch({
-        type: 'set color coding',
-        payload: opt.value,
-      });
+      dispatch({type: 'set color coding', payload: opt.value});
     },
     [dispatch]
   );
 
-  const onResetZoom = useCallback(() => {
+  const onResetZoom = () => {
     canvasPoolManager.dispatch('reset zoom', []);
-  }, [canvasPoolManager]);
+    trackAnalytics('profiling_views.flamegraph.zoom.reset', {
+      organization,
+      profile_type: profileType,
+    });
+  };
+
+  const continuousLocationDescriptor = useMemo(() => {
+    if (start === null || end === null || profilerId === null) {
+      return null;
+    }
+
+    return {start: new Date(start).toISOString(), end: new Date(end).toISOString()};
+  }, [profilerId, start, end]);
 
   return (
     <Fragment>
@@ -40,14 +71,55 @@ function FlamegraphOptionsMenu({
         {t('Reset Zoom')}
       </Button>
       <CompactSelect
-        triggerLabel={t('Color Coding')}
-        triggerProps={{icon: <IconSliders />, size: 'xs'}}
+        trigger={triggerProps => (
+          <OverlayTrigger.Button {...triggerProps} icon={<IconSliders />} size="xs">
+            {t('Color Coding')}
+          </OverlayTrigger.Button>
+        )}
         options={colorCodingOptions}
         position="bottom-end"
         value={colorCoding}
         closeOnSelect={false}
         onChange={onColorChange}
       />
+      {profileType === 'continuous profile' &&
+      organization.features.includes('continuous-profiling-perfetto') ? (
+        <ProfileChunkAttachmentsButton />
+      ) : null}
+      {continuousLocationDescriptor ? (
+        <LinkButton
+          to={{
+            pathname: location.pathname,
+            search: serializeContinuousProfileParams(location.search, {
+              start: new Date(
+                new Date(continuousLocationDescriptor.start).getTime() - 30 * 60 * 1000
+              ).toISOString(),
+            }),
+            hash: location.hash,
+          }}
+          size="xs"
+          icon={<IconChevron direction="left" />}
+          aria-label={t('View Previous 30 Minutes')}
+          tooltipProps={{title: t('View Previous 30 Minutes')}}
+        />
+      ) : null}
+      {continuousLocationDescriptor ? (
+        <LinkButton
+          to={{
+            pathname: location.pathname,
+            search: serializeContinuousProfileParams(location.search, {
+              end: new Date(
+                new Date(continuousLocationDescriptor.end).getTime() + 30 * 60 * 1000
+              ).toISOString(),
+            }),
+            hash: location.hash,
+          }}
+          size="xs"
+          icon={<IconChevron direction="right" />}
+          aria-label={t('View Next 30 Minutes')}
+          tooltipProps={{title: t('View Next 30 Minutes')}}
+        />
+      ) : null}
     </Fragment>
   );
 }

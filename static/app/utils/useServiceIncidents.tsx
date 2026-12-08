@@ -1,7 +1,8 @@
-import ConfigStore from 'sentry/stores/configStore';
-import {useLegacyStore} from 'sentry/stores/useLegacyStore';
+import {useQuery} from '@tanstack/react-query';
+import {useStore} from 'zustand';
+
+import {ConfigStore} from 'sentry/stores/configStore';
 import type {StatusPageComponent, StatuspageIncident} from 'sentry/types/system';
-import {useQuery} from 'sentry/utils/queryClient';
 
 interface UseServiceIncidentsOptions {
   /**
@@ -25,12 +26,11 @@ export function useServiceIncidents({
   includeResolved,
   componentFilter,
 }: UseServiceIncidentsOptions = {}) {
-  const {statuspage} = useLegacyStore(ConfigStore);
+  const statuspage = useStore(ConfigStore, state => state.statuspage);
   const {api_host, id} = statuspage ?? {};
 
   return useQuery<StatuspageIncident[] | null>({
     queryKey: ['statuspage-incidents', {api_host, id, includeResolved}],
-    gcTime: 60 * 5,
     queryFn: async () => {
       if (!api_host || !id) {
         return null;
@@ -67,12 +67,23 @@ export function useServiceIncidents({
       }
       if (componentFilter) {
         filteredIncidents =
-          incidents?.filter(inc =>
-            inc.components.some(comp => componentFilter.includes(comp.id))
+          incidents?.filter(
+            inc =>
+              // Find incidents that include any of the componentFilter
+              inc.components.some(c => componentFilter.includes(c.id)) ||
+              // Find any incident with an update that includes any of the componentFilter.
+              inc.incident_updates.some(update =>
+                update.affected_components?.some(c => componentFilter.includes(c.code))
+              )
           ) ?? null;
       }
 
       return filteredIncidents;
     },
+    // 5 minutes
+    staleTime: 1000 * 60 * 5,
+    // Refetch every 5 minutes and when window is refocused
+    refetchInterval: 1000 * 60 * 5,
+    refetchOnWindowFocus: true,
   });
 }

@@ -1,4 +1,9 @@
-import {DurationUnit, RateUnit, SizeUnit} from 'sentry/utils/discover/fields';
+import {
+  DurationUnit,
+  FractionUnit,
+  RateUnit,
+  SizeUnit,
+} from 'sentry/utils/discover/fields';
 import type {TimeSeries} from 'sentry/views/dashboards/widgets/common/types';
 
 import {scaleTimeSeriesData} from './scaleTimeSeriesData';
@@ -6,17 +11,14 @@ import {scaleTimeSeriesData} from './scaleTimeSeriesData';
 describe('scaleTimeSeriesData', () => {
   describe('does not scale unscalable types', () => {
     const timeSeries: TimeSeries = {
-      field: 'user',
-      data: [
+      yAxis: 'user',
+      values: [
         {
-          timestamp: '2025-01-01T00:00:00',
+          timestamp: 1735707600000, // '2025-01-01T00:00:00'
           value: 17,
         },
       ],
-      meta: {
-        type: 'string',
-        unit: null,
-      },
+      meta: {valueType: 'string', valueUnit: null, interval: 800},
     };
 
     it.each([RateUnit.PER_MINUTE, DurationUnit.SECOND, SizeUnit.GIBIBYTE, null] as const)(
@@ -29,17 +31,14 @@ describe('scaleTimeSeriesData', () => {
 
   it('does not scale duration units from second to gigabyte', () => {
     const timeSeries: TimeSeries = {
-      field: 'transaction.duration',
-      data: [
+      yAxis: 'transaction.duration',
+      values: [
         {
-          timestamp: '2025-01-01T00:00:00',
+          timestamp: 1735707600000, // '2025-01-01T00:00:00'
           value: 17,
         },
       ],
-      meta: {
-        type: 'duration',
-        unit: DurationUnit.SECOND,
-      },
+      meta: {valueType: 'duration', valueUnit: DurationUnit.SECOND, interval: 800},
     };
 
     expect(scaleTimeSeriesData(timeSeries, SizeUnit.GIGABYTE)).toEqual(timeSeries);
@@ -47,61 +46,73 @@ describe('scaleTimeSeriesData', () => {
 
   it('scales duration units from second to millisecond', () => {
     const timeSeries: TimeSeries = {
-      field: 'transaction.duration',
-      data: [
+      yAxis: 'transaction.duration',
+      values: [
         {
-          timestamp: '2025-01-01T00:00:00',
+          timestamp: 1735707600000, // '2025-01-01T00:00:00'
           value: 17,
         },
       ],
-      meta: {
-        type: 'duration',
-        unit: DurationUnit.SECOND,
-      },
+      meta: {valueType: 'duration', valueUnit: DurationUnit.SECOND, interval: 800},
     };
 
     expect(scaleTimeSeriesData(timeSeries, DurationUnit.MILLISECOND)).toEqual({
-      field: 'transaction.duration',
-      data: [
+      yAxis: 'transaction.duration',
+      values: [
         {
-          timestamp: '2025-01-01T00:00:00',
+          timestamp: 1735707600000, // '2025-01-01T00:00:00'
           value: 17000,
         },
       ],
-      meta: {
-        type: 'duration',
-        unit: DurationUnit.MILLISECOND,
-      },
+      meta: {valueType: 'duration', valueUnit: DurationUnit.MILLISECOND, interval: 800},
     });
   });
 
   it('scales size units from mebibyte to byte', () => {
     const timeSeries: TimeSeries = {
-      field: 'file.size',
-      data: [
+      yAxis: 'file.size',
+      values: [
         {
-          timestamp: '2025-01-01T00:00:00',
+          timestamp: 1735707600000, // '2025-01-01T00:00:00'
           value: 17,
         },
       ],
-      meta: {
-        type: 'size',
-        unit: SizeUnit.MEBIBYTE,
-      },
+      meta: {valueType: 'size', valueUnit: SizeUnit.MEBIBYTE, interval: 800},
     };
 
     expect(scaleTimeSeriesData(timeSeries, SizeUnit.BYTE)).toEqual({
-      field: 'file.size',
-      data: [
+      yAxis: 'file.size',
+      values: [
         {
-          timestamp: '2025-01-01T00:00:00',
+          timestamp: 1735707600000, // '2025-01-01T00:00:00'
           value: 17825792,
         },
       ],
-      meta: {
-        type: 'size',
-        unit: SizeUnit.BYTE,
-      },
+      meta: {valueType: 'size', valueUnit: SizeUnit.BYTE, interval: 800},
+    });
+  });
+
+  it('scales fraction units from percent to ratio', () => {
+    const timeSeries: TimeSeries = {
+      yAxis: 'cache.hit_rate',
+      values: [
+        {
+          timestamp: 1735707600000, // '2025-01-01T00:00:00'
+          value: 75,
+        },
+      ],
+      meta: {valueType: 'percentage', valueUnit: FractionUnit.PERCENT, interval: 800},
+    };
+
+    expect(scaleTimeSeriesData(timeSeries, FractionUnit.RATIO)).toEqual({
+      yAxis: 'cache.hit_rate',
+      values: [
+        {
+          timestamp: 1735707600000, // '2025-01-01T00:00:00'
+          value: 0.75,
+        },
+      ],
+      meta: {valueType: 'percentage', valueUnit: FractionUnit.RATIO, interval: 800},
     });
   });
 });

@@ -14,9 +14,7 @@ const ORDERED_CATEGORIES = [
 export function MetricHistoryFixture(
   params: Partial<BillingMetricHistory>
 ): BillingMetricHistory {
-  const order = params.category
-    ? ORDERED_CATEGORIES.indexOf(params.category as DataCategory)
-    : 1;
+  const order = params.category ? ORDERED_CATEGORIES.indexOf(params.category) : 1;
   return {
     category: DataCategory.ERRORS,
     free: 0,
@@ -24,15 +22,14 @@ export function MetricHistoryFixture(
     onDemandSpendUsed: 0,
     paygCpe: 0,
     onDemandQuantity: 0,
-    sentUsageWarning: false,
     softCapType: null,
     order,
     prepaid: 5_000,
     reserved: 5_000,
-    trueForward: false,
     usage: 0,
     usageExceeded: false,
     customPrice: 0,
+    retention: {standard: 90, downsampled: null},
     ...params,
   };
 }

@@ -1,24 +1,24 @@
-// XXX(epurkhiser): Ensure the LatestContextStore is initialized before we set
-// the active org. Otherwise we will trigger an action that does nothing
-import 'sentry/stores/latestContextStore';
-
 import {useLayoutEffect} from 'react';
 import * as Sentry from '@sentry/react';
+import {queryOptions, skipToken, useQuery} from '@tanstack/react-query';
 
 import {setActiveOrganization} from 'sentry/actionCreators/organizations';
-import {type ApiResult, Client} from 'sentry/api';
-import OrganizationStore from 'sentry/stores/organizationStore';
-import ProjectsStore from 'sentry/stores/projectsStore';
-import TeamStore from 'sentry/stores/teamStore';
+import {Client} from 'sentry/api';
+import {OrganizationStore} from 'sentry/stores/organizationStore';
+import {ProjectsStore} from 'sentry/stores/projectsStore';
+import {TeamStore} from 'sentry/stores/teamStore';
+import type {ApiResult} from 'sentry/types/api';
 import type {Organization, Team} from 'sentry/types/organization';
 import type {Project} from 'sentry/types/project';
-import FeatureFlagOverrides from 'sentry/utils/featureFlagOverrides';
+import type {PreloadRequestName} from 'sentry/types/system';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {defined} from 'sentry/utils/defined';
+import {FeatureFlagOverrides} from 'sentry/utils/featureFlagOverrides';
 import {
   addOrganizationFeaturesHandler,
   buildSentryFeaturesHandler,
 } from 'sentry/utils/featureFlags';
-import parseLinkHeader from 'sentry/utils/parseLinkHeader';
-import {queryOptions, skipToken, useQuery} from 'sentry/utils/queryClient';
+import {parseLinkHeader} from 'sentry/utils/parseLinkHeader';
 
 // 30 second stale time
 // Stale time decides if the query should be refetched
@@ -50,10 +50,11 @@ export function useBootstrapOrganizationQuery(orgSlug: string | null) {
       const scope = Sentry.getCurrentScope();
       scope.setTag('organization', organization.id);
       scope.setTag('organization.slug', organization.slug);
-      scope.setContext('organization', {
-        id: organization.id,
-        slug: organization.slug,
+      scope.setAttributes({
+        organization: organization.id,
+        'organization.slug': organization.slug,
       });
+      scope.setContext('organization', {id: organization.id, slug: organization.slug});
     }
     if (organizationQuery.error) {
       OrganizationStore.onFetchOrgError(organizationQuery.error as any);
@@ -91,29 +92,22 @@ export function useBootstrapProjectsQuery(orgSlug: string | null) {
   return projectsQuery;
 }
 
-function getBootstrapOrganizationQueryOptions(orgSlug: string | null) {
+export function getBootstrapOrganizationQueryOptions(orgSlug: string | null) {
   return queryOptions({
     queryKey: ['bootstrap-organization', orgSlug],
     queryFn: orgSlug
       ? async (): Promise<Organization> => {
-          // Get the preloaded data promise
-          try {
-            const preloadResponse = await getPreloadedData('organization', orgSlug);
-            // If the preload request was for a different org or the promise was rejected
-            if (Array.isArray(preloadResponse) && preloadResponse[0] !== null) {
-              return preloadResponse[0];
-            }
-          } catch {
-            // Silently try again with non-preloaded data
+          const preloadResponse = await consumePreloadedData('organization', orgSlug);
+          if (preloadResponse) {
+            return preloadResponse[0];
           }
 
           const uncancelableApi = new Client();
           const [org] = await uncancelableApi.requestPromise(
-            `/organizations/${orgSlug}/`,
-            {
-              includeAllArgs: true,
-              query: {detailed: 0, include_feature_flags: 1},
-            }
+            getApiUrl('/organizations/$organizationIdOrSlug/', {
+              path: {organizationIdOrSlug: orgSlug},
+            }),
+            {includeAllArgs: true, query: {detailed: 0, include_feature_flags: 1}}
           );
           return org;
         }
@@ -140,32 +134,22 @@ function createTeamsObject(response: ApiResult): {
   return {teams, hasMore, cursor};
 }
 
-function getBoostrapTeamsQueryOptions(orgSlug: string | null) {
+export function getBoostrapTeamsQueryOptions(orgSlug: string | null) {
   return queryOptions({
     queryKey: ['bootstrap-teams', orgSlug],
     queryFn: orgSlug
-      ? async (): Promise<{
-          cursor: string | null;
-          hasMore: boolean;
-          teams: Team[];
-        }> => {
-          // Get the preloaded data promise
-          try {
-            const preloadResponse = await getPreloadedData('teams', orgSlug);
-            // If the preload request was successful, find the matching team
-            if (preloadResponse !== null && preloadResponse[0] !== null) {
-              return createTeamsObject(preloadResponse);
-            }
-          } catch {
-            // Silently try again with non-preloaded data
+      ? async (): Promise<{cursor: string | null; hasMore: boolean; teams: Team[]}> => {
+          const preloadResponse = await consumePreloadedData('teams', orgSlug);
+          if (preloadResponse) {
+            return createTeamsObject(preloadResponse);
           }
 
           const uncancelableApi = new Client();
           const teamsApiResponse = await uncancelableApi.requestPromise(
-            `/organizations/${orgSlug}/teams/`,
-            {
-              includeAllArgs: true,
-            }
+            getApiUrl('/organizations/$organizationIdOrSlug/teams/', {
+              path: {organizationIdOrSlug: orgSlug},
+            }),
+            {includeAllArgs: true}
           );
           return createTeamsObject(teamsApiResponse);
         }
@@ -176,31 +160,24 @@ function getBoostrapTeamsQueryOptions(orgSlug: string | null) {
   });
 }
 
-function getBootstrapProjectsQueryOptions(orgSlug: string | null) {
+export function getBootstrapProjectsQueryOptions(orgSlug: string | null) {
   return queryOptions({
     queryKey: ['bootstrap-projects', orgSlug],
     queryFn: orgSlug
       ? async (): Promise<Project[]> => {
-          // Get the preloaded data promise
-          try {
-            const preloadResponse = await getPreloadedData('projects', orgSlug);
-            // If the preload request was successful
-            if (preloadResponse !== null && preloadResponse[0] !== null) {
-              return preloadResponse[0];
-            }
-          } catch {
-            // Silently try again with non-preloaded data
+          const preloadResponse = await consumePreloadedData('projects', orgSlug);
+          if (preloadResponse) {
+            return preloadResponse[0];
           }
 
           const uncancelableApi = new Client();
           const [projects] = await uncancelableApi.requestPromise(
-            `/organizations/${orgSlug}/projects/`,
+            getApiUrl('/organizations/$organizationIdOrSlug/projects/', {
+              path: {organizationIdOrSlug: orgSlug},
+            }),
             {
               includeAllArgs: true,
-              query: {
-                all_projects: 1,
-                collapse: ['latestDeploys', 'unusedFeatures'],
-              },
+              query: {all_projects: 1, collapse: ['latestDeploys', 'unusedFeatures']},
             }
           );
           return projects;
@@ -213,21 +190,48 @@ function getBootstrapProjectsQueryOptions(orgSlug: string | null) {
 }
 
 /**
- * Small helper to access the preload requests in window.__sentry_preload
+ * Small helper to consume the preload requests in window.__sentry_preload
  * See preload-data.html for more details, this request is started before the app is loaded
  * saving time on the initial page load.
+ *
+ * Resolves to null when there is no usable preloaded response, in which case
+ * the caller fetches the data through the API client instead.
  */
-function getPreloadedData(
-  name: 'organization' | 'projects' | 'teams',
+async function consumePreloadedData(
+  name: PreloadRequestName,
   slug: string
 ): Promise<ApiResult | null> {
   const data = window.__sentry_preload;
-  if (!data?.[name] || data.orgSlug?.toLowerCase() !== slug.toLowerCase()) {
-    throw new Error('Prefetch query not found or slug mismatch');
+  const promise = data?.[name];
+  if (!promise || data.orgSlug?.toLowerCase() !== slug.toLowerCase()) {
+    recordPreloadUsage(name, 'missing');
+    return null;
   }
 
-  const promise = data[name];
   // Prevent reusing the promise later
   delete data[name];
-  return promise;
+
+  try {
+    const response = await promise;
+    if (defined(response[0])) {
+      recordPreloadUsage(name, 'used');
+      return response;
+    }
+  } catch {
+    // The preload request failed, its outcome is reported separately
+  }
+
+  recordPreloadUsage(name, 'failed');
+  return null;
+}
+
+/**
+ * Records whether a bootstrap request was served by the preload request or had
+ * to fall back to the API client.
+ */
+function recordPreloadUsage(
+  request: PreloadRequestName,
+  preload: 'used' | 'missing' | 'failed'
+) {
+  Sentry.metrics.count('ui.bootstrap-request', 1, {attributes: {request, preload}});
 }

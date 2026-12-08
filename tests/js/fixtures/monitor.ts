@@ -1,7 +1,7 @@
 import {
-  type Monitor,
   MonitorStatus,
   ScheduleType,
+  type Monitor,
 } from 'sentry/views/insights/crons/types';
 
 import {ActorFixture} from './actor';
@@ -16,6 +16,7 @@ export function MonitorFixture(params: Partial<Monitor> = {}): Monitor {
     slug: 'my-monitor',
     status: 'active',
     owner: ActorFixture(),
+    isUpserting: false,
     config: {
       checkin_margin: 5,
       max_runtime: 10,
@@ -39,9 +40,6 @@ export function MonitorFixture(params: Partial<Monitor> = {}): Monitor {
         activeIncident: null,
       },
     ],
-    alertRule: {
-      targets: [{targetIdentifier: 1, targetType: 'Member'}],
-    },
     ...params,
   };
 }

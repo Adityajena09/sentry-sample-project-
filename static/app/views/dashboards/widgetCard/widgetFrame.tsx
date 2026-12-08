@@ -1,33 +1,40 @@
 import {Fragment} from 'react';
 import styled from '@emotion/styled';
+import {IconCopy} from '@sentry/icons/copy';
+import {IconEllipsis} from '@sentry/icons/ellipsis';
+import {IconExpand} from '@sentry/icons/expand';
+import {IconWarning} from '@sentry/icons/warning';
 
-import {Badge} from 'sentry/components/core/badge';
-import {Button, LinkButton} from 'sentry/components/core/button';
-import {DropdownMenu, type MenuItemProps} from 'sentry/components/dropdownMenu';
-import {Tooltip} from 'sentry/components/tooltip';
-import {IconEllipsis, IconExpand, IconWarning} from 'sentry/icons';
+import {Badge} from '@sentry/scraps/badge';
+import {Button, LinkButton} from '@sentry/scraps/button';
+import {DropdownMenu, type MenuItemProps} from '@sentry/scraps/dropdownMenu';
+import {Container, Flex} from '@sentry/scraps/layout';
+import {OverlayTrigger} from '@sentry/scraps/overlayTrigger';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
 import {t} from 'sentry/locale';
-
-import type {StateProps} from '../widgets/common/types';
-import {Widget} from '../widgets/widget/widget';
-import type {WidgetDescriptionProps} from '../widgets/widget/widgetDescription';
+import type {StateProps} from 'sentry/views/dashboards/widgets/common/types';
+import {Widget} from 'sentry/views/dashboards/widgets/widget/widget';
+import type {WidgetDescriptionProps} from 'sentry/views/dashboards/widgets/widget/widgetDescription';
 
 import {TooltipIconTrigger} from './tooltipIconTrigger';
 import {WarningsList} from './warningsList';
 
-export interface WidgetFrameProps extends StateProps, WidgetDescriptionProps {
+interface WidgetFrameProps extends StateProps, WidgetDescriptionProps {
   actions?: MenuItemProps[];
   actionsDisabled?: boolean;
   actionsMessage?: string;
   badgeProps?: string | string[];
   borderless?: boolean;
   children?: React.ReactNode;
+  headerActions?: React.ReactNode;
   noVisualizationPadding?: boolean;
+  onCopyUrlClick?: () => void;
   onFullScreenViewClick?: () => void | Promise<void>;
-  revealActions?: 'always' | 'hover';
   revealTooltip?: 'always' | 'hover';
   title?: string;
-  warnings?: string[];
+  titleSummary?: React.ReactNode;
+  warnings?: React.ReactNode[];
 }
 
 export function WidgetFrame(props: WidgetFrameProps) {
@@ -37,20 +44,19 @@ export function WidgetFrame(props: WidgetFrameProps) {
   const actions =
     (error
       ? props.onRetry
-        ? [
-            {
-              key: 'retry',
-              label: t('Retry'),
-              onAction: props.onRetry,
-            },
-          ]
+        ? [{key: 'retry', label: t('Retry'), onAction: props.onRetry}]
         : props.actions
       : props.actions) ?? [];
 
   const shouldShowFullScreenViewButton =
     Boolean(props.onFullScreenViewClick) && !props.error;
 
+  const shouldShowCopyUrlButton = Boolean(props.onCopyUrlClick) && !props.error;
+
   const shouldShowActions = actions && actions.length > 0;
+  const hasDisabledActionsMessage = Boolean(
+    props.actionsDisabled && props.actionsMessage
+  );
 
   return (
     <Widget
@@ -59,28 +65,35 @@ export function WidgetFrame(props: WidgetFrameProps) {
       Title={
         <Fragment>
           {props.warnings && props.warnings.length > 0 && (
-            <Tooltip title={<WarningsList warnings={props.warnings} />} isHoverable>
+            <Tooltip title={<WarningsList warnings={props.warnings} />}>
               <TooltipIconTrigger aria-label={t('Widget warnings')}>
-                <IconWarning color="warningText" />
+                <IconWarning variant="warning" />
               </TooltipIconTrigger>
             </Tooltip>
           )}
 
-          <Widget.WidgetTitle title={props.title} />
+          {props.titleSummary ? (
+            <Flex align="baseline" gap="sm" minWidth="0">
+              <Container minWidth="0">
+                <Widget.WidgetTitle title={props.title} />
+              </Container>
+              <Flex flexShrink={0}>{props.titleSummary}</Flex>
+            </Flex>
+          ) : (
+            <Widget.WidgetTitle title={props.title} />
+          )}
 
           {props.badgeProps &&
             (Array.isArray(props.badgeProps) ? props.badgeProps : [props.badgeProps]).map(
               (currentBadgeProps, i) => (
-                <WidgetBadge key={i} type="default">
+                <WidgetBadge key={i} variant="muted">
                   {currentBadgeProps}
                 </WidgetBadge>
               )
             )}
         </Fragment>
       }
-      revealActions={
-        props.revealTooltip === 'always' ? 'always' : (props.revealActions ?? 'hover')
-      }
+      revealActions={props.revealTooltip === 'always' ? 'always' : 'hover'}
       Actions={
         <Fragment>
           {props.description && (
@@ -102,7 +115,10 @@ export function WidgetFrame(props: WidgetFrameProps) {
                   <LinkButton
                     size="xs"
                     disabled={props.actionsDisabled}
-                    onClick={actions[0]!.onAction}
+                    onClick={e => {
+                      e.stopPropagation();
+                      actions[0]!.onAction?.();
+                    }}
                     to={actions[0]!.to}
                   >
                     {actions[0]!.label}
@@ -111,7 +127,10 @@ export function WidgetFrame(props: WidgetFrameProps) {
                   <Button
                     size="xs"
                     disabled={props.actionsDisabled}
-                    onClick={actions[0]!.onAction}
+                    onClick={e => {
+                      e.stopPropagation();
+                      actions[0]!.onAction?.();
+                    }}
                   >
                     {actions[0]!.label}
                   </Button>
@@ -122,33 +141,67 @@ export function WidgetFrame(props: WidgetFrameProps) {
                 <DropdownMenu
                   items={actions}
                   isDisabled={props.actionsDisabled}
-                  triggerProps={{
-                    'aria-label': t('Widget actions'),
-                    size: 'xs',
-                    borderless: true,
-                    showChevron: false,
-                    icon: <IconEllipsis direction="down" size="sm" />,
-                  }}
+                  trigger={triggerProps => (
+                    <OverlayTrigger.IconButton
+                      {...triggerProps}
+                      aria-label={t('Widget actions')}
+                      size="xs"
+                      variant="transparent"
+                      icon={<IconEllipsis direction="down" size="sm" />}
+                      tooltipProps={{
+                        title: hasDisabledActionsMessage
+                          ? undefined
+                          : t('Widget actions'),
+                      }}
+                    />
+                  )}
                   position="bottom-end"
                 />
               ) : null}
             </TitleActionsWrapper>
           )}
 
+          {!error && props.headerActions}
+
+          {shouldShowCopyUrlButton && (
+            <Tooltip title={t('Copy Widget URL')}>
+              <Button
+                size="xs"
+                aria-label={t('Copy Widget URL')}
+                variant="transparent"
+                icon={<IconCopy />}
+                onClick={e => {
+                  e.stopPropagation();
+                  props.onCopyUrlClick?.();
+                }}
+              />
+            </Tooltip>
+          )}
+
           {shouldShowFullScreenViewButton && (
             <Button
               size="xs"
               aria-label={t('Open Full-Screen View')}
-              borderless
+              tooltipProps={{title: t('Open Full-Screen View')}}
+              variant="transparent"
               icon={<IconExpand />}
-              onClick={() => {
+              onClick={e => {
+                e.stopPropagation();
                 props.onFullScreenViewClick?.();
               }}
             />
           )}
         </Fragment>
       }
-      Visualization={props.error ? <Widget.WidgetError error={error} /> : props.children}
+      Visualization={
+        props.error ? (
+          <Container position="absolute" inset={0}>
+            <Widget.WidgetError error={error} />
+          </Container>
+        ) : (
+          props.children
+        )
+      }
       noVisualizationPadding={props.noVisualizationPadding}
     />
   );
@@ -169,9 +222,5 @@ function TitleActionsWrapper({disabled, disabledMessage, children}: TitleActions
     return children;
   }
 
-  return (
-    <Tooltip title={disabledMessage} isHoverable>
-      {children}
-    </Tooltip>
-  );
+  return <Tooltip title={disabledMessage}>{children}</Tooltip>;
 }

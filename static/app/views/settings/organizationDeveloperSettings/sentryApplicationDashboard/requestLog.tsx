@@ -1,34 +1,49 @@
-import {Fragment, useCallback, useMemo, useState} from 'react';
+import {useMemo, useState} from 'react';
 import styled from '@emotion/styled';
+import {IconChevron} from '@sentry/icons/chevron';
+import {useQuery} from '@tanstack/react-query';
 import memoize from 'lodash/memoize';
-import type moment from 'moment-timezone';
 
-import {Tag, type TagProps} from 'sentry/components/core/badge/tag';
-import {Button, StyledButton} from 'sentry/components/core/button';
-import {Checkbox} from 'sentry/components/core/checkbox';
-import {CompactSelect} from 'sentry/components/core/compactSelect';
-import {DateTime} from 'sentry/components/dateTime';
-import EmptyMessage from 'sentry/components/emptyMessage';
-import ExternalLink from 'sentry/components/links/externalLink';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import Panel from 'sentry/components/panels/panel';
-import PanelBody from 'sentry/components/panels/panelBody';
-import PanelHeader from 'sentry/components/panels/panelHeader';
-import PanelItem from 'sentry/components/panels/panelItem';
-import {IconChevron, IconFlag, IconOpen} from 'sentry/icons';
+import {Button, ButtonBar} from '@sentry/scraps/button';
+import {CompactSelect} from '@sentry/scraps/compactSelect';
+import {DateTime} from '@sentry/scraps/dateTime';
+import {Flex, Stack} from '@sentry/scraps/layout';
+import {OverlayTrigger} from '@sentry/scraps/overlayTrigger';
+import {Switch} from '@sentry/scraps/switch';
+import {Table, type TableColumnConfig} from '@sentry/scraps/table';
+import {Heading, Text} from '@sentry/scraps/text';
+
+import {sentryAppWebhookRequestsApiOptions} from 'sentry/actionCreators/sentryApps';
+import {InteractionStateLayer} from 'sentry/components/interactionStateLayer';
+import {LoadingError} from 'sentry/components/loadingError';
+import {PerformanceDuration} from 'sentry/components/performanceDuration';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import type {
-  SentryApp,
-  SentryAppSchemaIssueLink,
-  SentryAppWebhookRequest,
-} from 'sentry/types/integrations';
-import {shouldUse24Hours} from 'sentry/utils/dates';
-import {type ApiQueryKey, useApiQuery} from 'sentry/utils/queryClient';
+import type {SentryApp, SentryAppSchemaIssueLink} from 'sentry/types/integrations';
+import {defined} from 'sentry/utils/defined';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {granularWebhookEvents} from 'sentry/views/settings/organizationDeveloperSettings/constants';
+
+import {useRequestLogDetailsDrawer} from './requestLogDetails';
+import {ResponseCode} from './responseCode';
+import {getWebhookSubjectLabel, WebhookSubject} from './webhookSubjects';
+
+const REQUEST_COLUMNS: TableColumnConfig[] = [
+  {key: 'time', width: '1fr'},
+  {key: 'statusCode', width: '0.5fr'},
+  {key: 'organization', width: '1fr'},
+  {key: 'eventType', width: '1fr'},
+  {key: 'subjectType', width: '0.75fr'},
+  {key: 'subjectId', width: '1fr'},
+  {key: 'duration', width: '0.5fr'},
+];
+
+const INTERNAL_REQUEST_COLUMNS = REQUEST_COLUMNS.filter(
+  column => column.key !== 'organization'
+);
 
 const ALL_EVENTS = t('All Events');
 const MAX_PER_PAGE = 10;
-const is24Hours = shouldUse24Hours();
+const EMPTY_VALUE = '—';
 
 const componentHasSelectUri = (issueLinkComponent: SentryAppSchemaIssueLink): boolean => {
   const hasSelectUri = (fields: any[]): boolean =>
@@ -65,10 +80,7 @@ const getEventTypes = memoize((app: SentryApp) => {
     ...(app.status === 'internal'
       ? []
       : ['installation.created', 'installation.deleted']),
-    ...(app.events.includes('error') ? ['error.created'] : []),
-    ...(app.events.includes('issue')
-      ? ['issue.created', 'issue.resolved', 'issue.ignored', 'issue.assigned']
-      : []),
+    ...granularWebhookEvents(app.webhookEvents),
     ...(app.isAlertable
       ? [
           'event_alert.triggered',
@@ -84,248 +96,185 @@ const getEventTypes = memoize((app: SentryApp) => {
   return events;
 });
 
-function ResponseCode({code}: {code: number}) {
-  let type: TagProps['type'] = 'error';
-  if (code <= 399 && code >= 300) {
-    type = 'warning';
-  } else if (code <= 299 && code >= 100) {
-    type = 'success';
-  }
-
-  return (
-    <Tags>
-      <StyledTag type={type}>{code === 0 ? 'timeout' : code}</StyledTag>
-    </Tags>
-  );
-}
-
-function TimestampLink({date, link}: {date: moment.MomentInput; link?: string}) {
-  return link ? (
-    <ExternalLink href={link}>
-      <DateTime date={date} />
-      <StyledIconOpen size="xs" />
-    </ExternalLink>
-  ) : (
-    <DateTime date={date} format={is24Hours ? 'MMM D, YYYY HH:mm:ss z' : 'll LTS z'} />
-  );
-}
-
 interface RequestLogProps {
   app: SentryApp;
 }
 
-function makeRequestLogQueryKey(
-  slug: string,
-  query: Record<string, string>
-): ApiQueryKey {
-  return [`/sentry-apps/${slug}/webhook-requests/`, {query}];
-}
-
-export default function RequestLog({app}: RequestLogProps) {
+export function RequestLog({app}: RequestLogProps) {
+  const organization = useOrganization();
   const [currentPage, setCurrentPage] = useState(0);
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [eventType, setEventType] = useState(ALL_EVENTS);
 
-  const {slug} = app;
-
-  const query: any = {};
-  if (eventType !== ALL_EVENTS) {
-    query.eventType = eventType;
-  }
-  if (errorsOnly) {
-    query.errorsOnly = true;
-  }
+  const {slug, status} = app;
+  const isInternal = status === 'internal';
+  const openDetails = useRequestLogDetailsDrawer({isInternal, organization});
 
   const {
     data: requests = [],
-    isLoading,
-    refetch,
-  } = useApiQuery<SentryAppWebhookRequest[]>(makeRequestLogQueryKey(slug, query), {
-    staleTime: Infinity,
-  });
+    isPending,
+    isError,
+  } = useQuery(
+    sentryAppWebhookRequestsApiOptions({
+      appSlug: slug,
+      eventType: eventType === ALL_EVENTS ? undefined : eventType,
+      errorsOnly: errorsOnly || undefined,
+    })
+  );
 
   const currentRequests = useMemo(
     () => requests.slice(currentPage * MAX_PER_PAGE, (currentPage + 1) * MAX_PER_PAGE),
     [currentPage, requests]
   );
 
-  const hasNextPage = useMemo(
-    () => (currentPage + 1) * MAX_PER_PAGE < requests.length,
-    [currentPage, requests]
-  );
+  const hasNextPage = (currentPage + 1) * MAX_PER_PAGE < requests.length;
+  const hasPrevPage = currentPage > 0;
 
-  const hasPrevPage = useMemo(() => currentPage > 0, [currentPage]);
+  const handleChangeEventType = (newEventType: string) => {
+    setEventType(newEventType);
+    setCurrentPage(0);
+  };
 
-  const handleChangeEventType = useCallback(
-    (newEventType: string) => {
-      setEventType(newEventType);
-      setCurrentPage(0);
-      refetch();
-    },
-    [refetch]
-  );
-
-  const handleChangeErrorsOnly = useCallback(() => {
+  const handleChangeErrorsOnly = () => {
     setErrorsOnly(!errorsOnly);
     setCurrentPage(0);
-    refetch();
-  }, [errorsOnly, refetch]);
-
-  const handleNextPage = useCallback(() => {
-    setCurrentPage(currentPage + 1);
-  }, [currentPage]);
-
-  const handlePrevPage = useCallback(() => {
-    setCurrentPage(currentPage - 1);
-  }, [currentPage]);
+  };
 
   return (
-    <Fragment>
-      <h5>{t('Request Log')}</h5>
+    <Stack gap="xl">
+      <Stack gap="md">
+        <Heading as="h5">{t('Request Log')}</Heading>
 
-      <div>
-        <p>
+        <Text>
           {t(
             'This log shows the status of any outgoing webhook requests from Sentry to your integration.'
           )}
-        </p>
+        </Text>
 
-        <RequestLogFilters>
+        <Flex align="center" gap="2xl">
           <CompactSelect
-            triggerLabel={eventType}
+            trigger={triggerProps => (
+              <OverlayTrigger.Button {...triggerProps}>{eventType}</OverlayTrigger.Button>
+            )}
             value={eventType}
-            options={getEventTypes(app).map(type => ({
-              value: type,
-              label: type,
-            }))}
+            options={getEventTypes(app).map(type => ({value: type, label: type}))}
             onChange={opt => handleChangeEventType(opt?.value)}
           />
 
-          <StyledErrorsOnlyButton onClick={handleChangeErrorsOnly}>
-            <ErrorsOnlyCheckbox>
-              <Checkbox checked={errorsOnly} onChange={() => {}} />
-              {t('Errors Only')}
-            </ErrorsOnlyCheckbox>
-          </StyledErrorsOnlyButton>
-        </RequestLogFilters>
-      </div>
+          <Flex as="label" align="center" gap="md" marginBottom="0">
+            <Text>{t('Errors Only')}</Text>
+            <Switch checked={errorsOnly} onChange={handleChangeErrorsOnly} />
+          </Flex>
+        </Flex>
+      </Stack>
 
-      <Panel>
-        <PanelHeader>
-          <TableLayout hasOrganization={app.status !== 'internal'}>
-            <div>{t('Time')}</div>
-            <div>{t('Status Code')}</div>
-            {app.status !== 'internal' && <div>{t('Organization')}</div>}
-            <div>{t('Event Type')}</div>
-            <div>{t('Webhook URL')}</div>
-          </TableLayout>
-        </PanelHeader>
+      {isError ? (
+        <LoadingError />
+      ) : (
+        <Table
+          columns={isInternal ? INTERNAL_REQUEST_COLUMNS : REQUEST_COLUMNS}
+          header={
+            <Table.HeaderRow>
+              <Table.HeaderCell>{t('Time')}</Table.HeaderCell>
+              <Table.HeaderCell>{t('Status Code')}</Table.HeaderCell>
+              {!isInternal && <Table.HeaderCell>{t('Organization')}</Table.HeaderCell>}
+              <Table.HeaderCell>{t('Event Type')}</Table.HeaderCell>
+              <Table.HeaderCell>{t('Subject Type')}</Table.HeaderCell>
+              <Table.HeaderCell>{t('Subject ID')}</Table.HeaderCell>
+              <Table.HeaderCell>{t('Duration')}</Table.HeaderCell>
+            </Table.HeaderRow>
+          }
+        >
+          {isPending && <Table.Loading />}
 
-        {isLoading ? (
-          <LoadingIndicator />
-        ) : (
-          <PanelBody>
-            {currentRequests.length > 0 ? (
-              currentRequests.map((request, idx) => (
-                <PanelItem key={idx} data-test-id="request-item">
-                  <TableLayout hasOrganization={app.status !== 'internal'}>
-                    <TimestampLink date={request.date} link={request.errorUrl} />
-                    <ResponseCode code={request.responseCode} />
-                    {app.status !== 'internal' && (
-                      <div>{request.organization ? request.organization.name : null}</div>
-                    )}
-                    <div>{request.eventType}</div>
-                    <OverflowBox>{request.webhookUrl}</OverflowBox>
-                  </TableLayout>
-                </PanelItem>
-              ))
-            ) : (
-              <EmptyMessage icon={<IconFlag size="xl" />}>
-                {t('No requests found in the last 30 days.')}
-              </EmptyMessage>
-            )}
-          </PanelBody>
-        )}
-      </Panel>
+          {!isPending && currentRequests.length === 0 && (
+            <Table.Empty>{t('No requests found in the last 30 days.')}</Table.Empty>
+          )}
 
-      <PaginationButtons>
-        <Button
-          icon={<IconChevron direction="left" />}
-          onClick={handlePrevPage}
-          disabled={!hasPrevPage}
-          aria-label={t('Previous page')}
-        />
-        <Button
-          icon={<IconChevron direction="right" />}
-          onClick={handleNextPage}
-          disabled={!hasNextPage}
-          aria-label={t('Next page')}
-        />
-      </PaginationButtons>
-    </Fragment>
+          {!isPending &&
+            currentRequests.map((request, idx) => (
+              <Table.Row
+                key={currentPage * MAX_PER_PAGE + idx}
+                data-test-id="request-item"
+              >
+                <Table.RowCell>
+                  <RowButton
+                    aria-label={t('View request details')}
+                    onClick={() => openDetails(request)}
+                  >
+                    <InteractionStateLayer />
+                    <Text>
+                      <DateTime
+                        date={request.date}
+                        year="always"
+                        precision="second"
+                        showTimezone
+                      />
+                    </Text>
+                  </RowButton>
+                </Table.RowCell>
+                <Table.RowCell>
+                  <ResponseCode code={request.responseCode} />
+                </Table.RowCell>
+                {!isInternal && (
+                  <Table.RowCell>
+                    <Text ellipsis>{request.organization?.name}</Text>
+                  </Table.RowCell>
+                )}
+                <Table.RowCell>
+                  <Text ellipsis>{request.eventType}</Text>
+                </Table.RowCell>
+                <Table.RowCell>
+                  <Text ellipsis>{getWebhookSubjectLabel(request.subjectType)}</Text>
+                </Table.RowCell>
+                <Table.RowCell>
+                  <WebhookSubject
+                    subjectType={request.subjectType}
+                    subjectId={request.subjectId}
+                    isInternal={isInternal}
+                    organization={organization}
+                    display="id"
+                  />
+                </Table.RowCell>
+                <Table.RowCell>
+                  {defined(request.durationMs) ? (
+                    <PerformanceDuration milliseconds={request.durationMs} abbreviation />
+                  ) : (
+                    <Text>{EMPTY_VALUE}</Text>
+                  )}
+                </Table.RowCell>
+              </Table.Row>
+            ))}
+        </Table>
+      )}
+
+      <Flex justify="end">
+        <ButtonBar>
+          <Button
+            icon={<IconChevron direction="left" />}
+            onClick={() => setCurrentPage(currentPage - 1)}
+            disabled={!hasPrevPage}
+            aria-label={t('Previous page')}
+          />
+          <Button
+            icon={<IconChevron direction="right" />}
+            onClick={() => setCurrentPage(currentPage + 1)}
+            disabled={!hasNextPage}
+            aria-label={t('Next page')}
+          />
+        </ButtonBar>
+      </Flex>
+    </Stack>
   );
 }
 
-const TableLayout = styled('div')<{hasOrganization: boolean}>`
-  display: grid;
-  grid-template-columns: 1fr 0.5fr ${p => (p.hasOrganization ? '1fr' : '')} 1fr 1fr;
-  grid-column-gap: ${space(1.5)};
-  width: 100%;
-  align-items: center;
-`;
+const RowButton = styled('button')`
+  ${Table.rowLinkStyle}
 
-const OverflowBox = styled('div')`
-  word-break: break-word;
-`;
-
-const PaginationButtons = styled('div')`
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-
-  > :first-child {
-    border-top-right-radius: 0;
-    border-bottom-right-radius: 0;
-  }
-
-  > :nth-child(2) {
-    margin-left: -1px;
-    border-top-left-radius: 0;
-    border-bottom-left-radius: 0;
-  }
-`;
-
-const RequestLogFilters = styled('div')`
-  display: flex;
-  align-items: center;
-  padding-bottom: ${space(1)};
-
-  > :first-child ${StyledButton} {
-    border-radius: ${p => p.theme.borderRadius} 0 0 ${p => p.theme.borderRadius};
-  }
-`;
-
-const ErrorsOnlyCheckbox = styled('div')`
-  display: flex;
-  gap: ${space(1)};
-  align-items: center;
-`;
-
-const StyledErrorsOnlyButton = styled(Button)`
-  margin-left: -1px;
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-`;
-
-const StyledIconOpen = styled(IconOpen)`
-  margin-left: 6px;
-  color: ${p => p.theme.subText};
-`;
-
-const Tags = styled('div')`
-  margin: -${space(0.5)};
-`;
-
-const StyledTag = styled(Tag)`
-  padding: ${space(0.5)};
+  background: none;
+  border: none;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  flex-grow: 1;
 `;

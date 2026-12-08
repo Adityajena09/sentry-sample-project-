@@ -1,44 +1,42 @@
+import {useState} from 'react';
+import {useQuery} from '@tanstack/react-query';
 import moment from 'moment-timezone';
 
-import {
-  addErrorMessage,
-  addLoadingMessage,
-  addSuccessMessage,
-  clearIndicators,
-} from 'sentry/actionCreators/indicator';
-import {openModal} from 'sentry/actionCreators/modal';
-import {Client} from 'sentry/api';
-import {OrganizationAvatar} from 'sentry/components/core/avatar/organizationAvatar';
-import DeprecatedAsyncComponent from 'sentry/components/deprecatedAsyncComponent';
-import UserBadge from 'sentry/components/idBadge/userBadge';
-import Link from 'sentry/components/links/link';
-import Truncate from 'sentry/components/truncate';
-import ConfigStore from 'sentry/stores/configStore';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
-import type {Organization} from 'sentry/types/organization';
-import {browserHistory} from 'sentry/utils/browserHistory';
+import {OrganizationAvatar} from '@sentry/scraps/avatar';
+import {DescriptionList} from '@sentry/scraps/descriptionList';
+import {Link} from '@sentry/scraps/link';
+import {useModal} from '@sentry/scraps/modal';
+import {Table} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
+import {toast} from '@sentry/scraps/toast';
 
-import CustomerName from 'admin/components/customerName';
-import DetailLabel from 'admin/components/detailLabel';
-import DetailList from 'admin/components/detailList';
-import DetailsContainer from 'admin/components/detailsContainer';
+import {Client} from 'sentry/api';
+import {UserBadge} from 'sentry/components/idBadge/userBadge';
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {ResultGrid} from 'sentry/components/resultGrid';
+import {Truncate} from 'sentry/components/truncate';
+import type {Organization} from 'sentry/types/organization';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {getLocalities} from 'sentry/utils/cells';
+import {useApi} from 'sentry/utils/useApi';
+import {useNavigate} from 'sentry/utils/useNavigate';
+import {useParams} from 'sentry/utils/useParams';
+
+import {CustomerName} from 'admin/components/customerName';
+import {DetailLabel} from 'admin/components/detailLabel';
+import {DetailsContainer} from 'admin/components/detailsContainer';
 import type {ActionItem} from 'admin/components/detailsPage';
-import DetailsPage from 'admin/components/detailsPage';
-import RelocationAbortModal from 'admin/components/relocationAbortModal';
-import RelocationBadge from 'admin/components/relocationBadge';
-import RelocationCancelModal from 'admin/components/relocationCancelModal';
-import RelocationPauseModal from 'admin/components/relocationPauseModal';
-import RelocationRetryModal from 'admin/components/relocationRetryModal';
-import RelocationUnpauseModal from 'admin/components/relocationUnpauseModal';
-import ResultGrid from 'admin/components/resultGrid';
+import {DetailsPage} from 'admin/components/detailsPage';
+import {RelocationAbortModal} from 'admin/components/relocationAbortModal';
+import {RelocationBadge} from 'admin/components/relocationBadge';
+import {RelocationCancelModal} from 'admin/components/relocationCancelModal';
+import {RelocationPauseModal} from 'admin/components/relocationPauseModal';
+import {RelocationRetryModal} from 'admin/components/relocationRetryModal';
+import {RelocationUnpauseModal} from 'admin/components/relocationUnpauseModal';
 import type {Relocation} from 'admin/types';
 import {RelocationSteps} from 'admin/types';
-import titleCase from 'getsentry/utils/titleCase';
-
-type Props = DeprecatedAsyncComponent['props'] &
-  RouteComponentProps<{regionName: string; relocationUuid: string}, unknown> & {
-    api: Client;
-  };
+import {titleCase} from 'getsentry/utils/titleCase';
 
 enum ArtifactsState {
   DISABLED = 0,
@@ -56,7 +54,7 @@ type RelocationArtifact = {
 };
 
 // A map of each expected relocation artifact to a user-legible description of what it is.
-const expectedRelocationArtifacts: Map<string, string> = new Map(
+const expectedRelocationArtifacts = new Map<string, string>(
   Object.entries({
     'conf/cloudbuild.yaml':
       'The execution script that Google CloudBuild will run when validating this relocation.',
@@ -110,13 +108,8 @@ const orderedRelocationArtifacts = [
   'out/colliding-users.tar',
 ];
 
-type State = DeprecatedAsyncComponent['state'] & {
-  artifactsState: ArtifactsState;
-  data: Relocation;
-};
-
 const getArtifactRow = (row: RelocationArtifact) => [
-  <td key="file">
+  <Table.RowCell key="file">
     <strong>
       <Link
         to={`/_admin/relocations/${row.regionName}/${row.relocation.uuid}/${row.path}/`}
@@ -124,36 +117,33 @@ const getArtifactRow = (row: RelocationArtifact) => [
         {row.path}
       </Link>
     </strong>
-  </td>,
-  <td key="size" style={{textAlign: 'center'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="size" justify="center">
     {row.sizeInKbs} KB
-  </td>,
-  <td key="description" style={{textAlign: 'left'}}>
-    {row.description}
-  </td>,
+  </Table.RowCell>,
+  <Table.RowCell key="description">{row.description}</Table.RowCell>,
 ];
 
 const getOrgRow = (row: Organization) => [
-  <td key="customer">
+  <Table.RowCell key="customer">
     <CustomerName>
-      <OrganizationAvatar size={36} organization={row as any} />
+      <OrganizationAvatar size={36} organization={row} />
       <div>
         <strong>
           <Link to={`/_admin/customers/${row.slug}/`}>{row.name}</Link>
         </strong>
-        <small> — {row.slug}</small>
+        <Text size="xs"> — {row.slug}</Text>
       </div>
     </CustomerName>
-  </td>,
-  <td key="joined" style={{textAlign: 'right'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="joined" direction="column" align="end" gap="xs">
     {moment(row.dateCreated).format('MMMM YYYY')}
-    <br />
-    <small>{moment(row.dateCreated).fromNow()}</small>
-  </td>,
+    <Text size="xs">{moment(row.dateCreated).fromNow()}</Text>
+  </Table.RowCell>,
 ];
 
 const getUserRow = (row: any) => [
-  <td key="user">
+  <Table.RowCell key="user" overflow="visible">
     <Link to={`/_admin/users/${row.id}/`}>
       <UserBadge
         hideEmail
@@ -161,71 +151,60 @@ const getUserRow = (row: any) => [
         displayName={<Truncate maxLength={40} value={row.name} />}
       />
     </Link>
-  </td>,
-  <td key="email" style={{textAlign: 'center'}}>
-    {row.username}
-    <br />
-    {row.username !== row.email && row.email}
-  </td>,
-  <td key="status" style={{textAlign: 'center'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="email" direction="column" gap="xs">
+    <Text>{row.username}</Text>
+    {row.username !== row.email && <Text>{row.email}</Text>}
+  </Table.RowCell>,
+  <Table.RowCell key="status" justify="center">
     {row.isActive ? 'Active' : 'Disabled'}
-  </td>,
-  <td key="joined" style={{textAlign: 'right'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="joined" justify="end">
     {moment(row.dateJoined).fromNow()}
-  </td>,
+  </Table.RowCell>,
 ];
 
-class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
-  getEndpoints(): ReturnType<DeprecatedAsyncComponent['getEndpoints']> {
-    const region = ConfigStore.get('regions').find(
-      (r: any) => r.name === this.props.params.regionName
-    );
-    return [
-      [
-        'data',
-        `/relocations/${this.props.params.relocationUuid}/`,
-        {
-          host: region ? region.url : '',
-        },
-      ],
-    ];
+export function RelocationDetails() {
+  const {openModal} = useModal();
+
+  const {regionName, relocationUuid} = useParams<{
+    regionName: string;
+    relocationUuid: string;
+  }>();
+  const [artifactsState, setArtifactsState] = useState(ArtifactsState.DISABLED);
+  const navigate = useNavigate();
+
+  const localities = getLocalities();
+  const locality = localities.find(l => l.name === regionName);
+  const regionClient = new Client({baseUrl: `${locality?.url || ''}/api/0`});
+  const regionApi = useApi({api: regionClient});
+
+  const {data, isPending, isError, refetch} = useQuery(
+    apiOptions.as<Relocation>()('/relocations/$relocationUuid/', {
+      path: {relocationUuid},
+      host: locality ? locality.url : '',
+      staleTime: 0,
+    })
+  );
+
+  if (isPending) {
+    return <LoadingIndicator />;
   }
 
-  componentDidMount() {
-    super.componentDidMount();
-
-    const region = ConfigStore.get('regions').find(
-      (r: any) => r.name === this.props.params.regionName
-    );
-    this.setState({
-      artifactsState: ArtifactsState.DISABLED,
-      region,
-    });
-    this.api = new Client({
-      baseUrl: `${region?.url || ''}/api/0`,
-    });
+  if (isError) {
+    return <LoadingError onRetry={refetch} />;
   }
 
-  onDataUpdate = (data: any) => {
-    this.setState({
-      data: {
-        ...data,
-        region: ConfigStore.get('regions').find(
-          (region: any) => region.name === this.props.params.regionName
-        ),
-      },
-    });
+  const relocationData = {
+    ...data,
+    region: localities.find(l => l.name === regionName) || {name: regionName, url: ''},
   };
 
-  onRequestSuccess = ({stateKey, data}: any) => {
-    if (stateKey === 'data') {
-      this.onDataUpdate(data);
-    }
+  const handleDataUpdate = () => {
+    refetch();
   };
 
-  renderActions() {
-    const data: Relocation = this.state.data;
-    const artifactsState: ArtifactsState = this.state.artifactsState;
+  const renderActions = () => {
     const actions: ActionItem[] = [];
 
     if (
@@ -234,28 +213,25 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
     ) {
       actions.push({
         key: 'artifacts',
-        name: `Show Artifacts`,
-        help: `Show all artifacts (files, findings, etc) associated with this relocation for further review. You may need special admin privileges to use this feature.`,
+        name: 'Show Artifacts',
+        help: 'Show all artifacts (files, findings, etc) associated with this relocation for further review. You may need special admin privileges to use this feature.',
         skipConfirmModal: true,
         onAction: () => {
-          if (this.state.artifactsState !== ArtifactsState.FETCHING) {
-            clearIndicators();
-            addLoadingMessage('Loading artifacts list...');
-            this.setState({
-              artifactsState: ArtifactsState.FETCHING,
-            });
-          }
+          // artifact state is either disabled or error
+          toast.dismiss();
+          toast.loading('Loading artifacts list...');
+          setArtifactsState(ArtifactsState.FETCHING);
         },
       });
     }
 
     // There are no actions for a relocation that has already succeeded.
-    if (data.status === 'SUCCESS') {
+    if (relocationData.status === 'SUCCESS') {
       return actions;
     }
 
     // Only one possible action for a failed relocation.
-    if (data.status === 'FAILURE') {
+    if (relocationData.status === 'FAILURE') {
       actions.push({
         key: 'retry',
         name: 'Retry',
@@ -265,10 +241,10 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
           openModal(deps => (
             <RelocationRetryModal
               {...deps}
-              relocation={data}
+              relocation={relocationData}
               onSuccess={(rawRelocation: Relocation) => {
-                browserHistory.push(
-                  `/_admin/relocations/${data.region.name}/${rawRelocation.uuid}/`
+                navigate(
+                  `/_admin/relocations/${relocationData.region.name}/${rawRelocation.uuid}/`
                 );
               }}
             />
@@ -279,7 +255,7 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
     }
 
     // In progress relocations may be paused, unless we are on the penultimate step.
-    if (data.status === 'IN_PROGRESS' && data.step !== 'NOTIFYING') {
+    if (relocationData.status === 'IN_PROGRESS' && relocationData.step !== 'NOTIFYING') {
       actions.push({
         key: 'pause',
         name: 'Schedule Pause',
@@ -289,9 +265,9 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
           openModal(deps => (
             <RelocationPauseModal
               {...deps}
-              relocation={data}
-              onSuccess={(rawRelocation: Relocation) => {
-                this.onDataUpdate(rawRelocation);
+              relocation={relocationData}
+              onSuccess={() => {
+                handleDataUpdate();
               }}
             />
           ));
@@ -301,8 +277,9 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
 
     // A paused relocation, or one that already has a pause scheduled, can be unpaused.
     const hasScheduledPause =
-      data.status === 'IN_PROGRESS' && data.scheduledPauseAtStep !== null;
-    if (data.status === 'PAUSE' || hasScheduledPause) {
+      relocationData.status === 'IN_PROGRESS' &&
+      relocationData.scheduledPauseAtStep !== null;
+    if (relocationData.status === 'PAUSE' || hasScheduledPause) {
       actions.push({
         key: 'unpause',
         name: 'Unpause',
@@ -312,9 +289,9 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
           openModal(deps => (
             <RelocationUnpauseModal
               {...deps}
-              relocation={data}
-              onSuccess={(rawRelocation: Relocation) => {
-                this.onDataUpdate(rawRelocation);
+              relocation={relocationData}
+              onSuccess={() => {
+                handleDataUpdate();
               }}
             />
           ));
@@ -323,7 +300,7 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
     }
 
     // Relocations may be cancelled, unless we are on the penultimate step.
-    if (data.step !== 'NOTIFYING') {
+    if (relocationData.step !== 'NOTIFYING') {
       actions.push({
         key: 'cancel',
         name: 'Schedule Cancellation',
@@ -333,9 +310,9 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
           openModal(deps => (
             <RelocationCancelModal
               {...deps}
-              relocation={data}
-              onSuccess={(rawRelocation: Relocation) => {
-                this.onDataUpdate(rawRelocation);
+              relocation={relocationData}
+              onSuccess={() => {
+                handleDataUpdate();
               }}
             />
           ));
@@ -352,9 +329,9 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
         openModal(deps => (
           <RelocationAbortModal
             {...deps}
-            relocation={data}
-            onSuccess={(rawRelocation: Relocation) => {
-              this.onDataUpdate(rawRelocation);
+            relocation={relocationData}
+            onSuccess={() => {
+              handleDataUpdate();
             }}
           />
         ));
@@ -362,110 +339,116 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
     });
 
     return actions;
-  }
+  };
 
-  renderOverview() {
-    const data: Relocation = this.state.data;
-    return (
-      <DetailsContainer>
-        <DetailList>
-          <DetailLabel title="Provenance">
-            <code>{data.provenance}</code>
-          </DetailLabel>
-          <DetailLabel title="Region">
-            <code>{this.props.params.regionName}</code>
-          </DetailLabel>
-          <DetailLabel title="Status">
-            <RelocationBadge data={data} />
-          </DetailLabel>
-          <DetailLabel title="Owner">
-            {data.owner ? (
-              <Link aria-label="Owner" to={`/_admin/users/${data.owner.id}/`}>
-                {data.owner.email}
-              </Link>
-            ) : (
-              <i>&lt;deleted&gt;</i>
-            )}
-          </DetailLabel>
-          <DetailLabel title="Creator">
-            {data.creator ? (
-              <Link aria-label="Creator" to={`/_admin/users/${data.creator.id}/`}>
-                {data.creator.email}
-              </Link>
-            ) : (
-              <i>&lt;deleted&gt;</i>
-            )}
-          </DetailLabel>
-        </DetailList>
-        <DetailList>
-          <DetailLabel title="Started">{moment(data.dateAdded).fromNow()}</DetailLabel>
-          <DetailLabel title="Updated">{moment(data.dateUpdated).fromNow()}</DetailLabel>
-          <DetailLabel title="Autopause">
-            {data.scheduledPauseAtStep ? `${titleCase(data.scheduledPauseAtStep)}` : '--'}
-          </DetailLabel>
-          <DetailLabel title="Owner Notified Of">
-            {data.latestNotified ? `${titleCase(data.latestNotified)}` : '--'}
-          </DetailLabel>
-          <DetailLabel title="Unclaimed Users Last Notified">
-            {data.latestUnclaimedEmailsSentAt
-              ? moment(data.latestUnclaimedEmailsSentAt).fromNow()
-              : '--'}
-          </DetailLabel>
-        </DetailList>
-      </DetailsContainer>
-    );
-  }
+  const overview = (
+    <DetailsContainer>
+      <DescriptionList gap="md">
+        <DetailLabel title="Provenance">
+          <code>{relocationData.provenance}</code>
+        </DetailLabel>
+        <DetailLabel title="Region">
+          <code>{regionName}</code>
+        </DetailLabel>
+        <DetailLabel title="Status">
+          <RelocationBadge data={relocationData} />
+        </DetailLabel>
+        <DetailLabel title="Owner">
+          {relocationData.owner ? (
+            <Link aria-label="Owner" to={`/_admin/users/${relocationData.owner.id}/`}>
+              {relocationData.owner.email}
+            </Link>
+          ) : (
+            <i>&lt;deleted&gt;</i>
+          )}
+        </DetailLabel>
+        <DetailLabel title="Creator">
+          {relocationData.creator ? (
+            <Link aria-label="Creator" to={`/_admin/users/${relocationData.creator.id}/`}>
+              {relocationData.creator.email}
+            </Link>
+          ) : (
+            <i>&lt;deleted&gt;</i>
+          )}
+        </DetailLabel>
+      </DescriptionList>
+      <DescriptionList gap="md">
+        <DetailLabel title="Started">
+          {moment(relocationData.dateAdded).fromNow()}
+        </DetailLabel>
+        <DetailLabel title="Updated">
+          {moment(relocationData.dateUpdated).fromNow()}
+        </DetailLabel>
+        <DetailLabel title="Autopause">
+          {relocationData.scheduledPauseAtStep
+            ? titleCase(relocationData.scheduledPauseAtStep)
+            : '--'}
+        </DetailLabel>
+        <DetailLabel title="Owner Notified Of">
+          {relocationData.latestNotified
+            ? titleCase(relocationData.latestNotified)
+            : '--'}
+        </DetailLabel>
+        <DetailLabel title="Unclaimed Users Last Notified">
+          {relocationData.latestUnclaimedEmailsSentAt
+            ? moment(relocationData.latestUnclaimedEmailsSentAt).fromNow()
+            : '--'}
+        </DetailLabel>
+      </DescriptionList>
+    </DetailsContainer>
+  );
 
-  renderSummary() {
-    const data: Relocation = this.state.data;
-    const current_step = RelocationSteps[data.step];
-    const steps: React.ReactElement[] = [];
-    Object.keys(RelocationSteps)
-      .filter(step => Number.isNaN(Number(step)))
-      .reduce((acc, step, key) => {
-        if (acc.length > 0) {
-          acc.push();
-        }
+  const current_step = RelocationSteps[relocationData.step];
+  const steps: React.ReactElement[] = [];
+  Object.keys(RelocationSteps)
+    .filter(step => Number.isNaN(Number(step)))
+    .reduce((acc, step, key) => {
+      if (acc.length > 0) {
+        acc.push();
+      }
 
-        let text = <span>{`${key + 1}: ${titleCase(step)}`}</span>;
-        // @ts-expect-error TS(7015): Element implicitly has an 'any' type because index... Remove this comment to see the full error message
-        if (RelocationSteps[step] === current_step) {
-          text = <b>{text}</b>;
-        }
-        if (step === data.scheduledPauseAtStep || data.status === 'PAUSE') {
-          text = <i>{text}</i>;
-        }
+      let text = <span>{`${key + 1}: ${titleCase(step)}`}</span>;
+      if (RelocationSteps[step as keyof typeof RelocationSteps] === current_step) {
+        text = <b>{text}</b>;
+      }
+      if (
+        step === relocationData.scheduledPauseAtStep ||
+        relocationData.status === 'PAUSE'
+      ) {
+        text = <i>{text}</i>;
+      }
 
-        acc.push(
-          <span key={`${step}`}>
-            {acc.length > 0 ? <span> | </span> : null}
-            {text}
-          </span>
-        );
-        return acc;
-      }, steps);
+      acc.push(
+        <span key={step}>
+          {acc.length > 0 ? <span> | </span> : null}
+          {text}
+        </span>
+      );
+      return acc;
+    }, steps);
 
-    return (
-      <DetailList>
-        <DetailLabel title="Progress">{steps}</DetailLabel>
-        <DetailLabel title="Requested Slugs">{data.wantOrgSlugs.join(', ')}</DetailLabel>
-        {data.wantUsernames ? (
-          <DetailLabel title="Requested Usernames">
-            {data.wantUsernames.join(', ')}
-          </DetailLabel>
-        ) : null}
-        {data.failureReason ? (
-          <DetailLabel title="Notes">{data.failureReason}</DetailLabel>
-        ) : null}
-      </DetailList>
-    );
-  }
+  const summary = (
+    <DescriptionList gap="md">
+      <DetailLabel title="Progress">{steps}</DetailLabel>
+      <DetailLabel title="Requested Slugs">
+        {relocationData.wantOrgSlugs.join(', ')}
+      </DetailLabel>
+      {relocationData.wantUsernames ? (
+        <DetailLabel title="Requested Usernames">
+          {relocationData.wantUsernames.join(', ')}
+        </DetailLabel>
+      ) : null}
+      {relocationData.failureReason ? (
+        <DetailLabel title="Notes">{relocationData.failureReason}</DetailLabel>
+      ) : null}
+    </DescriptionList>
+  );
 
-  renderArtifactsSection() {
-    if (this.state.artifactsState === ArtifactsState.DISABLED) {
+  const renderArtifactsSection = () => {
+    if (artifactsState === ArtifactsState.DISABLED) {
       return null;
     }
-    if (this.state.artifactsState === ArtifactsState.ERROR) {
+    if (artifactsState === ArtifactsState.ERROR) {
       return {
         noPanel: false,
         content: (
@@ -484,20 +467,13 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
           key="artifacts"
           inPanel
           panelTitle="Relocation Artifacts"
-          path={`/_admin/relocations/${this.state.data.uuid}/`}
-          api={this.api}
-          endpoint={`/relocations/${this.state.data.uuid}/artifacts/`}
-          method="GET"
+          path={`/_admin/relocations/${relocationData.uuid}/`}
+          api={regionApi}
+          endpoint={`/relocations/${relocationData.uuid}/artifacts/`}
           columns={[
-            <th key="file" style={{width: 240}}>
-              File
-            </th>,
-            <th key="size" style={{width: 100, textAlign: 'center'}}>
-              Size
-            </th>,
-            <th key="description" style={{textAlign: 'left'}}>
-              Description
-            </th>,
+            {key: 'file', label: 'File', width: 240},
+            {key: 'size', label: 'Size', width: 100, align: 'center'},
+            {key: 'description', label: 'Description'},
           ]}
           hasPagination={false}
           columnsForRow={getArtifactRow}
@@ -506,8 +482,8 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
               response.files
                 .map((metadata: any) => {
                   return {
-                    regionName: this.props.params.regionName,
-                    relocation: this.state.data,
+                    regionName,
+                    relocation: relocationData,
                     path: metadata.path,
                     description: expectedRelocationArtifacts.get(metadata.path) || '',
                     sizeInKbs: metadata.bytes / 1000,
@@ -522,17 +498,21 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
               });
           }}
           onLoad={() => {
-            this.setState({artifactsState: ArtifactsState.FETCHED});
-            addSuccessMessage('Artifacts list loaded.');
+            setArtifactsState(ArtifactsState.FETCHED);
+            toast.success('Artifacts list loaded.');
           }}
           onError={res => {
-            this.setState({artifactsState: ArtifactsState.ERROR});
+            setArtifactsState(ArtifactsState.ERROR);
             if (res.status === 401 || res.status === 403) {
-              addErrorMessage(res.responseJSON.detail);
+              toast.error(
+                typeof res.responseJSON?.detail === 'string'
+                  ? res.responseJSON.detail
+                  : 'Unable to load artifacts.'
+              );
             } else if (res.status === 404) {
-              addErrorMessage('Artifacts not found!');
+              toast.error('Artifacts not found!');
             } else {
-              addErrorMessage(
+              toast.error(
                 `Unexpected error condition: ${res.status}(${res.responseText}).`
               );
             }
@@ -540,96 +520,83 @@ class RelocationDetails extends DeprecatedAsyncComponent<Props, State> {
         />
       ),
     };
-  }
+  };
 
-  renderImportedOrgs(importedOrgIds: number[]) {
-    return (
-      <ResultGrid
-        key="orgs"
-        inPanel
-        panelTitle="Relocated Customers"
-        path={`/_admin/relocations/${this.state.data.uuid}/`}
-        api={this.api}
-        endpoint="/customers/"
-        method="GET"
-        columns={[
-          <th key="customer">Customer</th>,
-          <th key="joined" style={{width: 150, textAlign: 'right'}}>
-            Joined
-          </th>,
-        ]}
-        columnsForRow={getOrgRow}
-        defaultParams={{query: importedOrgIds.map(id => `id:${id.toString()}`).join(' ')}}
-      />
-    );
-  }
+  const sections = [
+    {noPanel: false, content: overview},
+    {noPanel: false, content: summary},
+  ];
 
-  renderImportedUsers(importedUserIds: number[]) {
-    return (
-      <ResultGrid
-        key="users"
-        inPanel
-        panelTitle="Relocated Users"
-        path={`/_admin/relocations/${this.state.data.uuid}/`}
-        endpoint="/users/"
-        method="GET"
-        columns={[
-          <th key="user">User</th>,
-          <th key="email" style={{width: 100, textAlign: 'center'}}>
-            Email
-          </th>,
-          <th key="status" style={{width: 100, textAlign: 'center'}}>
-            Status
-          </th>,
-          <th key="joined" style={{width: 200, textAlign: 'right'}}>
-            Joined
-          </th>,
-        ]}
-        columnsForRow={getUserRow}
-        defaultParams={{
-          query: importedUserIds.map(id => `id:${id.toString()}`).join(' '),
-        }}
-      />
-    );
-  }
+  // If we are not sufficiently far along in the relocation step-wise, ignore this bit.
+  const stepValue = RelocationSteps[relocationData.step]
+    ? Number(RelocationSteps[relocationData.step].valueOf())
+    : 0;
 
-  renderBody() {
-    const data: Relocation = this.state.data;
-    const sections = [
-      {noPanel: false, content: this.renderOverview()},
-      {noPanel: false, content: this.renderSummary()},
-    ];
-
-    // If we are not sufficiently far along in the relocation step-wise, ignore this bit.
-    if (RelocationSteps[data.step].valueOf() >= 5) {
-      if (data.importedOrgIds) {
-        sections.push({
-          noPanel: true,
-          content: this.renderImportedOrgs(data.importedOrgIds),
-        });
-      }
-      if (data.importedUserIds) {
-        sections.push({
-          noPanel: true,
-          content: this.renderImportedUsers(data.importedUserIds),
-        });
-      }
+  if (stepValue >= 5) {
+    if (relocationData.importedOrgIds) {
+      sections.push({
+        noPanel: true,
+        content: (
+          <ResultGrid
+            key="orgs"
+            inPanel
+            panelTitle="Relocated Customers"
+            path={`/_admin/relocations/${relocationData.uuid}/`}
+            api={regionApi}
+            endpoint={`/_admin/cells/${regionName}/customers/`}
+            columns={[
+              {key: 'customer', label: 'Customer'},
+              {key: 'joined', label: 'Joined', width: 150, align: 'right'},
+            ]}
+            columnsForRow={getOrgRow}
+            defaultParams={{
+              query: relocationData.importedOrgIds
+                .map(id => `id:${id.toString()}`)
+                .join(' '),
+            }}
+          />
+        ),
+      });
     }
-
-    const maybeArtifactsSection = this.renderArtifactsSection();
-    if (maybeArtifactsSection) {
-      sections.push(maybeArtifactsSection);
+    if (relocationData.importedUserIds) {
+      sections.push({
+        noPanel: true,
+        content: (
+          <ResultGrid
+            key="users"
+            inPanel
+            panelTitle="Relocated Users"
+            path={`/_admin/relocations/${relocationData.uuid}/`}
+            endpoint="/users/"
+            columns={[
+              {key: 'user', label: 'User'},
+              {key: 'email', label: 'Email', width: 100, align: 'center'},
+              {key: 'status', label: 'Status', width: 100, align: 'center'},
+              {key: 'joined', label: 'Joined', width: 200, align: 'right'},
+            ]}
+            columnsForRow={getUserRow}
+            defaultParams={{
+              query: relocationData.importedUserIds
+                .map(id => `id:${id.toString()}`)
+                .join(' '),
+            }}
+          />
+        ),
+      });
     }
-
-    return (
-      <DetailsPage
-        rootName="Relocation"
-        name={data.uuid}
-        actions={this.renderActions()}
-        sections={sections}
-      />
-    );
   }
+
+  const maybeArtifactsSection = renderArtifactsSection();
+  if (maybeArtifactsSection) {
+    sections.push(maybeArtifactsSection);
+  }
+
+  return (
+    <DetailsPage
+      rootName="Relocation"
+      name={relocationData.uuid}
+      actions={renderActions()}
+      sections={sections}
+    />
+  );
 }
-
-export default RelocationDetails;

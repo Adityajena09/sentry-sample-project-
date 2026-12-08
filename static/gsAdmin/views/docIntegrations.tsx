@@ -1,50 +1,49 @@
-import styled from '@emotion/styled';
+import {DocIntegrationAvatar} from '@sentry/scraps/avatar';
+import {Tag} from '@sentry/scraps/badge';
+import {Button} from '@sentry/scraps/button';
+import {Flex} from '@sentry/scraps/layout';
+import {Link} from '@sentry/scraps/link';
+import {useModal} from '@sentry/scraps/modal';
+import {Table} from '@sentry/scraps/table';
 
-import {openModal} from 'sentry/actionCreators/modal';
-import {DocIntegrationAvatar} from 'sentry/components/core/avatar/docIntegrationAvatar';
-import {Tag} from 'sentry/components/core/badge/tag';
-import {Button} from 'sentry/components/core/button';
-import Link from 'sentry/components/links/link';
-import {space} from 'sentry/styles/space';
+import {ResultGrid} from 'sentry/components/resultGrid';
 import type {DocIntegration} from 'sentry/types/integrations';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
 
-import DocIntegrationModal from 'admin/components/docIntegrationModal';
-import PageHeader from 'admin/components/pageHeader';
-import ResultGrid from 'admin/components/resultGrid';
-
-type Props = RouteComponentProps<unknown, unknown>;
+import {DocIntegrationModal} from 'admin/components/docIntegrationModal';
+import {PageHeader} from 'admin/components/pageHeader';
 
 const getRow = (doc: DocIntegration) => [
-  <td key="name" style={{textAlign: 'left'}}>
-    <IntegrationName>
+  <Table.RowCell key="name">
+    <Flex align="center" gap="md">
       <DocIntegrationAvatar size={16} docIntegration={doc} />
       <strong>
         <Link to={`/_admin/doc-integrations/${doc.slug}/`}>{doc.name}</Link>
       </strong>
-    </IntegrationName>
-  </td>,
+    </Flex>
+  </Table.RowCell>,
 
-  <td key="author" style={{textAlign: 'center'}}>
+  <Table.RowCell key="author" justify="center">
     {doc.author}
-  </td>,
-  <td key="popularity" style={{textAlign: 'center'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="popularity" justify="center">
     {doc.popularity}
-  </td>,
-  <td key="status" style={{textAlign: 'right'}}>
-    <Tag type={doc.isDraft === true ? 'warning' : 'success'}>
-      {doc.isDraft === false ? 'published' : 'draft'}
+  </Table.RowCell>,
+  <Table.RowCell key="status" justify="end">
+    <Tag variant={doc.isDraft ? 'warning' : 'success'}>
+      {doc.isDraft ? 'draft' : 'published'}
     </Tag>
-  </td>,
+  </Table.RowCell>,
 ];
 
-function DocIntegrations(props: Props) {
+export function DocIntegrations() {
+  const {openModal} = useModal();
+
   return (
     <div>
       <PageHeader title="Document Integrations">
         <Button
           onClick={() => openModal(deps => <DocIntegrationModal {...deps} />)}
-          priority="primary"
+          variant="primary"
           size="sm"
         >
           Create Doc Integration
@@ -55,32 +54,14 @@ function DocIntegrations(props: Props) {
         inPanel
         path="/_admin/doc-integrations/"
         endpoint="/doc-integrations/"
-        method="GET"
         columns={[
-          <th key="name" style={{width: 150, textAlign: 'left'}}>
-            Author
-          </th>,
-          <th key="author" style={{width: 150, textAlign: 'center'}}>
-            Author
-          </th>,
-          <th key="popularity" style={{width: 150, textAlign: 'center'}}>
-            Popularity ⭐
-          </th>,
-          <th key="status" style={{width: 150, textAlign: 'right'}}>
-            Status
-          </th>,
+          {key: 'name', label: 'Name', width: 150},
+          {key: 'author', label: 'Author', width: 150, align: 'center'},
+          {key: 'popularity', label: 'Popularity ⭐', width: 150, align: 'center'},
+          {key: 'status', label: 'Status', width: 150, align: 'right'},
         ]}
         columnsForRow={getRow}
-        {...props}
       />
     </div>
   );
 }
-
-const IntegrationName = styled('div')`
-  display: flex;
-  align-items: center;
-  gap: ${space(1)};
-`;
-
-export default DocIntegrations;

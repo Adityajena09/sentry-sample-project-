@@ -1,3 +1,4 @@
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -5,30 +6,40 @@ from rest_framework import serializers
 from rest_framework.exceptions import ErrorDetail, ValidationError
 
 from sentry import audit_log
-from sentry.incidents.endpoints.validators import NumericComparisonConditionValidator
-from sentry.incidents.grouptype import MetricAlertFire
-from sentry.incidents.metric_alert_detector import MetricAlertsDetectorValidator
+from sentry.auth.services.auth import AuthenticatedToken
+from sentry.constants import ObjectStatus
+from sentry.deletions.models.scheduleddeletion import CellScheduledDeletion
+from sentry.incidents.grouptype import MetricIssue
+from sentry.incidents.metric_issue_detector import MetricIssueDetectorValidator
 from sentry.incidents.models.alert_rule import AlertRuleDetectionType
 from sentry.issues import grouptype
-from sentry.issues.grouptype import GroupCategory, GroupType
+from sentry.issues.grouptype import GroupTypeRegistry
+from sentry.models.orgauthtoken import OrgAuthToken
 from sentry.snuba.models import QuerySubscriptionDataSourceHandler
 from sentry.testutils.cases import TestCase
+from sentry.testutils.silo import assume_test_silo_mode_of
 from sentry.workflow_engine.endpoints.validators.base import (
     BaseDataConditionGroupValidator,
     BaseDataSourceValidator,
     BaseDetectorTypeValidator,
     DataSourceCreator,
 )
+from sentry.workflow_engine.endpoints.validators.base.data_condition import (
+    BaseDataConditionValidator,
+)
 from sentry.workflow_engine.models import DataCondition, DataConditionGroup, DataSource
 from sentry.workflow_engine.models.data_condition import Condition
 from sentry.workflow_engine.models.detector import Detector
-from sentry.workflow_engine.registry import data_source_type_registry
-from sentry.workflow_engine.types import DetectorPriorityLevel
+from sentry.workflow_engine.registry import (
+    data_source_type_registry,
+    detector_settings_registry,
+)
+from sentry.workflow_engine.types import DetectorPriorityLevel, DetectorSettings, DetectorType
 from tests.sentry.workflow_engine.test_base import MockModel
 
 
 class BaseValidatorTest(TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.data_condition_group = self.create_data_condition_group(
             organization_id=self.organization.id,
@@ -37,7 +48,7 @@ class BaseValidatorTest(TestCase):
 
 
 class TestDataSourceCreator(TestCase):
-    def test_create_calls_once(self):
+    def test_create_calls_once(self) -> None:
         mock_instance = MockModel()
         mock_fn = mock.Mock(return_value=mock_instance)
         creator = DataSourceCreator(create_fn=mock_fn)
@@ -63,12 +74,12 @@ class MockDataSourceValidator(BaseDataSourceValidator[MockModel]):
             "field2",
         ]
 
-    def create_source(self, validated_data) -> MockModel:
+    def create_source(self, validated_data: Any) -> MockModel:
         return MockModel.objects.create()
 
 
 class TestBaseDataSourceValidator(TestCase):
-    def test_validate_adds_creator_and_type(self):
+    def test_validate_adds_creator_and_type(self) -> None:
         validator = MockDataSourceValidator(
             data={
                 "field1": "test",
@@ -83,84 +94,103 @@ class TestBaseDataSourceValidator(TestCase):
         )
 
 
-# TODO - @saponifi3d - Refactor to use the base condition vaildator
-class MockDataConditionValidator(NumericComparisonConditionValidator):
-    supported_conditions = frozenset([Condition.GREATER_OR_EQUAL, Condition.LESS_OR_EQUAL])
-    supported_condition_results = frozenset([DetectorPriorityLevel.HIGH, DetectorPriorityLevel.LOW])
+class MockDataConditionValidator(BaseDataConditionValidator):
+    pass
 
 
 class MockConditionGroupValidator(BaseDataConditionGroupValidator):
-    conditions = MockDataConditionValidator(many=True)
+    conditions = serializers.ListField(required=True)
+
+    def validate_conditions(self, value: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for condition in value:
+            MockDataConditionValidator(data=condition).is_valid(raise_exception=True)
+
+        return value
 
 
 class MockDetectorValidator(BaseDetectorTypeValidator):
-    data_source = MockDataSourceValidator()
+    data_sources = serializers.ListField(child=MockDataSourceValidator(), required=True)
     condition_group = MockConditionGroupValidator()
 
 
-# TODO - see if we can refactor and mock the grouptype / grouptype.registry
-class TestBaseGroupTypeDetectorValidator(BaseValidatorTest):
-    def setUp(self):
+class TestBaseDetectorTypeValidator(BaseValidatorTest):
+    def setUp(self) -> None:
         super().setUp()
         self.project = self.create_project()
-
         self.validator_class = BaseDetectorTypeValidator
+        self.registry_patcher = mock.patch(
+            "sentry.issues.grouptype.registry", new=GroupTypeRegistry()
+        )
+        self.registry_patcher.__enter__()
 
-    def test_validate_detector_type_valid(self):
-        with mock.patch.object(grouptype.registry, "get_by_slug") as mock_get_by_slug:
-            mock_get_by_slug.return_value = GroupType(
-                type_id=1,
-                slug="test_type",
-                description="no handler",
-                category=GroupCategory.METRIC_ALERT.value,
-                detector_validator=MetricAlertsDetectorValidator,
-            )
-            validator = self.validator_class()
-            result = validator.validate_detector_type("test_type")
-            assert result == mock_get_by_slug.return_value
+        self.detector_settings_patcher = mock.patch.dict(
+            detector_settings_registry.registrations,
+            {DetectorType.ERROR: detector_settings_registry.get(DetectorType.ERROR)},
+            clear=True,
+        )
+        self.detector_settings_patcher.__enter__()
 
-    def test_validate_detector_type_unknown(self):
-        with mock.patch.object(grouptype.registry, "get_by_slug", return_value=None):
-            validator = self.validator_class()
-            with pytest.raises(
-                ValidationError,
-                match="[ErrorDetail(string='Unknown detector type', code='invalid')]",
-            ):
-                validator.validate_detector_type("unknown_type")
+    def tearDown(self) -> None:
+        super().tearDown()
+        self.detector_settings_patcher.__exit__(None, None, None)
+        self.registry_patcher.__exit__(None, None, None)
 
-    def test_validate_detector_type_incompatible(self):
-        with mock.patch.object(grouptype.registry, "get_by_slug") as mock_get_by_slug:
-            mock_get_by_slug.return_value = GroupType(
-                type_id=1,
-                slug="test_type",
-                description="no handler",
-                category=GroupCategory.METRIC_ALERT.value,
-                detector_validator=None,
-            )
-            validator = self.validator_class()
-            with pytest.raises(
-                ValidationError,
-                match="[ErrorDetail(string='Detector type not compatible with detectors', code='invalid')]",
-            ):
-                validator.validate_detector_type("test_type")
+    def test_validate_type_valid(self) -> None:
+        @detector_settings_registry.register(DetectorType.METRIC_ISSUE)
+        class TestDetectorSettings(DetectorSettings):
+            validator = MetricIssueDetectorValidator
+
+        assert grouptype.registry.get_by_slug(DetectorType.METRIC_ISSUE) is None
+        validator = self.validator_class()
+        assert validator.validate_type("metric_issue") is DetectorType.METRIC_ISSUE
+
+    def test_validate_type_unknown(self) -> None:
+        validator = self.validator_class(context={"organization": self.project.organization})
+        with pytest.raises(
+            ValidationError,
+            match="Unknown detector type 'unknown_type'. Must be one of: error",
+        ):
+            validator.validate_type("unknown_type")
+
+    def test_validate_type_incompatible(self) -> None:
+        detector_settings_registry.register(DetectorType.ISSUE_STREAM)(DetectorSettings)
+        validator = self.validator_class()
+        with pytest.raises(ValidationError, match="Detector type not compatible with detectors"):
+            validator.validate_type(DetectorType.ISSUE_STREAM)
+
+    def test_validate_type_matches_instance(self) -> None:
+        validator = self.validator_class(instance=Detector(type=DetectorType.ERROR))
+        assert validator.validate_type("error") is DetectorType.ERROR
+
+    def test_validate_type_rejects_change_on_update(self) -> None:
+        @detector_settings_registry.register(DetectorType.METRIC_ISSUE)
+        class TestDetectorSettings(DetectorSettings):
+            validator = MetricIssueDetectorValidator
+
+        validator = self.validator_class(instance=Detector(type=DetectorType.ERROR))
+        with pytest.raises(ValidationError, match="The type of a monitor cannot be changed."):
+            validator.validate_type("metric_issue")
 
 
+# TODO - Move these tests into a base detector test file
 class DetectorValidatorTest(BaseValidatorTest):
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.project = self.create_project()
         self.context = {
             "organization": self.project.organization,
             "project": self.project,
-            "request": self.make_request(),
+            "request": self.make_request(user=self.user),
         }
         self.valid_data = {
             "name": "Test Detector",
-            "detectorType": MetricAlertFire.slug,
-            "dataSource": {
-                "field1": "test",
-                "field2": 123,
-            },
+            "type": MetricIssue.slug,
+            "dataSources": [
+                {
+                    "field1": "test",
+                    "field2": 123,
+                }
+            ],
             "conditionGroup": {
                 "id": self.data_condition_group.id,
                 "organizationId": self.organization.id,
@@ -174,15 +204,34 @@ class DetectorValidatorTest(BaseValidatorTest):
                     }
                 ],
             },
-            "config": {
-                "threshold_period": 1,
-                "detection_type": AlertRuleDetectionType.STATIC.value,
-            },
+            "config": {"detection_type": AlertRuleDetectionType.STATIC.value},
         }
+
+    @mock.patch("sentry.workflow_engine.endpoints.validators.base.detector.create_audit_entry")
+    def test_create_with_org_auth_token(self, mock_audit: mock.MagicMock) -> None:
+        with assume_test_silo_mode_of(OrgAuthToken):
+            token = self.create_org_auth_token(
+                name="ci token",
+                token_hashed="abc123",
+                organization_id=self.project.organization_id,
+                scope_list=["org:ci"],
+            )
+        context = {
+            **self.context,
+            "request": self.make_request(auth=AuthenticatedToken.from_token(token)),
+        }
+        validator = MockDetectorValidator(data=self.valid_data, context=context)
+        assert validator.is_valid(), validator.errors
+        detector = validator.save()
+
+        detector = Detector.objects.get(id=detector.id)
+        assert detector.created_by_id is None
+        assert detector.created_by_service_account_id is None
+        assert detector.created_by_org_auth_token_id == token.id
 
     # TODO - Refactor into multiple tests - basically where there are comment blocks
     @mock.patch("sentry.workflow_engine.endpoints.validators.base.detector.create_audit_entry")
-    def test_create_with_mock_validator(self, mock_audit):
+    def test_create_with_mock_validator(self, mock_audit: mock.MagicMock) -> None:
         validator = MockDetectorValidator(data=self.valid_data, context=self.context)
         assert validator.is_valid(), validator.errors
         detector = validator.save()
@@ -190,8 +239,9 @@ class DetectorValidatorTest(BaseValidatorTest):
         # Verify detector in DB
         detector = Detector.objects.get(id=detector.id)
         assert detector.name == "Test Detector"
-        assert detector.type == MetricAlertFire.slug
+        assert detector.type == MetricIssue.slug
         assert detector.project_id == self.project.id
+        assert detector.created_by_id == self.user.id
 
         # Verify data source in DB
         data_source = DataSource.objects.get(detector=detector)
@@ -221,20 +271,89 @@ class DetectorValidatorTest(BaseValidatorTest):
             data=detector.get_audit_log_data(),
         )
 
-    def test_validate_detector_type_unknown(self):
-        validator = MockDetectorValidator(data={**self.valid_data, "detectorType": "unknown_type"})
+    def test_validate_invalid_condition_result__invalid_int(self) -> None:
+        invalid_condition_group = {
+            "id": self.data_condition_group.id,
+            "organizationId": self.organization.id,
+            "logicType": self.data_condition_group.logic_type,
+            "conditions": [
+                {
+                    "type": Condition.GREATER_OR_EQUAL,
+                    "comparison": 100,
+                    "condition_result": 1,
+                    "conditionGroupId": self.data_condition_group.id,
+                }
+            ],
+        }
+        validator = MockDetectorValidator(
+            data={
+                **self.valid_data,
+                "conditionGroup": invalid_condition_group,
+                "type": "uptime_domain_failure",
+            }
+        )
         assert not validator.is_valid()
-        assert validator.errors.get("detectorType") == [
-            ErrorDetail(string="Unknown detector type", code="invalid")
+        assert validator.errors.get("conditionGroup") == [
+            ErrorDetail(string="Invalid detector priority level: 1", code="invalid")
         ], validator.errors
 
-    def test_validate_detector_type_incompatible(self):
-        with mock.patch("sentry.issues.grouptype.registry.get_by_slug") as mock_get:
-            mock_get.return_value = mock.Mock(detector_validator=None)
-            validator = MockDetectorValidator(
-                data={**self.valid_data, "detectorType": "incompatible_type"}
+    def test_validate_invalid_condition_result__invalid_type(self) -> None:
+        invalid_condition_group = {
+            "id": self.data_condition_group.id,
+            "organizationId": self.organization.id,
+            "logicType": self.data_condition_group.logic_type,
+            "conditions": [
+                {
+                    "type": Condition.GREATER_OR_EQUAL,
+                    "comparison": 100,
+                    "condition_result": "high",
+                    "conditionGroupId": self.data_condition_group.id,
+                }
+            ],
+        }
+        validator = MockDetectorValidator(
+            data={
+                **self.valid_data,
+                "conditionGroup": invalid_condition_group,
+                "type": "uptime_domain_failure",
+            }
+        )
+        assert not validator.is_valid()
+        assert validator.errors.get("conditionGroup") == [
+            ErrorDetail(
+                string="condition_result must be an integer corresponding to a valid detector priority level",
+                code="invalid",
             )
-            assert not validator.is_valid()
-            assert validator.errors.get("detectorType") == [
-                ErrorDetail(string="Detector type not compatible with detectors", code="invalid")
-            ]
+        ], validator.errors
+
+    def test_validate_type_unknown(self) -> None:
+        validator = MockDetectorValidator(data={**self.valid_data, "type": "unknown_type"})
+        assert not validator.is_valid()
+        assert validator.errors.get("type") == [
+            ErrorDetail(string="Unknown detector type 'unknown_type'", code="invalid")
+        ], validator.errors
+
+    def test_validate_type_incompatible(self) -> None:
+        validator = MockDetectorValidator(
+            data={**self.valid_data, "type": DetectorType.ISSUE_STREAM}
+        )
+        assert not validator.is_valid()
+        assert validator.errors.get("type") == [
+            ErrorDetail(string="Detector type not compatible with detectors", code="invalid")
+        ]
+
+    def test_delete(self) -> None:
+        """Test that delete() schedules the detector for deletion"""
+        validator = MockDetectorValidator(data=self.valid_data, context=self.context)
+        assert validator.is_valid()
+        detector = validator.save()
+
+        delete_validator = MockDetectorValidator(instance=detector, data={}, context=self.context)
+        delete_validator.delete()
+
+        assert CellScheduledDeletion.objects.filter(
+            model_name="Detector", object_id=detector.id
+        ).exists()
+
+        detector.refresh_from_db()
+        assert detector.status == ObjectStatus.PENDING_DELETION

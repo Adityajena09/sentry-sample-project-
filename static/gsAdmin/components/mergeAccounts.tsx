@@ -1,132 +1,122 @@
-import {Fragment} from 'react';
+import {queryOptions, useMutation, useQuery} from '@tanstack/react-query';
+import {z} from 'zod';
 
-import type {ModalRenderProps} from 'sentry/actionCreators/modal';
-import {Alert} from 'sentry/components/core/alert';
-import {Button} from 'sentry/components/core/button';
-import DeprecatedAsyncComponent from 'sentry/components/deprecatedAsyncComponent';
-import TextField from 'sentry/components/forms/fields/textField';
-import type {FormProps} from 'sentry/components/forms/form';
-import Form from 'sentry/components/forms/form';
-import IndicatorStore from 'sentry/stores/indicatorStore';
+import {defaultFormOptions, useScrapsForm} from '@sentry/scraps/form';
+import {Flex, Stack} from '@sentry/scraps/layout';
+import type {ModalRenderProps} from '@sentry/scraps/modal';
+import {Heading, Text} from '@sentry/scraps/text';
+import {toast} from '@sentry/scraps/toast';
+
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
 import type {User} from 'sentry/types/user';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {fetchMutation} from 'sentry/utils/queryClient';
 
-type Props = ModalRenderProps &
-  DeprecatedAsyncComponent['props'] & {
-    onAction: (data: any) => void;
-    userId: string;
-  };
+type Props = ModalRenderProps & {onAction: (data: any) => void; userId: string};
 
-type State = DeprecatedAsyncComponent['state'] & {
-  mergeAccounts: {users: User[]};
-  selectedUserIds: string[];
-};
+const mergeSchema = z.object({
+  users: z.array(z.custom<User>()).min(1, 'Select at least one account'),
+});
+const defaultValues: z.infer<typeof mergeSchema> = {users: []};
 
-class MergeAccountsModal extends DeprecatedAsyncComponent<Props, State> {
-  getDefaultState() {
-    return {
-      ...super.getDefaultState(),
-      mergeAccounts: {users: []},
-      selectedUserIds: [],
-    };
+export function MergeAccountsModal(props: Props) {
+  const {userId, onAction, closeModal, Header, Body, Footer} = props;
+  const endpoint = getApiUrl('/users/$userId/merge-accounts/', {path: {userId}});
+  const accountsQueryOptions = apiOptions.as<{users: User[]}>()(
+    '/users/$userId/merge-accounts/',
+    {path: {userId}, staleTime: 0}
+  );
+
+  const {
+    data: fetchedMergeAccounts,
+    isPending,
+    isError,
+    refetch,
+  } = useQuery(accountsQueryOptions);
+
+  const mergeAccounts = fetchedMergeAccounts ?? {users: []};
+  const doMergeMutation = useMutation({
+    mutationFn: (userIds: string[]) => {
+      toast.loading('Saving changes...');
+      return fetchMutation({url: endpoint, method: 'POST', data: {users: userIds}});
+    },
+    onSuccess: () => {
+      toast.dismiss();
+      closeModal();
+      onAction({});
+    },
+    onError: err => {
+      toast.dismiss();
+      onAction({error: err});
+    },
+  });
+
+  const form = useScrapsForm({
+    ...defaultFormOptions,
+    defaultValues,
+    validators: {onDynamic: mergeSchema},
+    onSubmit: ({value}) =>
+      doMergeMutation.mutateAsync(value.users.map(user => user.id)).catch(() => {}),
+  });
+
+  if (isPending) {
+    return <LoadingIndicator />;
   }
 
-  componentDidMount() {
-    super.componentDidMount();
-    this.fetchData();
+  if (isError) {
+    return <LoadingError onRetry={refetch} />;
   }
 
-  getEndpoints(): ReturnType<DeprecatedAsyncComponent['getEndpoints']> {
-    return [['mergeAccounts', `/users/${this.props.userId}/merge-accounts/`]];
-  }
-
-  async fetchUserByUsername(username: string) {
-    try {
-      const encodedUsername = encodeURIComponent(username);
-      const data = await this.api.requestPromise(
-        `/users/${this.props.userId}/merge-accounts/?username=${encodedUsername}`
-      );
-      this.setState(state => ({
-        mergeAccounts: {users: [...state.mergeAccounts.users, data.user]},
-      }));
-    } catch {
-      this.setState({error: true});
-    }
-  }
-
-  addUsername: FormProps['onSubmit'] = data => {
-    this.fetchUserByUsername(data.username);
-  };
-
-  selectUser = (userId: string) =>
-    this.setState(({selectedUserIds}) => ({
-      selectedUserIds: selectedUserIds.includes(userId)
-        ? selectedUserIds.filter(i => i !== userId)
-        : [...selectedUserIds, userId],
-    }));
-
-  doMerge = async () => {
-    const userIds = this.state.selectedUserIds;
-    const loadingIndicator = IndicatorStore.add('Saving changes..');
-
-    try {
-      await this.api.requestPromise(`/users/${this.props.userId}/merge-accounts/`, {
-        method: 'POST',
-        data: {users: userIds},
-      });
-      this.props.onAction({});
-    } catch (error) {
-      this.props.onAction({error});
-    }
-
-    IndicatorStore.remove(loadingIndicator);
-    this.props.closeModal();
-  };
-
-  renderUsernames() {
-    return this.state.mergeAccounts.users.map((user, key) => (
-      <label key={key} style={{display: 'block', width: 200, marginBottom: 10}}>
-        <input
-          type="checkbox"
-          name="user"
-          value={user.id}
-          onChange={() => this.selectUser(user.id)}
-          style={{margin: 5}}
-        />
-        {user.username}
-      </label>
-    ));
-  }
-
-  renderBody() {
-    const {Header, Body, Footer} = this.props;
-
-    return (
-      <Fragment>
-        <Header> Merge Accounts </Header>
-        <Body>
-          <h5>Listed accounts will be merged into this user.</h5>
-          <div>{this.renderUsernames()}</div>
-          <Form onSubmit={this.addUsername} hideFooter>
-            {this.state.error && (
-              <Alert.Container>
-                <Alert type="error">Could not find user(s)</Alert>
-              </Alert.Container>
+  return (
+    <form.AppForm form={form}>
+      <Header closeButton>
+        <Heading as="h4">Merge Accounts</Heading>
+      </Header>
+      <Body>
+        <Stack gap="sm">
+          <Text as="p">Selected accounts will be merged into this user.</Text>
+          <form.AppField name="users">
+            {field => (
+              <field.Layout.Stack label="Accounts to merge">
+                <field.SelectAsync
+                  multiple
+                  searchable
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                  queryOptions={search => {
+                    const options = apiOptions.as<User[]>()('/users/', {
+                      query: {query: search, per_page: 10},
+                      staleTime: 0,
+                    });
+                    return queryOptions({
+                      ...options,
+                      select: ({json}) =>
+                        [...mergeAccounts.users, ...json, ...field.state.value]
+                          .filter(
+                            (user, index, users) =>
+                              users.findIndex(candidate => candidate.id === user.id) ===
+                                index && user.id !== userId
+                          )
+                          .map(user => ({value: user, label: user.username})),
+                    });
+                  }}
+                  isValueEqual={(a, b) => a.id === b.id}
+                  filterOption={null}
+                  placeholder="Search users"
+                  noOptionsMessage={() => 'No users available'}
+                />
+              </field.Layout.Stack>
             )}
-            <TextField
-              label="Add another username:"
-              name="username"
-              placeholder="username"
-            />
-          </Form>
-        </Body>
-        <Footer>
-          <Button onClick={this.doMerge} priority="primary">
-            Merge Account(s)
-          </Button>
-        </Footer>
-      </Fragment>
-    );
-  }
+          </form.AppField>
+        </Stack>
+      </Body>
+      <Footer>
+        <Flex justify="end">
+          <form.SubmitButton>Merge Account(s)</form.SubmitButton>
+        </Flex>
+      </Footer>
+    </form.AppForm>
+  );
 }
-
-export default MergeAccountsModal;

@@ -1,13 +1,13 @@
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 from jsonschema import ValidationError
 
 from sentry.eventstream.base import GroupState
-from sentry.rules.conditions.event_attribute import EventAttributeCondition, attribute_registry
-from sentry.rules.filters.event_attribute import EventAttributeFilter
-from sentry.rules.match import MatchType
 from sentry.utils.registry import NoRegistrationExistsError
+from sentry.workflow_engine.handlers.condition.utils.event_attribute import attribute_registry
+from sentry.workflow_engine.handlers.condition.utils.match import MatchType
 from sentry.workflow_engine.models.data_condition import Condition
 from sentry.workflow_engine.types import WorkflowEventData
 from tests.sentry.workflow_engine.handlers.condition.test_base import ConditionTestCase
@@ -15,14 +15,8 @@ from tests.sentry.workflow_engine.handlers.condition.test_base import ConditionT
 
 class TestEventAttributeCondition(ConditionTestCase):
     condition = Condition.EVENT_ATTRIBUTE
-    payload = {
-        "id": EventAttributeCondition.id,
-        "match": MatchType.EQUAL,
-        "value": "php",
-        "attribute": "platform",
-    }
 
-    def get_event(self, **kwargs):
+    def get_event(self, **kwargs: Any) -> Any:
         data = {
             "message": "hello world",
             "request": {"method": "GET", "url": "http://example.com/"},
@@ -73,6 +67,11 @@ class TestEventAttributeCondition(ConditionTestCase):
                     "crash_type": "crash",
                 },
                 "os": {"distribution_name": "ubuntu", "distribution_version": "22.04"},
+                "ota_updates": {
+                    "channel": "production",
+                    "runtime_version": "1.0.0",
+                    "update_id": "123",
+                },
             },
             "threads": {
                 "values": [
@@ -87,10 +86,11 @@ class TestEventAttributeCondition(ConditionTestCase):
         event = self.store_event(data, project_id=self.project.id)
         return event
 
-    def setup_group_event_and_job(self):
+    def setup_group_event_and_job(self) -> None:
         self.group_event = self.event.for_group(self.group)
-        self.job = WorkflowEventData(
+        self.event_data = WorkflowEventData(
             event=self.group_event,
+            group=self.group,
             group_state=GroupState(
                 {
                     "id": 1,
@@ -101,7 +101,7 @@ class TestEventAttributeCondition(ConditionTestCase):
             ),
         )
 
-    def error_setup(self):
+    def error_setup(self) -> None:
         self.event = self.get_event(
             exception={
                 "values": [
@@ -115,7 +115,7 @@ class TestEventAttributeCondition(ConditionTestCase):
         )
         self.setup_group_event_and_job()
 
-    def setUp(self):
+    def setUp(self) -> None:
         self.event = self.get_event()
         self.setup_group_event_and_job()
         self.dc = self.create_data_condition(
@@ -124,38 +124,17 @@ class TestEventAttributeCondition(ConditionTestCase):
             condition_result=True,
         )
 
-    def test_dual_write(self):
-        dcg = self.create_data_condition_group()
-        dc = self.translate_to_data_condition(self.payload, dcg)
-
-        assert dc.type == self.condition
-        assert dc.comparison == {
-            "match": MatchType.EQUAL,
-            "value": "php",
-            "attribute": "platform",
-        }
-        assert dc.condition_result is True
-        assert dc.condition_group == dcg
-
-    def test_dual_write_filter(self):
-        self.payload["id"] = EventAttributeFilter.id
-        dcg = self.create_data_condition_group()
-        dc = self.translate_to_data_condition(self.payload, dcg)
-
-        assert dc.type == self.condition
-        assert dc.comparison == {
-            "match": MatchType.EQUAL,
-            "value": "php",
-            "attribute": "platform",
-        }
-        assert dc.condition_result is True
-        assert dc.condition_group == dcg
-
-    def test_json_schema(self):
+    def test_json_schema(self) -> None:
         self.dc.comparison.update(
             {"match": MatchType.EQUAL, "attribute": "platform", "value": "php"}
         )
         self.dc.save()
+
+        self.dc.comparison.update(
+            {"match": MatchType.GREATER_OR_EQUAL, "attribute": "platform", "value": "php"}
+        )
+        with pytest.raises(ValidationError):
+            self.dc.save()
 
         self.dc.comparison.update(
             {"match": "invalid_match", "attribute": "platform", "value": "php"}
@@ -191,7 +170,17 @@ class TestEventAttributeCondition(ConditionTestCase):
         with pytest.raises(ValidationError):
             self.dc.save()
 
-    def test_not_in_registry(self):
+        self.dc.comparison.update(
+            {"match": MatchType.IS_SET, "attribute": "platform", "value": 2000}
+        )
+        with pytest.raises(ValidationError):
+            self.dc.save()
+
+        self.dc.comparison.update({"match": MatchType.EQUAL, "attribute": "asdf", "value": 2000})
+        with pytest.raises(ValidationError):
+            self.dc.save()
+
+    def test_not_in_registry(self) -> None:
         with pytest.raises(NoRegistrationExistsError):
             attribute_registry.get("transaction")
         self.dc.comparison.update(
@@ -201,24 +190,24 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "asdf",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_equals(self):
+    def test_equals(self) -> None:
         self.dc.comparison.update(
             {"match": MatchType.EQUAL, "attribute": "platform", "value": "php"}
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {"match": MatchType.EQUAL, "attribute": "platform", "value": "python"}
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_not_equals(self):
+    def test_not_equals(self) -> None:
         self.dc.comparison.update(
             {"match": MatchType.NOT_EQUAL, "attribute": "platform", "value": "php"}
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -227,9 +216,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "python",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
-    def test_starts_with(self):
+    def test_starts_with(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.STARTS_WITH,
@@ -237,7 +226,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "ph",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -246,9 +235,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "py",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_does_not_start_with(self):
+    def test_does_not_start_with(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.NOT_STARTS_WITH,
@@ -256,7 +245,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "ph",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -265,13 +254,13 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "py",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
-    def test_ends_with(self):
+    def test_ends_with(self) -> None:
         self.dc.comparison.update(
             {"match": MatchType.ENDS_WITH, "attribute": "platform", "value": "hp"}
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -280,9 +269,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "thon",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_does_not_end_with(self):
+    def test_does_not_end_with(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.NOT_ENDS_WITH,
@@ -290,7 +279,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "hp",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -299,24 +288,24 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "thon",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
-    def test_contains(self):
+    def test_contains(self) -> None:
         self.dc.comparison.update(
             {"match": MatchType.CONTAINS, "attribute": "platform", "value": "p"}
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {"match": MatchType.CONTAINS, "attribute": "platform", "value": "z"}
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_contains_message(self):
+    def test_contains_message(self) -> None:
         self.dc.comparison.update(
             {"match": MatchType.CONTAINS, "attribute": "message", "value": "hello"}
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         # Validate that this searches message in the same way that snuba does
         self.event = self.get_event(message="")
@@ -325,7 +314,7 @@ class TestEventAttributeCondition(ConditionTestCase):
         self.dc.comparison.update(
             {"match": MatchType.CONTAINS, "attribute": "message", "value": "hello"}
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         # The search should also include info from the exception if present
         self.dc.comparison.update(
@@ -335,7 +324,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "SyntaxError",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -344,9 +333,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "not present",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_does_not_contain(self):
+    def test_does_not_contain(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.NOT_CONTAINS,
@@ -354,7 +343,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "p",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -363,9 +352,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "z",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
-    def test_message(self):
+    def test_message(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -373,14 +362,14 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "hello world",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {"match": MatchType.EQUAL, "attribute": "message", "value": "php"}
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_environment(self):
+    def test_environment(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -388,7 +377,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "production",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -397,9 +386,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "staging",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_compares_case_insensitive(self):
+    def test_compares_case_insensitive(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -407,28 +396,28 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "PRODUCTION",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
-    def test_compare_int_value(self):
+    def test_compare_int_value(self) -> None:
         self.event.data["extra"]["number"] = 1
         self.setup_group_event_and_job()
         self.dc.comparison.update(
             {"match": MatchType.EQUAL, "attribute": "extra.number", "value": "1"}
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
-    def test_http_method(self):
+    def test_http_method(self) -> None:
         self.dc.comparison.update(
             {"match": MatchType.EQUAL, "attribute": "http.method", "value": "GET"}
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {"match": MatchType.EQUAL, "attribute": "http.method", "value": "POST"}
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_http_url(self):
+    def test_http_url(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -436,7 +425,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "http://example.com/",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -445,9 +434,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "http://foo.com/",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_http_status_code(self):
+    def test_http_status_code(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -455,7 +444,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "500",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -464,16 +453,16 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "400",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_user_id(self):
+    def test_user_id(self) -> None:
         self.dc.comparison.update({"match": MatchType.EQUAL, "attribute": "user.id", "value": "1"})
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update({"match": MatchType.EQUAL, "attribute": "user.id", "value": "2"})
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_user_ip_address(self):
+    def test_user_ip_address(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -481,7 +470,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "127.0.0.1",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -490,9 +479,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "2",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_user_email(self):
+    def test_user_email(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -500,14 +489,14 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "foo@example.com",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {"match": MatchType.EQUAL, "attribute": "user.email", "value": "2"}
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_user_username(self):
+    def test_user_username(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -515,14 +504,14 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "foo",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {"match": MatchType.EQUAL, "attribute": "user.username", "value": "2"}
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_exception_type(self):
+    def test_exception_type(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -530,7 +519,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "SyntaxError",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -539,10 +528,10 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "TypeError",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    @patch("sentry.eventstore.models.get_interfaces", return_value={})
-    def test_exception_type_keyerror(self, mock_get_interfaces):
+    @patch("sentry.services.eventstore.models.get_interfaces", return_value={})
+    def test_exception_type_keyerror(self, mock_get_interfaces: MagicMock) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -550,9 +539,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "SyntaxError",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_error_handled(self):
+    def test_error_handled(self) -> None:
         self.error_setup()
         self.dc.comparison.update(
             {
@@ -561,7 +550,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "False",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -570,9 +559,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "True",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_error_handled_not_defined(self):
+    def test_error_handled_not_defined(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -580,10 +569,10 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "True",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    @patch("sentry.eventstore.models.get_interfaces", return_value={})
-    def test_error_handled_keyerror(self, mock_get_interfaces):
+    @patch("sentry.services.eventstore.models.get_interfaces", return_value={})
+    def test_error_handled_keyerror(self, mock_get_interfaces: MagicMock) -> None:
         self.error_setup()
         self.dc.comparison.update(
             {
@@ -592,9 +581,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "False",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_error_unhandled(self):
+    def test_error_unhandled(self) -> None:
         self.error_setup()
         self.dc.comparison.update(
             {
@@ -603,7 +592,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "True",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -612,9 +601,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "False",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_exception_value(self):
+    def test_exception_value(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -622,7 +611,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "hello world",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -631,9 +620,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "foo bar",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_sdk_name(self):
+    def test_sdk_name(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -641,7 +630,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "sentry.javascript.react",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -650,9 +639,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "sentry.python",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_stacktrace_filename(self):
+    def test_stacktrace_filename(self) -> None:
         """Stacktrace.filename should match frames anywhere in the stack."""
 
         self.event = self.get_event(
@@ -683,7 +672,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                     "value": value,
                 }
             )
-            self.assert_passes(self.dc, self.job)
+            self.assert_passes(self.dc, self.event_data)
 
         # non-matching filename
         self.dc.comparison.update(
@@ -693,9 +682,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "foo.php",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_stacktrace_attributeerror(self):
+    def test_stacktrace_attributeerror(self) -> None:
         self.event = self.get_event(
             exception={
                 "values": [
@@ -718,9 +707,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                     "value": value,
                 }
             )
-            self.assert_does_not_pass(self.dc, self.job)
+            self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_stacktrace_module(self):
+    def test_stacktrace_module(self) -> None:
         """Stacktrace.module should match frames anywhere in the stack."""
 
         self.event = self.get_event(
@@ -751,7 +740,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                     "value": value,
                 }
             )
-            self.assert_passes(self.dc, self.job)
+            self.assert_passes(self.dc, self.event_data)
 
         # non-matching module
         self.dc.comparison.update(
@@ -761,9 +750,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "foo",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_stacktrace_code(self):
+    def test_stacktrace_code(self) -> None:
         """Stacktrace.code should match frames anywhere in the stack."""
 
         self.event = self.get_event(
@@ -809,7 +798,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                     "value": value,
                 }
             )
-            self.assert_passes(self.dc, self.job)
+            self.assert_passes(self.dc, self.event_data)
 
         # non-matching code
         self.dc.comparison.update(
@@ -819,9 +808,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "foo",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_stacktrace_abs_path(self):
+    def test_stacktrace_abs_path(self) -> None:
         """Stacktrace.abs_path should match frames anywhere in the stack."""
 
         self.event = self.get_event(
@@ -864,7 +853,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                     "value": value,
                 }
             )
-            self.assert_passes(self.dc, self.job)
+            self.assert_passes(self.dc, self.event_data)
 
         # non-matching abs_path
         self.dc.comparison.update(
@@ -874,9 +863,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "path/to/foo.php",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_stacktrace_package(self):
+    def test_stacktrace_package(self) -> None:
         """Stacktrace.package should match frames anywhere in the stack."""
 
         self.event = self.get_event(
@@ -913,7 +902,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                     "value": value,
                 }
             )
-            self.assert_passes(self.dc, self.job)
+            self.assert_passes(self.dc, self.event_data)
 
         # non-matching filename
         self.dc.comparison.update(
@@ -923,20 +912,20 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "package/otherotherpackage.lib",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_extra_simple_value(self):
+    def test_extra_simple_value(self) -> None:
         self.dc.comparison.update(
             {"match": MatchType.EQUAL, "attribute": "extra.bar", "value": "foo"}
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {"match": MatchType.EQUAL, "attribute": "extra.bar", "value": "bar"}
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_extra_nested_value(self):
+    def test_extra_nested_value(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -944,7 +933,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "baz",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -953,29 +942,29 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "bar",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_extra_nested_list(self):
+    def test_extra_nested_list(self) -> None:
         self.dc.comparison.update(
             {"match": MatchType.EQUAL, "attribute": "extra.biz", "value": "baz"}
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {"match": MatchType.EQUAL, "attribute": "extra.biz", "value": "bar"}
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_event_type(self):
+    def test_event_type(self) -> None:
         self.event.data["type"] = "error"
         self.setup_group_event_and_job()
         self.dc.comparison.update({"match": MatchType.EQUAL, "attribute": "type", "value": "error"})
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update({"match": MatchType.EQUAL, "attribute": "type", "value": "csp"})
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_device_screen_width_pixels(self):
+    def test_device_screen_width_pixels(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -983,7 +972,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "1920",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -992,9 +981,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "400",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_device_screen_height_pixels(self):
+    def test_device_screen_height_pixels(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -1002,7 +991,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "1080",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -1011,9 +1000,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "400",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_device_screen_dpi(self):
+    def test_device_screen_dpi(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -1021,7 +1010,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "123",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -1030,9 +1019,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "400",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_device_screen_density(self):
+    def test_device_screen_density(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -1040,7 +1029,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "2.5",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -1049,9 +1038,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "400",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_app_in_foreground(self):
+    def test_app_in_foreground(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -1059,7 +1048,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "True",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -1068,9 +1057,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "False",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_os_distribution_name_and_version(self):
+    def test_os_distribution_name_and_version(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -1078,7 +1067,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "ubuntu",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -1087,7 +1076,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "slackware",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -1096,7 +1085,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "22.04",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -1105,9 +1094,73 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "20.04",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_unreal_crash_type(self):
+    def test_ota_updates(self) -> None:
+        self.dc.comparison.update(
+            {
+                "match": MatchType.EQUAL,
+                "attribute": "ota_updates.channel",
+                "value": "production",
+            }
+        )
+        self.assert_passes(self.dc, self.event_data)
+
+        self.dc.comparison.update(
+            {
+                "match": MatchType.EQUAL,
+                "attribute": "ota_updates.channel",
+                "value": "development",
+            }
+        )
+        self.assert_does_not_pass(self.dc, self.event_data)
+
+        self.dc.comparison.update(
+            {
+                "match": MatchType.EQUAL,
+                "attribute": "ota_updates.runtime_version",
+                "value": "1.0.0",
+            }
+        )
+        self.assert_passes(self.dc, self.event_data)
+
+        self.dc.comparison.update(
+            {
+                "match": MatchType.EQUAL,
+                "attribute": "ota_updates.runtime_version",
+                "value": "2.0.0",
+            }
+        )
+        self.assert_does_not_pass(self.dc, self.event_data)
+
+        self.dc.comparison.update(
+            {
+                "match": MatchType.EQUAL,
+                "attribute": "ota_updates.update_id",
+                "value": "123",
+            }
+        )
+        self.assert_passes(self.dc, self.event_data)
+
+        self.dc.comparison.update(
+            {
+                "match": MatchType.EQUAL,
+                "attribute": "ota_updates.update_id",
+                "value": "876",
+            }
+        )
+        self.assert_does_not_pass(self.dc, self.event_data)
+
+        self.dc.comparison.update(
+            {
+                "match": MatchType.EQUAL,
+                "attribute": "ota_updates.non_existent",
+                "value": "876",
+            }
+        )
+        self.assert_does_not_pass(self.dc, self.event_data)
+
+    def test_unreal_crash_type(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.EQUAL,
@@ -1115,7 +1168,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "Crash",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -1124,9 +1177,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "NoCrash",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_does_not_error_with_none(self):
+    def test_does_not_error_with_none(self) -> None:
         self.event = self.get_event(
             exception={
                 "values": [
@@ -1157,23 +1210,23 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "SyntaxError",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
-    def test_is_set(self):
+    def test_is_set(self) -> None:
         self.dc.comparison.update({"match": MatchType.IS_SET, "attribute": "platform"})
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update({"match": MatchType.IS_SET, "attribute": "missing"})
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_not_set(self):
+    def test_not_set(self) -> None:
         self.dc.comparison.update({"match": MatchType.NOT_SET, "attribute": "platform"})
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
         self.dc.comparison.update({"match": MatchType.NOT_SET, "attribute": "missing"})
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
-    def test_attr_is_in(self):
+    def test_attr_is_in(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.IS_IN,
@@ -1181,7 +1234,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "php, python",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -1190,9 +1243,9 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "python, ruby",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
-    def test_attr_not_in(self):
+    def test_attr_not_in(self) -> None:
         self.dc.comparison.update(
             {
                 "match": MatchType.NOT_IN,
@@ -1200,7 +1253,7 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "php, python",
             }
         )
-        self.assert_does_not_pass(self.dc, self.job)
+        self.assert_does_not_pass(self.dc, self.event_data)
 
         self.dc.comparison.update(
             {
@@ -1209,4 +1262,4 @@ class TestEventAttributeCondition(ConditionTestCase):
                 "value": "python, ruby",
             }
         )
-        self.assert_passes(self.dc, self.job)
+        self.assert_passes(self.dc, self.event_data)

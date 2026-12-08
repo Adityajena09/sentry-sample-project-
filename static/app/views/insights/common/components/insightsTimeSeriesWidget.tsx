@@ -1,24 +1,34 @@
-import styled from '@emotion/styled';
+import type {Theme} from '@emotion/react';
+import {useTheme} from '@emotion/react';
+import {IconExpand} from '@sentry/icons/expand';
+
+import {Button} from '@sentry/scraps/button';
+import {Container} from '@sentry/scraps/layout';
 
 import {openInsightChartModal} from 'sentry/actionCreators/modal';
-import {Button} from 'sentry/components/core/button';
-import {CHART_PALETTE} from 'sentry/constants/chartPalette';
-import {IconExpand} from 'sentry/icons';
+import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
 import {t} from 'sentry/locale';
-import useOrganization from 'sentry/utils/useOrganization';
-import usePageFilters from 'sentry/utils/usePageFilters';
+import type {PageFilters} from 'sentry/types/core';
+import {markDelayedData} from 'sentry/utils/timeSeries/markDelayedData';
+import type {MutableSearch} from 'sentry/utils/tokenizeSearch';
 import {useReleaseStats} from 'sentry/utils/useReleaseStats';
 import {MISSING_DATA_MESSAGE} from 'sentry/views/dashboards/widgets/common/settings';
-import type {LegendSelection} from 'sentry/views/dashboards/widgets/common/types';
+import type {
+  LegendSelection,
+  TimeSeries,
+} from 'sentry/views/dashboards/widgets/common/types';
+import {formatTimeSeriesName} from 'sentry/views/dashboards/widgets/timeSeriesWidget/formatters/formatTimeSeriesName';
 import {Area} from 'sentry/views/dashboards/widgets/timeSeriesWidget/plottables/area';
 import {Bars} from 'sentry/views/dashboards/widgets/timeSeriesWidget/plottables/bars';
 import {Line} from 'sentry/views/dashboards/widgets/timeSeriesWidget/plottables/line';
+import type {Plottable} from 'sentry/views/dashboards/widgets/timeSeriesWidget/plottables/plottable';
+import type {Samples} from 'sentry/views/dashboards/widgets/timeSeriesWidget/plottables/samples';
 import {
   TimeSeriesWidgetVisualization,
   type TimeSeriesWidgetVisualizationProps,
 } from 'sentry/views/dashboards/widgets/timeSeriesWidget/timeSeriesWidgetVisualization';
 import {Widget} from 'sentry/views/dashboards/widgets/widget/widget';
-
+import type {WidgetTitleProps} from 'sentry/views/dashboards/widgets/widget/widgetTitle';
 import {
   AVG_COLOR,
   COUNT_COLOR,
@@ -26,59 +36,136 @@ import {
   HTTP_RESPONSE_4XX_COLOR,
   HTTP_RESPONSE_5XX_COLOR,
   THROUGHPUT_COLOR,
-} from '../../colors';
-import {INGESTION_DELAY} from '../../settings';
-import type {DiscoverSeries} from '../queries/useDiscoverSeries';
-import {convertSeriesToTimeseries} from '../utils/convertSeriesToTimeseries';
+} from 'sentry/views/insights/colors';
+import type {DiscoverSeries} from 'sentry/views/insights/common/queries/types';
+import {convertSeriesToTimeseries} from 'sentry/views/insights/common/utils/convertSeriesToTimeseries';
+import {BASE_FIELD_ALIASES, INGESTION_DELAY} from 'sentry/views/insights/settings';
+import type {SpanFields} from 'sentry/views/insights/types';
 
-export interface InsightsTimeSeriesWidgetProps {
+import type {LoadableChartWidgetProps} from './widgets/types';
+import {ChartType} from './chart';
+import {ChartActionDropdown} from './chartActionDropdown';
+import {ChartContainer, ModalChartContainer} from './insightsChartContainer';
+
+export interface InsightsTimeSeriesWidgetProps
+  extends WidgetTitleProps, LoadableChartWidgetProps {
   error: Error | null;
   isLoading: boolean;
-  series: DiscoverSeries[];
-  title: string;
   visualizationType: 'line' | 'area' | 'bar';
   aliases?: Record<string, string>;
+  /**
+   * Optional color palette that will be used inplace of COMMON_COLORS.
+   */
+  colorPalette?: readonly string[];
   description?: React.ReactNode;
+  extraActions?: React.ReactNode[];
+  extraPlottables?: Plottable[];
+  height?: string | number;
+  interactiveTitle?: () => React.ReactNode;
   legendSelection?: LegendSelection | undefined;
   onLegendSelectionChange?: ((selection: LegendSelection) => void) | undefined;
+  pageFilters?: PageFilters;
+  /**
+   * Query info to be used for the open in explore and create alert actions,
+   * yAxis should only be provided if it's expected to be different when opening in explore
+   */
+  queryInfo?: {
+    referrer: string;
+    search: MutableSearch;
+    groupBy?: SpanFields[];
+    interval?: string;
+    yAxis?: string[];
+  };
+  samples?: Samples;
+  /**
+   * During the transition from the `/events-stats/` endpoint to the `/events-timeseries/` endpoint we accept both `timeSeries` and `series` so different components can pass different data. Eventually `series` will go away.
+   */
+  series?: DiscoverSeries[];
+  showLegend?: TimeSeriesWidgetVisualizationProps['showLegend'];
+  showReleaseAs?: 'line' | 'bubble' | 'none';
   stacked?: boolean;
+  /**
+   * During the transition from the `/events-stats/` endpoint to the `/events-timeseries/` endpoint we accept both `timeSeries` and `series` so different components can pass different data. Eventually `timeSeries` will take over.
+   */
+  timeSeries?: TimeSeries[];
 }
 
 export function InsightsTimeSeriesWidget(props: InsightsTimeSeriesWidgetProps) {
-  const organization = useOrganization();
+  const theme = useTheme();
   const pageFilters = usePageFilters();
-  const {releases: releasesWithDate} = useReleaseStats(pageFilters.selection);
+  const pageFiltersSelection = props.pageFilters || pageFilters.selection;
+  const {releases: releasesWithDate} = useReleaseStats(pageFiltersSelection, {
+    enabled: props.showReleaseAs !== 'none',
+  });
   const releases =
-    releasesWithDate?.map(({date, version}) => ({
-      timestamp: date,
-      version,
-    })) ?? [];
+    releasesWithDate?.map(({date, version}) => ({timestamp: date, version})) ?? [];
 
-  const visualizationProps: TimeSeriesWidgetVisualizationProps = {
-    plottables: (props.series.filter(Boolean) ?? [])?.map(serie => {
-      const timeSeries = convertSeriesToTimeseries(serie);
-      const PlottableDataConstructor =
-        props.visualizationType === 'line'
-          ? Line
-          : props.visualizationType === 'area'
-            ? Area
-            : Bars;
+  const aliases: Record<string, string> = {...BASE_FIELD_ALIASES, ...props?.aliases};
 
-      return new PlottableDataConstructor(timeSeries, {
-        color: serie.color ?? COMMON_COLORS[timeSeries.field],
-        delay: INGESTION_DELAY,
+  const PlottableDataConstructor =
+    props.visualizationType === 'line'
+      ? Line
+      : props.visualizationType === 'area'
+        ? Area
+        : Bars;
+
+  const yAxes = new Set<string>();
+  const plottables = [
+    ...(props.series?.filter(Boolean) ?? []).map(serie => {
+      const delayedTimeSeries = markDelayedData(
+        convertSeriesToTimeseries(serie),
+        INGESTION_DELAY
+      );
+
+      // yAxis should not contain whitespace, some yAxes are like `epm() span.op:queue.publish`
+      yAxes.add(delayedTimeSeries?.yAxis?.split(' ')[0] ?? '');
+
+      return new PlottableDataConstructor(delayedTimeSeries, {
+        color: serie.color ?? COMMON_COLORS(theme)[delayedTimeSeries.yAxis],
         stack: props.stacked && props.visualizationType === 'bar' ? 'all' : undefined,
-        alias: props.aliases?.[timeSeries.field],
+        alias: aliases?.[delayedTimeSeries.yAxis],
       });
     }),
+    ...(props.timeSeries?.filter(Boolean) ?? []).map((timeSeries, idx) => {
+      // TODO: After merge of ENG-5375 we don't need to run `markDelayedData` on output of `/events-timeseries/`
+      const delayedTimeSeries = markDelayedData(timeSeries, INGESTION_DELAY);
+
+      yAxes.add(timeSeries.yAxis);
+
+      let alias = aliases?.[delayedTimeSeries.yAxis];
+      const plottableName = formatTimeSeriesName(delayedTimeSeries);
+      if (aliases?.[plottableName]) {
+        alias = aliases?.[plottableName];
+      }
+
+      return new PlottableDataConstructor(delayedTimeSeries, {
+        color: props.colorPalette?.[idx] ?? COMMON_COLORS(theme)[plottableName],
+        stack: props.stacked && props.visualizationType === 'bar' ? 'all' : undefined,
+        alias,
+      });
+    }),
+    ...(props.extraPlottables ?? []),
+  ];
+
+  const visualizationProps: TimeSeriesWidgetVisualizationProps = {
+    showLegend: props.showLegend,
+    plottables,
   };
 
-  const Title = <Widget.WidgetTitle title={props.title} />;
+  if (props.samples) {
+    visualizationProps.plottables.push(props.samples);
+  }
+
+  const Title = props.interactiveTitle ? (
+    props.interactiveTitle()
+  ) : (
+    <Widget.WidgetTitle title={props.title} />
+  );
 
   // TODO: Instead of using `ChartContainer`, enforce the height from the parent layout
   if (props.isLoading) {
     return (
-      <ChartContainer>
+      <ChartContainer height={props.height}>
         <Widget
           Title={Title}
           Visualization={<TimeSeriesWidgetVisualization.LoadingPlaceholder />}
@@ -89,35 +176,55 @@ export function InsightsTimeSeriesWidget(props: InsightsTimeSeriesWidgetProps) {
 
   if (props.error) {
     return (
-      <ChartContainer>
+      <ChartContainer height={props.height}>
         <Widget
           Title={Title}
-          Visualization={<Widget.WidgetError error={props.error} />}
+          Visualization={
+            <Container position="absolute" inset={0}>
+              <Widget.WidgetError error={props.error} />
+            </Container>
+          }
         />
       </ChartContainer>
     );
   }
 
-  if (props.series.filter(Boolean).length === 0) {
+  if (![...(props.series ?? []), ...(props.timeSeries ?? [])].some(Boolean)) {
     return (
-      <ChartContainer>
+      <ChartContainer height={props.height}>
         <Widget
           Title={Title}
-          Visualization={<Widget.WidgetError error={MISSING_DATA_MESSAGE} />}
+          Visualization={
+            <Container position="absolute" inset={0}>
+              <Widget.WidgetError error={MISSING_DATA_MESSAGE} />
+            </Container>
+          }
         />
       </ChartContainer>
     );
   }
+
+  let chartType = ChartType.LINE;
+  if (props.visualizationType === 'area') {
+    chartType = ChartType.AREA;
+  } else if (props.visualizationType === 'bar') {
+    chartType = ChartType.BAR;
+  }
+
+  const yAxisArray = props.queryInfo?.yAxis || [...yAxes];
 
   return (
-    <ChartContainer>
+    <ChartContainer height={props.height}>
       <Widget
         Title={Title}
         Visualization={
           <TimeSeriesWidgetVisualization
-            {...(organization.features.includes('release-bubbles-ui')
-              ? {releases, showReleaseAs: 'bubble'}
-              : {})}
+            chartRef={props.chartRef}
+            id={props.id}
+            pageFilters={props.pageFilters}
+            releases={releases}
+            showReleaseAs={props.showReleaseAs || 'bubble'}
+            onZoom={props.onZoom}
             legendSelection={props.legendSelection}
             onLegendSelectionChange={props.onLegendSelectionChange}
             {...visualizationProps}
@@ -128,27 +235,45 @@ export function InsightsTimeSeriesWidget(props: InsightsTimeSeriesWidgetProps) {
             {props.description && (
               <Widget.WidgetDescription description={props.description} />
             )}
-            <Button
-              size="xs"
-              aria-label={t('Open Full-Screen View')}
-              borderless
-              icon={<IconExpand />}
-              onClick={() => {
-                openInsightChartModal({
-                  title: props.title,
-                  children: (
-                    <ModalChartContainer>
-                      <TimeSeriesWidgetVisualization
-                        {...visualizationProps}
-                        legendSelection={props.legendSelection}
-                        onLegendSelectionChange={props.onLegendSelectionChange}
-                        releases={releases ?? []}
-                      />
-                    </ModalChartContainer>
-                  ),
-                });
-              }}
-            />
+            {props.extraActions}
+            {props.queryInfo && (
+              <ChartActionDropdown
+                chartType={chartType}
+                yAxes={yAxisArray}
+                groupBy={props.queryInfo?.groupBy}
+                title={props.title}
+                search={props.queryInfo?.search}
+                aliases={aliases}
+                referrer={props.queryInfo?.referrer ?? ''}
+                interval={props.queryInfo?.interval}
+              />
+            )}
+            {props.loaderSource !== 'releases-drawer' && (
+              <Button
+                size="xs"
+                aria-label={t('Open Full-Screen View')}
+                variant="transparent"
+                icon={<IconExpand />}
+                onClick={() => {
+                  openInsightChartModal({
+                    title: props.title,
+                    children: (
+                      <ModalChartContainer>
+                        <TimeSeriesWidgetVisualization
+                          id={props.id}
+                          {...visualizationProps}
+                          onZoom={() => {}}
+                          legendSelection={props.legendSelection}
+                          onLegendSelectionChange={props.onLegendSelectionChange}
+                          showReleaseAs={props.showReleaseAs || 'bubble'}
+                          releases={releases ?? []}
+                        />
+                      </ModalChartContainer>
+                    ),
+                  });
+                }}
+              />
+            )}
           </Widget.WidgetToolbar>
         }
       />
@@ -156,21 +281,24 @@ export function InsightsTimeSeriesWidget(props: InsightsTimeSeriesWidgetProps) {
   );
 }
 
-const COMMON_COLORS: Record<string, string> = {
-  'spm()': THROUGHPUT_COLOR,
-  'count()': COUNT_COLOR,
-  'avg(span.self_time)': AVG_COLOR,
-  'http_response_rate(3)': HTTP_RESPONSE_3XX_COLOR,
-  'http_response_rate(4)': HTTP_RESPONSE_4XX_COLOR,
-  'http_response_rate(5)': HTTP_RESPONSE_5XX_COLOR,
-  'avg(messaging.message.receive.latency)': CHART_PALETTE[2][1],
-  'avg(span.duration)': CHART_PALETTE[2][2],
+const COMMON_COLORS = (theme: Theme): Record<string, string> => {
+  const colors = theme.chart.getColorPalette(2);
+  const vitalColors = theme.chart.getColorPalette(4);
+  return {
+    'epm()': THROUGHPUT_COLOR(theme),
+    'count()': COUNT_COLOR(theme),
+    'avg(span.self_time)': AVG_COLOR(theme),
+    'http_response_rate(3)': HTTP_RESPONSE_3XX_COLOR,
+    'http_response_rate(4)': HTTP_RESPONSE_4XX_COLOR,
+    'http_response_rate(5)': HTTP_RESPONSE_5XX_COLOR,
+    'avg(messaging.message.receive.latency)': colors[1],
+    'avg(span.duration)': colors[2],
+    'performance_score(measurements.score.lcp)': vitalColors[0],
+    'performance_score(measurements.score.fcp)': vitalColors[1],
+    'performance_score(measurements.score.inp)': vitalColors[2],
+    'performance_score(measurements.score.cls)': vitalColors[3],
+    'performance_score(measurements.score.ttfb)': vitalColors[4],
+    'epm() : span.op : queue.publish': colors[1],
+    'epm() : span.op : queue.process': colors[2],
+  };
 };
-
-const ChartContainer = styled('div')`
-  height: 220px;
-`;
-
-const ModalChartContainer = styled('div')`
-  height: 360px;
-`;

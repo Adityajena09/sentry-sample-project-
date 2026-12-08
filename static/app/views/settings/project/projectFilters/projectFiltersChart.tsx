@@ -1,101 +1,99 @@
 import type {Theme} from '@emotion/react';
 import {useTheme} from '@emotion/react';
+import {useQuery} from '@tanstack/react-query';
 import startCase from 'lodash/startCase';
 
-import MiniBarChart from 'sentry/components/charts/miniBarChart';
-import EmptyMessage from 'sentry/components/emptyMessage';
-import LoadingError from 'sentry/components/loadingError';
-import Panel from 'sentry/components/panels/panel';
-import PanelBody from 'sentry/components/panels/panelBody';
-import PanelHeader from 'sentry/components/panels/panelHeader';
-import Placeholder from 'sentry/components/placeholder';
-import {CHART_PALETTE} from 'sentry/constants/chartPalette';
+import {MiniBarChart} from 'sentry/components/charts/miniBarChart';
+import {EmptyMessage} from 'sentry/components/emptyMessage';
+import {LoadingError} from 'sentry/components/loadingError';
+import {Panel} from 'sentry/components/panels/panel';
+import {PanelBody} from 'sentry/components/panels/panelBody';
+import {PanelHeader} from 'sentry/components/panels/panelHeader';
+import {Placeholder} from 'sentry/components/placeholder';
 import {t} from 'sentry/locale';
+import {Outcome} from 'sentry/types/core';
 import type {Project} from 'sentry/types/project';
-import {useApiQuery} from 'sentry/utils/queryClient';
-import useOrganization from 'sentry/utils/useOrganization';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {getReasonGroupName} from 'sentry/views/organizationStats/getReasonGroupName';
 import type {UsageSeries} from 'sentry/views/organizationStats/types';
 
-type Props = {
-  project: Project;
-};
+type Props = {project: Project};
 
-const known_categories = [
-  'browser-extensions',
-  'cors',
-  'error-message',
-  'discarded-hash',
-  'invalid-csp',
-  'ip-address',
-  'legacy-browsers',
-  'localhost',
-  'release-version',
-  'web-crawlers',
-  'filtered-transaction',
-  'crash-report-limit',
-  'react-hydration-errors',
-  'chunk-load-error',
-];
-
-function makeStatOPColors(fallbackColor: string): Record<string, string> {
-  const result: Record<string, string> = {};
-  const colors = CHART_PALETTE[known_categories.length - 1];
-
-  known_categories.forEach((category, index) => {
-    const color = colors?.[index % colors.length] ?? fallbackColor;
-    if (color) {
-      result[category] = color;
-    }
-  });
-
-  return result;
-}
-
+// The stats endpoint returns its groups in no fixed order, so the series are sorted
+// by total before the palette is applied. Colors are assigned by rank, so they stay
+// the same for the same data, and the biggest contributor ends up at the bottom of
+// the stack.
 function formatData(rawData: UsageSeries | undefined, theme: Theme) {
-  if (!rawData || !rawData.groups?.length) {
+  if (!rawData?.groups?.length) {
     return [];
   }
 
-  const fallbackColor = theme.gray200;
-  const statOpsColors = makeStatOPColors(fallbackColor);
+  // A custom inbound filter reports under a reason of its own, and drops data in
+  // every category it applies to. This chart shows what each kind of filter dropped,
+  // so all the groups that share a name are summed into one series.
+  const valuesByName = new Map<string, number[]>();
 
-  const formattedData = rawData.groups.map(group => {
-    const reason = String(group.by.reason!);
-    return {
-      seriesName: startCase(reason),
-      color: statOpsColors[reason] ?? fallbackColor,
-      data: rawData.intervals.map((interval, index) => ({
-        name: interval,
-        value: group.series['sum(quantity)']![index]!,
-      })),
-    };
-  });
+  for (const group of rawData.groups) {
+    const name = getReasonGroupName(Outcome.FILTERED, String(group.by.reason ?? ''));
+    const values = group.series['sum(quantity)'] ?? [];
+    const summed = valuesByName.get(name);
 
-  return formattedData;
+    if (summed) {
+      values.forEach((value, i) => {
+        summed[i] = (summed[i] ?? 0) + value;
+      });
+    } else {
+      valuesByName.set(name, [...values]);
+    }
+  }
+
+  const sortedSeries = Array.from(valuesByName, ([name, values]) => ({
+    name,
+    values,
+    total: values.reduce((sum, value) => sum + value, 0),
+  })).sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+
+  const fallbackColor = theme.colors.gray200;
+  const statOpsColors = theme.chart.getColorPalette(sortedSeries.length);
+
+  return sortedSeries.map(({name, values}, index) => ({
+    seriesName: startCase(name),
+    color: statOpsColors[index] ?? fallbackColor,
+    data: rawData.intervals.map((interval, i) => ({
+      name: interval,
+      value: values[i] ?? 0,
+    })),
+  }));
 }
 
 export function ProjectFiltersChart({project}: Props) {
   const organization = useOrganization();
   const theme = useTheme();
 
-  const {data, isError, isPending, refetch} = useApiQuery<UsageSeries>(
-    [
-      `/organizations/${organization.slug}/stats_v2/`,
-      {
-        query: {
-          project: project.id,
-          category: ['transaction', 'default', 'security', 'error'],
-          outcome: 'filtered',
-          field: 'sum(quantity)',
-          groupBy: 'reason',
-          interval: '1d',
-          statsPeriod: '30d',
-        },
+  const {data, isError, isPending, refetch} = useQuery(
+    apiOptions.as<UsageSeries>()('/organizations/$organizationIdOrSlug/stats_v2/', {
+      path: {organizationIdOrSlug: organization.slug},
+      query: {
+        project: project.id,
+        // A custom inbound filter drops logs and trace metrics as well, so those
+        // categories count towards what the filters below dropped.
+        category: [
+          'transaction',
+          'default',
+          'security',
+          'error',
+          'log_item',
+          'trace_metric',
+        ],
+        outcome: 'filtered',
+        field: 'sum(quantity)',
+        groupBy: 'reason',
+        interval: '1d',
+        statsPeriod: '30d',
       },
-    ],
-    {
       staleTime: Infinity,
-    }
+    })
   );
 
   const formattedData = formatData(data, theme);
@@ -123,16 +121,11 @@ export function ProjectFiltersChart({project}: Props) {
           />
         )}
         {hasLoaded && blankStats && (
-          <EmptyMessage
-            title={t('Nothing filtered in the last 30 days.')}
-            description={t(
-              'Issues filtered as a result of your settings below will be shown here.'
-            )}
-          />
+          <EmptyMessage title={t('Nothing filtered in the last 30 days.')}>
+            {t('Issues filtered as a result of your settings below will be shown here.')}
+          </EmptyMessage>
         )}
       </PanelBody>
     </Panel>
   );
 }
-
-export default ProjectFiltersChart;

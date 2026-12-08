@@ -1,52 +1,43 @@
 import moment from 'moment-timezone';
 
-import Truncate from 'sentry/components/truncate';
+import {Table} from '@sentry/scraps/table';
+
+import {ResultGrid} from 'sentry/components/resultGrid';
+import {Truncate} from 'sentry/components/truncate';
 
 import type {BeaconData} from 'admin/components/beacons/beaconOverview';
-import ResultGrid from 'admin/components/resultGrid';
 
-type Props = {
-  data: BeaconData;
-};
+type Props = {data: BeaconData};
 
 const getRow = (row: any) => [
-  <td key="id">{moment(row.dateCreated).fromNow()}</td>,
-  <td key="version" style={{textAlign: 'center'}}>
+  <Table.RowCell key="id">{moment(row.dateCreated).fromNow()}</Table.RowCell>,
+  <Table.RowCell key="version" justify="center" overflow="visible">
     <Truncate maxLength={100} value={row.version} />
-  </td>,
-  <td key="events" style={{textAlign: 'center'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="events" justify="center">
     {row.events24h === null ? '' : row.events24h.toLocaleString()}
-  </td>,
-  <td key="users" style={{textAlign: 'center'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="users" justify="center">
     {row.totalUsers === null ? '' : row.totalUsers.toLocaleString()}
-  </td>,
-  <td key="projects" style={{textAlign: 'center'}}>
+  </Table.RowCell>,
+  <Table.RowCell key="projects" justify="center">
     {row.totalProjects === null ? '' : row.totalProjects.toLocaleString()}
-  </td>,
+  </Table.RowCell>,
 ];
 
-function BeaconCheckins({data}: Props) {
+export function BeaconCheckins({data}: Props) {
   return (
     <ResultGrid
       inPanel
       panelTitle="Beacon Checkins"
       path={`/_admin/beacons/${data.id}/`}
       endpoint={`/beacons/${data.id}/checkins/`}
-      method="GET"
       columns={[
-        <th key="id">Checkin</th>,
-        <th key="version" style={{width: 100, textAlign: 'center'}}>
-          Version
-        </th>,
-        <th key="events" style={{width: 120, textAlign: 'center'}}>
-          Events (24h)
-        </th>,
-        <th key="users" style={{width: 100, textAlign: 'center'}}>
-          Users
-        </th>,
-        <th key="projects" style={{width: 100, textAlign: 'center'}}>
-          Projects
-        </th>,
+        {key: 'id', label: 'Checkin'},
+        {key: 'version', label: 'Version', width: 100, align: 'center'},
+        {key: 'events', label: 'Events (24h)', width: 120, align: 'center'},
+        {key: 'users', label: 'Users', width: 100, align: 'center'},
+        {key: 'projects', label: 'Projects', width: 100, align: 'center'},
       ]}
       columnsForRow={getRow}
       defaultParams={{per_page: 10}}
@@ -54,5 +45,3 @@ function BeaconCheckins({data}: Props) {
     />
   );
 }
-
-export default BeaconCheckins;

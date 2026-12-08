@@ -1,19 +1,15 @@
-import {prefersStackedNav} from 'sentry/components/nav/prefersStackedNav';
-import normalizeUrl from 'sentry/utils/url/normalizeUrl';
-
-const LEGACY_PROJECTS_BASE_PATHNAME = 'projects';
-const PROJECTS_BASE_PATHNAME = 'insights/projects';
+import type {Organization} from 'sentry/types/organization';
+import {normalizeUrl} from 'sentry/utils/url/normalizeUrl';
 
 export function makeProjectsPathname({
   path,
-  orgSlug,
+  organization,
 }: {
-  orgSlug: string;
+  organization: Organization;
   path: '/' | `/${string}/`;
 }) {
-  return normalizeUrl(
-    prefersStackedNav()
-      ? `/organizations/${orgSlug}/${PROJECTS_BASE_PATHNAME}${path}`
-      : `/organizations/${orgSlug}/${LEGACY_PROJECTS_BASE_PATHNAME}${path}`
-  );
+  const base = organization.features.includes('insights-to-dashboards-ui-rollout')
+    ? 'projects'
+    : 'insights/projects';
+  return normalizeUrl(`/organizations/${organization.slug}/${base}${path}`);
 }

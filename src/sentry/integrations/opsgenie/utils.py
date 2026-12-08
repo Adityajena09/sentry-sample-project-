@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, cast
+from typing import Any
 
 from sentry.constants import ObjectStatus
 from sentry.incidents.models.incident import IncidentStatus
@@ -28,7 +28,6 @@ def build_incident_attachment(
     organization: Organization,
     notification_uuid: str | None = None,
 ) -> dict[str, Any]:
-
     data = incident_attachment_info(
         metric_issue_context=metric_issue_context,
         alert_context=alert_context,
@@ -74,7 +73,9 @@ def attach_custom_priority(
     return data
 
 
-def get_team(team_id: int | str | None, org_integration: RpcOrganizationIntegration | None):
+def get_team(
+    team_id: int | str | None, org_integration: RpcOrganizationIntegration | None
+) -> dict[str, str] | None:
     if not org_integration:
         return None
     teams = org_integration.config.get("team_table")
@@ -93,8 +94,6 @@ def send_incident_alert_notification(
     organization: Organization,
     notification_uuid: str | None = None,
 ) -> bool:
-    from sentry.integrations.opsgenie.integration import OpsgenieIntegration
-
     result = integration_service.organization_context(
         organization_id=organization.id, integration_id=notification_context.integration_id
     )
@@ -110,10 +109,7 @@ def send_incident_alert_notification(
         logger.info("Opsgenie team removed, but the rule is still active.")
         return False
 
-    install = cast(
-        "OpsgenieIntegration",
-        integration.get_installation(organization_id=org_integration.organization_id),
-    )
+    install = integration.get_installation(organization_id=org_integration.organization_id)
     client = install.get_keyring_client(keyid=team["id"])
     attachment = build_incident_attachment(
         alert_context=alert_context,
@@ -126,7 +122,7 @@ def send_incident_alert_notification(
     )
 
     try:
-        resp = client.send_notification(attachment)
+        resp = client.send_metric_alert_notification(attachment)
         logger.info(
             "rule.success.opsgenie_incident_alert",
             extra={

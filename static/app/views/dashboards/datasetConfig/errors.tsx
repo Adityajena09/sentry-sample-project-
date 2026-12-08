@@ -1,41 +1,41 @@
-import {doEventsRequest} from 'sentry/actionCreators/events';
-import type {Client} from 'sentry/api';
-import type {PageFilters} from 'sentry/types/core';
 import type {TagCollection} from 'sentry/types/group';
-import type {
-  EventsStats,
-  GroupedMultiSeriesEventsStats,
-  MultiSeriesEventsStats,
-  Organization,
-} from 'sentry/types/organization';
+import type {Organization} from 'sentry/types/organization';
 import type {CustomMeasurementCollection} from 'sentry/utils/customMeasurements/customMeasurements';
 import type {EventsTableData, TableData} from 'sentry/utils/discover/discoverQuery';
 import type {MetaType} from 'sentry/utils/discover/eventView';
 import {getFieldRenderer} from 'sentry/utils/discover/fieldRenderers';
 import {
+  type Aggregation,
   ERROR_FIELDS,
   ERRORS_AGGREGATION_FUNCTIONS,
+  generateAggregateFields,
   getAggregations,
   type QueryFieldValue,
 } from 'sentry/utils/discover/fields';
-import type {DiscoverQueryRequestParams} from 'sentry/utils/discover/genericDiscoverQuery';
-import {doDiscoverQuery} from 'sentry/utils/discover/genericDiscoverQuery';
 import {DiscoverDatasets} from 'sentry/utils/discover/types';
 import type {AggregationKey} from 'sentry/utils/fields';
-import type {MEPState} from 'sentry/utils/performance/contexts/metricsEnhancedSetting';
-import type {OnDemandControlContext} from 'sentry/utils/performance/contexts/onDemandControl';
-import {getSeriesRequestData} from 'sentry/views/dashboards/datasetConfig/utils/getSeriesRequestData';
+import type {EventsTimeSeriesResponse} from 'sentry/utils/timeSeries/useFetchEventsTimeSeries';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import type {DashboardFilters, Widget, WidgetQuery} from 'sentry/views/dashboards/types';
+import {DisplayType} from 'sentry/views/dashboards/types';
+import {eventViewFromWidget} from 'sentry/views/dashboards/utils';
+import {EventsSearchBar} from 'sentry/views/dashboards/widgetBuilder/buildSteps/filterResultsStep/eventsSearchBar';
+import {
+  useErrorsSeriesQuery,
+  useErrorsTableQuery,
+} from 'sentry/views/dashboards/widgetCard/hooks/useErrorsWidgetQuery';
+import {useResultsSearchBarDataProvider} from 'sentry/views/discover/results/resultsSearchQueryBuilder';
 import type {FieldValueOption} from 'sentry/views/discover/table/queryField';
 import {FieldValueKind} from 'sentry/views/discover/table/types';
 import {generateFieldOptions} from 'sentry/views/discover/utils';
 
-import type {Widget, WidgetQuery} from '../types';
-import {DisplayType} from '../types';
-import {eventViewFromWidget} from '../utils';
-import {transformEventsResponseToSeries} from '../utils/transformEventsResponseToSeries';
-import {EventsSearchBar} from '../widgetBuilder/buildSteps/filterResultsStep/eventsSearchBar';
-
-import {type DatasetConfig, handleOrderByReset} from './base';
+import {eventsResponseTransforms} from './utils/eventsResponseTransforms';
+import {handleOrderByReset} from './utils/handleOrderByReset';
+import {
+  type DatasetConfig,
+  type SearchBarData,
+  type SearchBarDataProviderProps,
+} from './base';
 import {
   filterAggregateParams,
   filterSeriesSortOptions,
@@ -44,8 +44,7 @@ import {
   getTimeseriesSortOptions,
   renderEventIdAsLinkable,
   renderTraceAsLinkable,
-  transformEventsResponseToTable,
-} from './errorsAndTransactions';
+} from './events';
 
 const DEFAULT_WIDGET_QUERY: WidgetQuery = {
   name: '',
@@ -62,15 +61,38 @@ const DEFAULT_FIELD: QueryFieldValue = {
   kind: FieldValueKind.FUNCTION,
 };
 
+function useEventsSearchBarDataProvider(
+  props: SearchBarDataProviderProps
+): SearchBarData {
+  const {pageFilters, widgetQuery} = props;
+  const organization = useOrganization();
+  const eventView = eventViewFromWidget(
+    '',
+    widgetQuery ?? DEFAULT_WIDGET_QUERY,
+    pageFilters
+  );
+  const fields = eventView.hasAggregateField()
+    ? generateAggregateFields(organization, eventView.fields)
+    : eventView.fields;
+
+  return useResultsSearchBarDataProvider({
+    projectIds: eventView.project,
+    dataset: DiscoverDatasets.ERRORS,
+    fields,
+  });
+}
+
 export const ErrorsConfig: DatasetConfig<
-  EventsStats | MultiSeriesEventsStats | GroupedMultiSeriesEventsStats,
+  EventsTimeSeriesResponse,
   TableData | EventsTableData
 > = {
+  defaultCategoryField: 'title',
   defaultField: DEFAULT_FIELD,
   defaultWidgetQuery: DEFAULT_WIDGET_QUERY,
   enableEquations: true,
   getCustomFieldRenderer: getCustomEventsFieldRenderer,
   SearchBar: EventsSearchBar,
+  useSearchBarDataProvider: useEventsSearchBarDataProvider,
   filterSeriesSortOptions,
   filterYAxisAggregateParams,
   filterYAxisOptions,
@@ -84,35 +106,14 @@ export const ErrorsConfig: DatasetConfig<
     DisplayType.AREA,
     DisplayType.BAR,
     DisplayType.BIG_NUMBER,
+    DisplayType.CATEGORICAL_BAR,
     DisplayType.LINE,
     DisplayType.TABLE,
     DisplayType.TOP_N,
   ],
-  getTableRequest: (
-    api: Client,
-    _widget: Widget,
-    query: WidgetQuery,
-    organization: Organization,
-    pageFilters: PageFilters,
-    _onDemandControlContext?: OnDemandControlContext,
-    limit?: number,
-    cursor?: string,
-    referrer?: string,
-    _mepSetting?: MEPState | null
-  ) => {
-    return getEventsRequest(
-      api,
-      query,
-      organization,
-      pageFilters,
-      limit,
-      cursor,
-      referrer
-    );
-  },
-  getSeriesRequest: getErrorsSeriesRequest,
-  transformTable: transformEventsResponseToTable,
-  transformSeries: transformEventsResponseToSeries,
+  useSeriesQuery: useErrorsSeriesQuery,
+  useTableQuery: useErrorsTableQuery,
+  ...eventsResponseTransforms,
   filterAggregateParams,
 };
 
@@ -127,19 +128,20 @@ function getEventsTableFieldOptions(
     tagKeys: Object.values(tags ?? {}).map(({key}) => key),
     aggregations: Object.keys(aggregates)
       .filter(key => ERRORS_AGGREGATION_FUNCTIONS.includes(key as AggregationKey))
-      .reduce((obj, key) => {
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-        obj[key] = aggregates[key];
+      .reduce<Record<string, Aggregation>>((obj, key) => {
+        obj[key] = aggregates[key]!;
         return obj;
       }, {}),
     fieldKeys: ERROR_FIELDS,
   });
 }
 
-export function getCustomEventsFieldRenderer(
+function getCustomEventsFieldRenderer(
   field: string,
   meta: MetaType,
-  widget?: Widget
+  widget?: Widget,
+  _organization?: Organization,
+  dashboardFilters?: DashboardFilters
 ) {
   if (field === 'id') {
     return renderEventIdAsLinkable;
@@ -149,75 +151,14 @@ export function getCustomEventsFieldRenderer(
     return renderTraceAsLinkable(widget);
   }
 
-  return getFieldRenderer(field, meta, false);
-}
-
-export function getEventsRequest(
-  api: Client,
-  query: WidgetQuery,
-  organization: Organization,
-  pageFilters: PageFilters,
-  limit?: number,
-  cursor?: string,
-  referrer?: string
-) {
-  const url = `/organizations/${organization.slug}/events/`;
-  const eventView = eventViewFromWidget('', query, pageFilters);
-
-  const params: DiscoverQueryRequestParams = {
-    per_page: limit,
-    cursor,
-    referrer,
-    dataset: DiscoverDatasets.ERRORS,
-  };
-
-  if (query.orderby) {
-    params.sort = typeof query.orderby === 'string' ? [query.orderby] : query.orderby;
-  }
-
-  return doDiscoverQuery<EventsTableData>(
-    api,
-    url,
-    {
-      ...eventView.generateQueryStringObject(),
-      ...params,
-    },
-    // Tries events request up to 3 times on rate limit
-    {
-      retry: {
-        statusCodes: [429],
-        tries: 3,
-      },
-    }
-  );
+  return getFieldRenderer(field, meta, false, widget, dashboardFilters);
 }
 
 // The y-axis options are a strict set of available aggregates
-export function filterYAxisOptions(_displayType: DisplayType) {
+function filterYAxisOptions(_displayType: DisplayType) {
   return (option: FieldValueOption) => {
     return ERRORS_AGGREGATION_FUNCTIONS.includes(
       option.value.meta.name as AggregationKey
     );
   };
-}
-
-function getErrorsSeriesRequest(
-  api: Client,
-  widget: Widget,
-  queryIndex: number,
-  organization: Organization,
-  pageFilters: PageFilters,
-  _onDemandControlContext?: OnDemandControlContext,
-  referrer?: string,
-  _mepSetting?: MEPState | null
-) {
-  const requestData = getSeriesRequestData(
-    widget,
-    queryIndex,
-    organization,
-    pageFilters,
-    DiscoverDatasets.ERRORS,
-    referrer
-  );
-  return doEventsRequest<true>(api, requestData);
 }

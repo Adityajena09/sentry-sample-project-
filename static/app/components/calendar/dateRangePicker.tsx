@@ -2,10 +2,12 @@ import {useCallback, useMemo} from 'react';
 import type {DateRangeProps, Range, RangeKeyDict} from 'react-date-range';
 import {DateRange} from 'react-date-range';
 
-import CalendarStylesWrapper from './calendarStylesWrapper';
+import {CalendarStylesWrapper} from './calendarStylesWrapper';
 
-export interface DateRangePickerProps
-  extends Omit<DateRangeProps, 'ranges' | 'onChange'> {
+export interface DateRangePickerProps extends Omit<
+  DateRangeProps,
+  'ranges' | 'onChange'
+> {
   onChange: (range: Range) => void;
   endDate?: Date;
   startDate?: Date;
@@ -19,7 +21,7 @@ function isRangeSelection(rangesByKey: RangeKeyDict): rangesByKey is RangeSelect
   return rangesByKey?.[PRIMARY_RANGE_KEY] !== undefined;
 }
 
-function DateRangePicker({
+export default function DateRangePicker({
   onChange: incomingOnChange,
   startDate,
   endDate,
@@ -46,5 +48,3 @@ function DateRangePicker({
     </CalendarStylesWrapper>
   );
 }
-
-export default DateRangePicker;

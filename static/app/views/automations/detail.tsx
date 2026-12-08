@@ -1,122 +1,352 @@
-/* eslint-disable no-alert */
-import {Fragment} from 'react';
-import styled from '@emotion/styled';
+import {Fragment, useState} from 'react';
+import {IconEdit} from '@sentry/icons/edit';
 
-import {Flex} from 'sentry/components/container/flex';
-import {Button, LinkButton} from 'sentry/components/core/button';
-import {DateTime} from 'sentry/components/dateTime';
-import {KeyValueTable, KeyValueTableRow} from 'sentry/components/keyValueTable';
-import SentryDocumentTitle from 'sentry/components/sentryDocumentTitle';
-import TimeSince from 'sentry/components/timeSince';
-import {ActionsProvider} from 'sentry/components/workflowEngine/layout/actions';
-import {BreadcrumbsProvider} from 'sentry/components/workflowEngine/layout/breadcrumbs';
-import DetailLayout from 'sentry/components/workflowEngine/layout/detail';
-import Section from 'sentry/components/workflowEngine/ui/section';
-import {useWorkflowEngineFeatureGate} from 'sentry/components/workflowEngine/useWorkflowEngineFeatureGate';
-import {IconEdit} from 'sentry/icons';
+import {Alert} from '@sentry/scraps/alert';
+import {Button, LinkButton} from '@sentry/scraps/button';
+import {DateTime} from '@sentry/scraps/dateTime';
+import {DescriptionList} from '@sentry/scraps/descriptionList';
+import {getDuration} from '@sentry/scraps/duration';
+import {Container, Flex} from '@sentry/scraps/layout';
+import {toast} from '@sentry/scraps/toast';
+
+import {ErrorBoundary} from 'sentry/components/errorBoundary';
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {PageFiltersContainer} from 'sentry/components/pageFilters/container';
+import {DatePageFilter} from 'sentry/components/pageFilters/date/datePageFilter';
+import {usePageFilters} from 'sentry/components/pageFilters/usePageFilters';
+import {Placeholder} from 'sentry/components/placeholder';
+import {SentryDocumentTitle} from 'sentry/components/sentryDocumentTitle';
+import {TimeSince} from 'sentry/components/timeSince';
+import {DetailLayout} from 'sentry/components/workflowEngine/layout/detail';
+import {DetailSection} from 'sentry/components/workflowEngine/ui/detailSection';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import AutomationHistoryList from 'sentry/views/automations/components/automationHistoryList';
-import ConditionsPanel from 'sentry/views/automations/components/conditionsPanel';
-import ConnectedMonitorsList from 'sentry/views/automations/components/connectedMonitorsList';
+import type {Automation} from 'sentry/types/workflowEngine/automations';
+import {getUtcDateString} from 'sentry/utils/dates';
+import {defined} from 'sentry/utils/defined';
+import {VisuallyCompleteWithData} from 'sentry/utils/performanceForSentry';
+import {RequestError} from 'sentry/utils/requestError/requestError';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useParams} from 'sentry/utils/useParams';
+import {useUserFromId} from 'sentry/utils/useUserFromId';
+import {TopBar} from 'sentry/views/navigation/topBar';
+import {useLLMContext} from 'sentry/views/seerExplorer/contexts/llmContext';
+import {registerLLMContext} from 'sentry/views/seerExplorer/contexts/registerLLMContext';
 
-function HistoryAndConnectedMonitors() {
-  return (
-    <div>
-      <Section title={t('History')}>
-        <AutomationHistoryList history={[]} />
-      </Section>
-      <Section title={t('Connected Monitors')}>
-        <ConnectedMonitorsList monitors={[]} />
-      </Section>
-    </div>
+import {AutomationFeedbackButton} from './components/automationFeedbackButton';
+import {AutomationHistoryList} from './components/automationHistoryList';
+import {AutomationStatsChart} from './components/automationStatsChart';
+import {ConditionsPanel} from './components/conditionsPanel';
+import {ConnectedMonitorsList} from './components/connectedMonitorsList';
+import {ConnectedProjectsList} from './components/connectedProjectsList';
+import {DisabledAlert} from './components/disabledAlert';
+import {useAutomationEditPermission} from './hooks/useCanEditAutomation';
+import {getAutomationActionsWarning} from './hooks/utils';
+import {dataConditionGroupToLLMContext} from './utils/automationLLMContext';
+import {useAutomationQuery, useUpdateAutomation} from './hooks';
+import {makeAutomationBasePathname, makeAutomationEditPathname} from './pathnames';
+
+const CONTEXT_HINT =
+  'Sentry alert detail page. This alert runs its actions when an issue matches its conditions. ' +
+  'triggers is the condition group that starts the alert; actionFilters are the groups that gate ' +
+  'each set of actions. Every action reports where it lands — targetDisplay is the resolved ' +
+  'channel, team, or user name, and targetIdentifier the raw id behind it. ' +
+  'throttleMinutes is how long the alert waits before firing again for the same issue; null means ' +
+  'it notifies on every trigger. statusWarning is non-null when the alert cannot run as configured. ' +
+  'The page also shows a fire-history table and a stats chart. Neither is in this node, so use a ' +
+  'tool call for how often this alert has actually fired.';
+
+function AutomationDetailContentInner({automation}: {automation: Automation}) {
+  const organization = useOrganization();
+  const {selection} = usePageFilters();
+  const {start, end, period, utc} = selection.datetime;
+
+  const warning = getAutomationActionsWarning(automation);
+  const [monitorListCursor, setMonitorListCursor] = useState<string | undefined>(
+    undefined
   );
-}
+  const hasConnections = !!automation.detectorIds.length;
 
-function Details() {
+  useLLMContext({
+    contextHint: CONTEXT_HINT,
+    id: automation.id,
+    name: automation.name,
+    enabled: automation.enabled,
+    environment: automation.environment,
+    lastTriggered: automation.lastTriggered,
+    // `?? null` so the key survives serialization when the alert notifies on
+    // every trigger, where there is no throttle at all.
+    throttleMinutes: automation.config.frequency ?? null,
+    connectedMonitorIds: automation.detectorIds,
+    triggers: automation.triggers
+      ? dataConditionGroupToLLMContext(automation.triggers)
+      : null,
+    actionFilters: automation.actionFilters.map(dataConditionGroupToLLMContext),
+    statusWarning: warning?.message ?? null,
+  });
+
   return (
-    <div>
-      <Flex column gap={space(1)}>
-        <SectionHeading>{t('Last Triggered')}</SectionHeading>
-        <span>
-          <TimeSince date={new Date()} />
-        </span>
-      </Flex>
-      <Flex column gap={space(1)}>
-        <SectionHeading>{t('Conditions')}</SectionHeading>
-        <ConditionsPanel
-          when_conditions={[
-            t('An issue escalates'),
-            t('A new event is captured for an issue'),
-          ]}
-          if_conditions={[
-            t('Issue is assigned to no one'),
-            t('Current issue priority is high'),
-          ]}
-          actions={[
-            t(
-              'Notify Suggested Assignees and if none can be found then notify Recently Active Members'
-            ),
+    <SentryDocumentTitle title={automation.name}>
+      <DetailLayout>
+        <TopBar.Slot
+          name="breadcrumbs"
+          title={{type: 'page-title', label: automation.name}}
+          items={[
+            {
+              type: 'link',
+              label: t('Alerts'),
+              to: makeAutomationBasePathname(organization.slug),
+            },
           ]}
         />
-      </Flex>
-      <Flex column gap={space(1)}>
-        <SectionHeading>{t('Details')}</SectionHeading>
-        <KeyValueTable>
-          <KeyValueTableRow
-            keyName={t('Date created')}
-            value={<DateTime date={new Date()} dateOnly year />}
-          />
-          <KeyValueTableRow keyName={t('Created by')} value="Jane Doe" />
-          <KeyValueTableRow
-            keyName={t('Last modified')}
-            value={<TimeSince date={new Date()} />}
-          />
-          <KeyValueTableRow keyName={t('Team')} value="Platform" />
-        </KeyValueTable>
-      </Flex>
-    </div>
-  );
-}
+        <AutomationFeedbackButton />
+        <DetailLayout.Body>
+          <DetailLayout.Main>
+            <DisabledAlert automation={automation} />
 
-export default function AutomationDetail() {
-  useWorkflowEngineFeatureGate({redirect: true});
+            {automation.enabled && warning && (
+              <Alert variant={warning.color === 'warning' ? 'warning' : 'danger'}>
+                {warning.message}
+              </Alert>
+            )}
 
-  return (
-    <SentryDocumentTitle title={t('Automation')} noSuffix>
-      <BreadcrumbsProvider crumb={{label: t('Automations'), to: '/automations'}}>
-        <ActionsProvider actions={<Actions />}>
-          <DetailLayout>
-            <DetailLayout.Main>
-              <HistoryAndConnectedMonitors />
-            </DetailLayout.Main>
-            <DetailLayout.Sidebar>
-              <Details />
-            </DetailLayout.Sidebar>
-          </DetailLayout>
-        </ActionsProvider>
-      </BreadcrumbsProvider>
+            {!hasConnections && (
+              <Alert variant="warning">
+                {t(
+                  'This alert is not connected to a project or monitor and will not trigger.'
+                )}
+              </Alert>
+            )}
+
+            <PageFiltersContainer>
+              <Flex align="center" justify="between" gap="md">
+                <DatePageFilter />
+                <Flex flex={1} justify="end" gap="md">
+                  <Actions automation={automation} size="sm" />
+                </Flex>
+              </Flex>
+
+              <ErrorBoundary>
+                <AutomationStatsChart
+                  automationId={automation.id}
+                  period={period ?? ''}
+                  start={start ?? null}
+                  end={end ?? null}
+                  utc={utc ?? null}
+                />
+              </ErrorBoundary>
+
+              <DetailSection title={t('History')}>
+                <ErrorBoundary mini>
+                  <AutomationHistoryList
+                    automationId={automation.id}
+                    query={{
+                      ...(period && {statsPeriod: period}),
+                      start: start ? getUtcDateString(start) : undefined,
+                      end: end ? getUtcDateString(end) : undefined,
+                      utc: utc ? 'true' : undefined,
+                    }}
+                  />
+                </ErrorBoundary>
+              </DetailSection>
+
+              <DetailSection
+                title={t('Connected Projects')}
+                description={t(
+                  'All issues belonging to a connected project will trigger this alert when conditions are met.'
+                )}
+              >
+                <ErrorBoundary mini>
+                  <ConnectedProjectsList automationId={automation.id} />
+                </ErrorBoundary>
+              </DetailSection>
+
+              <DetailSection
+                title={t('Connected Monitors')}
+                description={t(
+                  'Issues created by a connected monitor will trigger this alert when conditions are met.'
+                )}
+              >
+                <ErrorBoundary mini>
+                  <ConnectedMonitorsList
+                    workflowId={automation.id}
+                    cursor={monitorListCursor}
+                    onCursor={setMonitorListCursor}
+                    query="!type:issue_stream"
+                  />
+                </ErrorBoundary>
+              </DetailSection>
+            </PageFiltersContainer>
+          </DetailLayout.Main>
+
+          <DetailLayout.Sidebar>
+            <DetailSection title={t('Last Triggered')}>
+              {automation.lastTriggered ? (
+                <Flex gap="md">
+                  <TimeSince date={automation.lastTriggered} />
+                  <Flex>
+                    (
+                    <DateTime
+                      date={automation.lastTriggered}
+                      year="always"
+                      showTimezone
+                    />
+                    )
+                  </Flex>
+                </Flex>
+              ) : (
+                t('Never')
+              )}
+            </DetailSection>
+            <DetailSection title={t('Environment')}>
+              {automation.environment || t('All environments')}
+            </DetailSection>
+            <DetailSection title={t('Throttling')}>
+              {automation.config.frequency
+                ? getDuration(automation.config.frequency * 60)
+                : t('Notify on every trigger')}
+            </DetailSection>
+            <DetailSection title={t('Conditions')}>
+              <ErrorBoundary mini>
+                <ConditionsPanel
+                  triggers={automation.triggers}
+                  actionFilters={automation.actionFilters}
+                />
+              </ErrorBoundary>
+            </DetailSection>
+            <DetailSection title={t('Details')}>
+              <ErrorBoundary mini>
+                <Container marginBottom="xl">
+                  <DescriptionList striped>
+                    <DescriptionList.Term>{t('Date created')}</DescriptionList.Term>
+                    <DescriptionList.Details>
+                      <DateTime date={automation.dateCreated} mode="date" year="always" />
+                    </DescriptionList.Details>
+                    <DescriptionList.Term>{t('Created by')}</DescriptionList.Term>
+                    <DescriptionList.Details>
+                      <UserDisplayName id={automation.createdBy} />
+                    </DescriptionList.Details>
+                    <DescriptionList.Term>{t('Last modified')}</DescriptionList.Term>
+                    <DescriptionList.Details>
+                      <TimeSince date={automation.dateUpdated} />
+                    </DescriptionList.Details>
+                  </DescriptionList>
+                </Container>
+              </ErrorBoundary>
+            </DetailSection>
+          </DetailLayout.Sidebar>
+        </DetailLayout.Body>
+      </DetailLayout>
     </SentryDocumentTitle>
   );
 }
 
-function Actions() {
-  const disable = () => {
-    window.alert('disable');
+const AutomationDetailContent = registerLLMContext(
+  'alert-detail',
+  AutomationDetailContentInner
+);
+
+function AutomationDetailLoadingStates({automationId}: {automationId: string}) {
+  const {
+    data: automation,
+    isPending,
+    isError,
+    error,
+    refetch,
+  } = useAutomationQuery(automationId);
+
+  if (isPending) {
+    return <LoadingIndicator />;
+  }
+
+  if (isError) {
+    return (
+      <LoadingError
+        message={
+          error instanceof RequestError && error.status === 404
+            ? t('The alert could not be found.')
+            : undefined
+        }
+        onRetry={refetch}
+      />
+    );
+  }
+
+  return <AutomationDetailContent automation={automation} />;
+}
+
+export default function AutomationDetail() {
+  const params = useParams<{automationId: string}>();
+
+  const {data: automation, isPending} = useAutomationQuery(params.automationId);
+
+  return (
+    <VisuallyCompleteWithData
+      id="AutomationDetails-Body"
+      isLoading={isPending}
+      hasData={defined(automation)}
+    >
+      <AutomationDetailLoadingStates automationId={params.automationId} />
+    </VisuallyCompleteWithData>
+  );
+}
+
+function Actions({automation, size}: {automation: Automation; size?: 'sm'}) {
+  const organization = useOrganization();
+  const {mutate: updateAutomation, isPending: isUpdating} = useUpdateAutomation();
+  const {
+    canEdit,
+    disabledReason,
+    isPending: isPermissionPending,
+  } = useAutomationEditPermission(automation.id);
+
+  const toggleDisabled = () => {
+    const newEnabled = !automation.enabled;
+    updateAutomation(
+      {id: automation.id, name: automation.name, enabled: newEnabled},
+      {
+        onSuccess: () => {
+          toast.success(newEnabled ? t('Alert enabled') : t('Alert disabled'));
+        },
+      }
+    );
   };
+
   return (
     <Fragment>
-      <Button onClick={disable} size="sm">
-        {t('Disable')}
+      <Button
+        variant="secondary"
+        size={size}
+        onClick={toggleDisabled}
+        busy={isUpdating || isPermissionPending}
+        disabled={!canEdit}
+        tooltipProps={{title: disabledReason}}
+      >
+        {automation.enabled ? t('Disable') : t('Enable')}
       </Button>
-      <LinkButton to="/monitors/edit" priority="primary" icon={<IconEdit />} size="sm">
+      <LinkButton
+        to={makeAutomationEditPathname(organization.slug, automation.id)}
+        disabled={!canEdit}
+        tooltipProps={{title: disabledReason}}
+        variant="primary"
+        icon={<IconEdit />}
+        size={size}
+      >
         {t('Edit')}
       </LinkButton>
     </Fragment>
   );
 }
 
-export const SectionHeading = styled('h4')`
-  font-size: ${p => p.theme.fontSizeMedium};
-  margin: 0;
-`;
+function UserDisplayName({id}: {id: string | undefined}) {
+  const {data: createdByUser, isPending} = useUserFromId({
+    id: id ? Number(id) : undefined,
+  });
+  if (!id) {
+    return '—';
+  }
+  if (isPending) {
+    return <Placeholder height="20px" />;
+  }
+  return createdByUser?.name || createdByUser?.email || t('Unknown');
+}

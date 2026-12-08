@@ -1,31 +1,26 @@
 import {OrganizationFixture} from 'sentry-fixture/organization';
-import {ProjectFixture} from 'sentry-fixture/project';
+import {DetailedProjectFixture} from 'sentry-fixture/project';
 
 import {SubscriptionFixture} from 'getsentry-test/fixtures/subscription';
-import {initializeOrg} from 'sentry-test/initializeOrg';
-import {cleanup, render, screen, userEvent} from 'sentry-test/reactTestingLibrary';
+import {render, screen, userEvent} from 'sentry-test/reactTestingLibrary';
 
 import {DATA_CATEGORY_INFO} from 'sentry/constants';
 import {DataCategoryExact} from 'sentry/types/core';
 
-import SubscriptionStore from 'getsentry/stores/subscriptionStore';
-import SpikeProtectionHistoryTable from 'getsentry/views/spikeProtection/spikeProtectionHistoryTable';
+import {SubscriptionStore} from 'getsentry/stores/subscriptionStore';
+import {SpikeProtectionHistoryTable} from 'getsentry/views/spikeProtection/spikeProtectionHistoryTable';
 import type {SpikeDetails} from 'getsentry/views/spikeProtection/types';
 
 import {SPIKE_PROTECTION_OPTION_DISABLED} from './constants';
 
 describe('SpikeProtectionHistoryTable', () => {
-  const {router, organization} = initializeOrg({
-    organization: OrganizationFixture({
-      features: ['discover-basic'],
-    }),
-  });
+  const organization = OrganizationFixture({features: ['discover-basic']});
   const subscription = SubscriptionFixture({organization});
 
-  const project = ProjectFixture();
+  const project = DetailedProjectFixture();
 
   const dataCategoryInfo = DATA_CATEGORY_INFO[DataCategoryExact.ERROR];
-  let mockPost: any;
+  let mockPost: jest.Mock;
 
   beforeEach(() => {
     project.options = {[SPIKE_PROTECTION_OPTION_DISABLED]: false};
@@ -39,11 +34,7 @@ describe('SpikeProtectionHistoryTable', () => {
     });
   });
 
-  afterEach(() => {
-    cleanup();
-  });
-
-  it('renders an empty state when no spikes are provided', async () => {
+  it('renders an empty state when no spikes are provided', () => {
     render(
       <SpikeProtectionHistoryTable
         spikes={[]}
@@ -51,10 +42,10 @@ describe('SpikeProtectionHistoryTable', () => {
         project={project}
         onEnableSpikeProtection={() => {}}
       />,
-      {router, organization}
+      {organization}
     );
 
-    const emptyState = await screen.findByTestId('spike-history-empty');
+    const emptyState = screen.getByTestId('spike-history-empty');
     expect(emptyState).toBeInTheDocument();
     const emptyMessage = screen.getByText(/No Significant Spikes/);
     expect(emptyMessage).toBeInTheDocument();
@@ -71,7 +62,7 @@ describe('SpikeProtectionHistoryTable', () => {
         project={project}
         onEnableSpikeProtection={onEnableFunction}
       />,
-      {router, organization}
+      {organization}
     );
 
     const disabledState = screen.getByTestId('spike-history-disabled');
@@ -99,30 +90,30 @@ describe('SpikeProtectionHistoryTable', () => {
         dataCategory: dataCategoryInfo.name,
       },
     ];
-    render(
+    const {router} = render(
       <SpikeProtectionHistoryTable
         spikes={spikes}
         dataCategoryInfo={dataCategoryInfo}
         project={project}
         onEnableSpikeProtection={() => {}}
       />,
-      {router, organization}
+      {organization}
     );
-    await screen.findByTestId('spike-protection-history-table');
+    screen.getByTestId('spike-protection-history-table');
     screen.getByText('2wk');
     screen.getByText('1.3M');
     screen.getByText('500K');
 
-    const headers = screen.getAllByTestId('table-header');
+    const headers = screen.getAllByRole('columnheader');
     expect(headers).toHaveLength(5);
 
     const discoverLink = screen.getByTestId('spike-protection-discover-button');
-    expect(discoverLink).toHaveTextContent(/Discover/);
+    expect(discoverLink).toHaveTextContent(/Explore/);
     await userEvent.click(discoverLink);
 
-    expect(router.push).toHaveBeenCalledWith(
+    expect(router.location).toEqual(
       expect.objectContaining({
-        pathname: expect.stringContaining('discover/homepage'),
+        pathname: expect.stringContaining('/errors'),
         query: expect.objectContaining({
           project: project.id,
           start: expect.stringContaining('2022-01-01'),
@@ -132,7 +123,7 @@ describe('SpikeProtectionHistoryTable', () => {
     );
   });
 
-  it('renders ongoing stored spike', async () => {
+  it('renders ongoing stored spike', () => {
     const storedSpikes: SpikeDetails[] = [
       {
         start: new Date(2022, 0, 2, 6, 0, 0, 0).toISOString(),
@@ -149,12 +140,12 @@ describe('SpikeProtectionHistoryTable', () => {
         project={project}
         onEnableSpikeProtection={() => {}}
       />,
-      {router, organization}
+      {organization}
     );
 
-    await screen.findByTestId('spike-protection-history-table');
+    screen.getByTestId('spike-protection-history-table');
     screen.getByText('Ongoing');
     screen.getByText('200K');
-    screen.getByText('Jan 2nd 2022 - present');
+    screen.getByText('Jan 2, 2022 - present');
   });
 });

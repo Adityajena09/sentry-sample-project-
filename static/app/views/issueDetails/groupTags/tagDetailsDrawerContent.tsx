@@ -1,147 +1,145 @@
 import {Fragment, useState} from 'react';
-import styled from '@emotion/styled';
+import {IconEllipsis} from '@sentry/icons/ellipsis';
+import {IconOpen} from '@sentry/icons/open';
+import {useQuery} from '@tanstack/react-query';
 import type {LocationDescriptor} from 'history';
+import {parseAsString, useQueryStates} from 'nuqs';
 
-import {useFetchIssueTag, useFetchIssueTagValues} from 'sentry/actionCreators/group';
+import {Button} from '@sentry/scraps/button';
+import {DropdownMenu} from '@sentry/scraps/dropdownMenu';
+import {Container, Flex} from '@sentry/scraps/layout';
+import {Link} from '@sentry/scraps/link';
+import {OverlayTrigger} from '@sentry/scraps/overlayTrigger';
+import {Pagination} from '@sentry/scraps/pagination';
+import {RevealOnHover} from '@sentry/scraps/revealOnHover';
+import {Table} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
+
+import {
+  issueTagValuesApiOptions,
+  fetchIssueTagApiOptions,
+} from 'sentry/actionCreators/group';
 import {openNavigateToExternalLinkModal} from 'sentry/actionCreators/modal';
-import {Button} from 'sentry/components/core/button';
 import {DeviceName} from 'sentry/components/deviceName';
-import {DropdownMenu} from 'sentry/components/dropdownMenu';
 import {getContextIcon} from 'sentry/components/events/contexts/utils';
-import Link from 'sentry/components/links/link';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import Pagination from 'sentry/components/pagination';
-import TimeSince from 'sentry/components/timeSince';
-import {IconArrow, IconEllipsis, IconOpen} from 'sentry/icons';
+import {extractSelectionParameters} from 'sentry/components/pageFilters/parse';
+import {TimeSince} from 'sentry/components/timeSince';
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import type {Group, Tag, TagValue} from 'sentry/types/group';
-import {percent} from 'sentry/utils';
+import {escapeDoubleQuotes, percent} from 'sentry/utils';
+import {selectJsonWithHeaders} from 'sentry/utils/api/apiOptions';
 import {SavedQueryDatasets} from 'sentry/utils/discover/types';
-import {isUrl} from 'sentry/utils/string/isUrl';
-import useCopyToClipboard from 'sentry/utils/useCopyToClipboard';
+import {getPaginationProps} from 'sentry/utils/pagination';
+import {escapeIssueTagKey, generateQueryWithTag} from 'sentry/utils/queryString';
+import {isValidUrl} from 'sentry/utils/string/isValidUrl';
+import {applyQueryParamsUpdates} from 'sentry/utils/url/queryParamsFromLocation';
+import {useCopyToClipboard} from 'sentry/utils/useCopyToClipboard';
 import {useLocation} from 'sentry/utils/useLocation';
-import {useNavigate} from 'sentry/utils/useNavigate';
-import useOrganization from 'sentry/utils/useOrganization';
-import {useParams} from 'sentry/utils/useParams';
+import {useOrganization} from 'sentry/utils/useOrganization';
 import {hasDatasetSelector} from 'sentry/views/dashboards/utils';
-import {TagBar} from 'sentry/views/issueDetails/groupTags/tagDistribution';
-import {useIssueDetailsEventView} from 'sentry/views/issueDetails/streamline/hooks/useIssueDetailsDiscoverQuery';
-import {getUserTagValue} from 'sentry/views/issueDetails/utils';
+import {useDistributionsDrawerTagKey} from 'sentry/views/issueDetails/groupDistributions/distributionsDrawerQuery';
+import {useIssueDetailsEventView} from 'sentry/views/issueDetails/hooks/issueDetailsEventsQuery';
+import {getUserTagValue, TAG_DRAWER_PARSERS} from 'sentry/views/issueDetails/utils';
 
-type TagSort = 'date' | 'count';
+import {TagDetailsTable, type TagSort} from './tagDetailsTable';
+import {TagBar} from './tagDistribution';
+
 const DEFAULT_SORT: TagSort = 'count';
+
+const SORT_LINK_PARSERS = {
+  ...TAG_DRAWER_PARSERS,
+  cursor: parseAsString,
+  page: parseAsString,
+};
+
+// Rows treat a null value (e.g. events without a user) the same as '' and render
+// it as "(empty)".
+type TagValueRow = TagValue & {value: string};
 
 export function TagDetailsDrawerContent({group}: {group: Group}) {
   const location = useLocation();
-  const navigate = useNavigate();
+  const [{tagDrawerCursor, tagDrawerSort}, setTagDrawerQuery] =
+    useQueryStates(TAG_DRAWER_PARSERS);
   const organization = useOrganization();
-  const {tagKey} = useParams<{tagKey: string}>();
-  const sortArrow = <IconArrow color="gray300" size="xs" direction="down" />;
+  // Only rendered while a tag is open.
+  const tagKey = useDistributionsDrawerTagKey() ?? '';
 
-  const sort: TagSort =
-    (location.query.tagDrawerSort as TagSort | undefined) ?? DEFAULT_SORT;
+  const sort = (tagDrawerSort as TagSort | null) ?? DEFAULT_SORT;
 
   const {
-    data: tagValues,
+    data: tagValuesResponse,
     isError: tagValuesIsError,
     isPending: tagValuesIsPending,
-    getResponseHeader,
-  } = useFetchIssueTagValues({
-    orgSlug: organization.slug,
-    groupId: group.id,
-    tagKey,
-    sort,
-    cursor: location.query.tagDrawerCursor as string | undefined,
+  } = useQuery({
+    ...issueTagValuesApiOptions({
+      organization,
+      groupId: group.id,
+      tagKey,
+      sort,
+      cursor: tagDrawerCursor ?? undefined,
+    }),
+    select: selectJsonWithHeaders,
   });
+  const tagValues = tagValuesResponse?.json.map((tv): TagValueRow => ({
+    ...tv,
+    value: tv.value ?? '',
+  }));
 
   const {
     data: tag,
     isError: tagIsError,
     isPending: tagIsPending,
-  } = useFetchIssueTag({
-    orgSlug: organization.slug,
-    groupId: group.id,
-    tagKey,
-  });
+  } = useQuery(fetchIssueTagApiOptions({organization, groupId: group.id, tagKey}));
 
   const isError = tagValuesIsError || tagIsError;
   const isPending = tagValuesIsPending || tagIsPending;
 
-  const {cursor: _cursor, page: _page, ...currentQuery} = location.query;
   const paginationCaption = tct('[count] results', {
     count: (tag?.uniqueValues ?? 0).toLocaleString(),
   });
 
-  if (isPending) {
-    return <LoadingIndicator />;
-  }
-
-  if (isError) {
-    return <LoadingError message={t('There was an error loading tag details')} />;
-  }
+  const getSortLocation = (newSort: TagSort) => ({
+    pathname: location.pathname,
+    query: applyQueryParamsUpdates(SORT_LINK_PARSERS, location, {
+      cursor: null,
+      page: null,
+      tagDrawerCursor: null,
+      tagDrawerSort: newSort,
+    }).query,
+  });
 
   return (
     <Fragment>
-      {tag && tagValues?.length && (
-        <Table>
-          <Header>
-            <ColumnTitle>{t('Value')}</ColumnTitle>
-            <ColumnSort
-              to={{
-                pathname: location.pathname,
-                query: {
-                  ...currentQuery,
-                  tagDrawerCursor: undefined,
-                  tagDrawerSort: 'date',
-                },
-              }}
-            >
-              {sort === 'date' && sortArrow}
-              {t('Last Seen')}
-            </ColumnSort>
-            <ColumnSort
-              to={{
-                pathname: location.pathname,
-                query: {
-                  ...currentQuery,
-                  tagDrawerCursor: undefined,
-                  tagDrawerSort: 'count',
-                },
-              }}
-            >
-              {sort === 'count' && sortArrow}
-              {t('Count')}
-            </ColumnSort>
-            <ShareColumnTitle>{t('Share')}</ShareColumnTitle>
-          </Header>
-          <Body>
-            {tagValues.map((tv, i) => (
+      <Container flexShrink={0}>
+        <TagDetailsTable sort={sort} getSortLocation={getSortLocation}>
+          {isPending ? (
+            <Table.Loading />
+          ) : isError ? (
+            <Table.Error message={t('There was an error loading tag details')} />
+          ) : tag && tagValues?.length ? (
+            tagValues.map((tv, i) => (
               <TagDetailsRow
                 key={`${tv.value}-${i}`}
                 group={group}
                 tag={tag}
                 tagValue={tv}
               />
-            ))}
-          </Body>
-        </Table>
+            ))
+          ) : (
+            <Table.Empty>{t('No tag values found')}</Table.Empty>
+          )}
+        </TagDetailsTable>
+      </Container>
+      {isPending || isError ? null : (
+        <Pagination
+          caption={paginationCaption}
+          onCursor={cursor =>
+            setTagDrawerQuery({tagDrawerCursor: cursor ?? null}, {history: 'push'})
+          }
+          size="xs"
+          {...getPaginationProps(tagValuesResponse?.headers.Link)}
+        />
       )}
-      <Pagination
-        caption={paginationCaption}
-        onCursor={(cursor, path, query) =>
-          navigate({
-            pathname: path,
-            query: {
-              ...query,
-              tagDrawerCursor: cursor,
-            },
-          })
-        }
-        size="xs"
-        pageLinks={getResponseHeader?.('Link')}
-      />
     </Fragment>
   );
 }
@@ -153,41 +151,70 @@ function TagDetailsRow({
 }: {
   group: Group;
   tag: Tag;
-  tagValue: TagValue;
+  tagValue: TagValueRow;
 }) {
   const organization = useOrganization();
+  const location = useLocation();
 
   const key = tagValue.key ?? tag.key;
   const query =
     key === 'environment'
-      ? {
-          environment: tagValue.value,
-        }
-      : {query: tagValue.query || `${key}:"${tagValue.value}"`};
+      ? {environment: tagValue.value, query: undefined}
+      : {
+          query:
+            tagValue.query ||
+            `${escapeIssueTagKey(key)}:"${escapeDoubleQuotes(tagValue.value)}"`,
+        };
+
   const allEventsLocation = {
-    pathname: `/organizations/${organization.slug}/issues/${group.id}/events/`,
-    query,
+    pathname: `/organizations/${organization.slug}/issues/${group.id}/events/recommended/`,
+    // Leave the drawer, it has no place on the events page.
+    query: {...location.query, ...query, drawer: undefined, tagKey: undefined},
   };
   const percentage = Math.round(percent(tagValue.count ?? 0, tag.totalValues ?? 0));
-  const displayPercentage = percentage < 1 ? '<1%' : `${percentage.toFixed(0)}%`;
+  // Ensure no item shows 100% when there are multiple tag values
+  const hasMultipleItems = (tag.uniqueValues ?? 0) > 1;
+  const cappedPercentage = hasMultipleItems && percentage >= 100 ? 99 : percentage;
+  const displayPercentage =
+    cappedPercentage < 1
+      ? '<1%'
+      : hasMultipleItems && percentage >= 100
+        ? '>99%'
+        : `${cappedPercentage.toFixed(0)}%`;
 
   return (
-    <Row>
-      <TagDetailsValue
-        valueLocation={allEventsLocation}
-        tagKey={key}
-        tagValue={tagValue}
-      />
-      <OverflowTimeSince date={tagValue.lastSeen} />
-      <RightAlignedValue>{tagValue.count.toLocaleString()}</RightAlignedValue>
-      <RightAlignedValue>{displayPercentage}</RightAlignedValue>
-      {tag.totalValues ? (
-        <TagBar percentage={percentage} style={{height: space(1.5)}} />
-      ) : (
-        '--'
+    <RevealOnHover>
+      {props => (
+        <Table.Row {...props} data-test-id="group-tag-value">
+          <Table.RowCell>
+            <TagDetailsValue
+              valueLocation={allEventsLocation}
+              tagKey={key}
+              tagValue={tagValue}
+            />
+          </Table.RowCell>
+          <Table.RowCell>
+            <Text ellipsis variant="inherit">
+              {textProps => <TimeSince {...textProps} date={tagValue.lastSeen} />}
+            </Text>
+          </Table.RowCell>
+          <Table.RowCell justify="end">{tagValue.count.toLocaleString()}</Table.RowCell>
+          <Table.RowCell justify="end" gap="md">
+            {displayPercentage}
+            {tag.totalValues ? (
+              <Container width="45px">
+                <TagBar percentage={percentage} />
+              </Container>
+            ) : (
+              '--'
+            )}
+          </Table.RowCell>
+          <Table.RowCell>
+            <TagValueActionsMenu group={group} tag={tag} tagValue={tagValue} />
+          </Table.RowCell>
+        </Table.Row>
       )}
-      <TagValueActionsMenu group={group} tag={tag} tagValue={tagValue} />
-    </Row>
+    </RevealOnHover>
   );
 }
 
@@ -197,41 +224,66 @@ function TagDetailsValue({
   tagValue,
 }: {
   tagKey: string;
-  tagValue: TagValue;
+  tagValue: TagValueRow;
   valueLocation: LocationDescriptor;
 }) {
   const userValues = getUserTagValue(tagValue);
-  const valueComponent =
-    tagKey === 'user' ? (
-      <UserValue>
-        {getContextIcon({
-          alias: 'user',
-          type: 'user',
-          value: tagValue,
-          contextIconProps: {
-            size: 'md',
-          },
-        })}
-        <div>{userValues.title}</div>
-        {userValues.subtitle && <UserSubtitle>{userValues.subtitle}</UserSubtitle>}
-      </UserValue>
-    ) : (
-      <DeviceName value={tagValue.value} />
-    );
+  const value =
+    tagValue.value === '' ? <Text variant="muted">{t('(empty)')}</Text> : tagValue.value;
+  let valueComponent: React.ReactNode = value;
+  if (tagValue.value !== '') {
+    if (tagKey === 'user') {
+      valueComponent = (
+        <Flex align="center" gap="sm" minWidth={0} overflow="hidden">
+          {getContextIcon({
+            alias: 'user',
+            type: 'user',
+            value: tagValue,
+            contextIconProps: {size: 'md'},
+          })}
+          <Flex wrap="wrap" gap="xs" minWidth={0}>
+            <Text>{userValues.title}</Text>
+            {userValues.subtitle && <Text variant="muted">{userValues.subtitle}</Text>}
+          </Flex>
+        </Flex>
+      );
+    } else if (tagKey === 'device') {
+      valueComponent = <DeviceName value={tagValue.value} />;
+    }
+  }
 
   return (
-    <Value>
-      <ValueLink to={valueLocation}>{valueComponent}</ValueLink>
-      {isUrl(tagValue.value) && (
-        <ExternalLinkbutton
-          priority="link"
-          icon={<IconOpen />}
-          aria-label="Open link"
-          size="xs"
-          onClick={() => openNavigateToExternalLinkModal({linkText: tagValue.value})}
-        />
+    <Flex gap="xs" align="center" minWidth={0} overflow="hidden">
+      <Container minWidth={0} overflow="hidden">
+        {layoutProps => (
+          <Text variant="primary">
+            {textProps => (
+              <Link
+                className={`${layoutProps.className} ${textProps.className}`}
+                to={valueLocation}
+              >
+                {valueComponent}
+              </Link>
+            )}
+          </Text>
+        )}
+      </Container>
+      {isValidUrl(tagValue.value) && (
+        <Text variant="muted">
+          {props => (
+            <Button
+              {...props}
+              variant="link"
+              icon={<IconOpen />}
+              aria-label="Open link"
+              data-test-id="group-tag-url"
+              size="xs"
+              onClick={() => openNavigateToExternalLinkModal({linkText: tagValue.value})}
+            />
+          )}
+        </Text>
       )}
-    </Value>
+    </Flex>
   );
 }
 
@@ -242,162 +294,70 @@ function TagValueActionsMenu({
 }: {
   group: Group;
   tag: Tag;
-  tagValue: TagValue;
+  tagValue: TagValueRow;
 }) {
   const organization = useOrganization();
-  const {onClick: handleCopy} = useCopyToClipboard({
-    text: tagValue.value,
-  });
-  const key = tagValue.key ?? tag.key;
-  const query = {query: tagValue.query || `${key}:"${tagValue.value}"`};
+  const location = useLocation();
+  const {copy} = useCopyToClipboard();
+
+  const referrer = 'tag-details-drawer';
+  const key = escapeIssueTagKey(tagValue.key ?? tag.key);
+  const query = tagValue.query
+    ? {query: tagValue.query}
+    : generateQueryWithTag({referrer}, {key, value: tagValue.value});
+  const globalSelectionParams = extractSelectionParameters(location.query);
   const eventView = useIssueDetailsEventView({group, queryProps: query});
   const [isVisible, setIsVisible] = useState(false);
 
   return (
-    <DropdownMenu
-      size="xs"
-      className={isVisible ? '' : 'invisible'}
-      onOpenChange={isOpen => setIsVisible(isOpen)}
-      triggerProps={{
-        'aria-label': t('Tag Value Actions Menu'),
-        icon: <IconEllipsis />,
-        showChevron: false,
-        size: 'xs',
-      }}
-      items={[
-        {
-          key: 'open-in-discover',
-          label: t('Open in Discover'),
-          to: eventView.getResultsViewUrlTarget(
-            organization,
-            false,
-            hasDatasetSelector(organization) ? SavedQueryDatasets.ERRORS : undefined
-          ),
-          hidden: !group || !organization.features.includes('discover-basic'),
-        },
-        {
-          key: 'view-events',
-          label: t('View other events with this tag value'),
-          to: {
-            pathname: `/organizations/${organization.slug}/issues/${group.id}/events/`,
-            query,
+    <RevealOnHover.Action visible={isVisible}>
+      <DropdownMenu
+        size="xs"
+        strategy="fixed"
+        onOpenChange={isOpen => setIsVisible(isOpen)}
+        trigger={triggerProps => (
+          <OverlayTrigger.IconButton
+            {...triggerProps}
+            aria-label={t('Tag Value Actions Menu')}
+            icon={<IconEllipsis />}
+          />
+        )}
+        items={[
+          {
+            key: 'open-in-discover',
+            label: t('Open in Explore'),
+            to: eventView.getResultsViewUrlTarget(
+              organization,
+              false,
+              hasDatasetSelector(organization) ? SavedQueryDatasets.ERRORS : undefined
+            ),
+            hidden: !group || !organization.features.includes('discover-basic'),
           },
-        },
-        {
-          key: 'view-issues',
-          label: t('Search issues with this tag value'),
-          to: {
-            pathname: `/organizations/${organization.slug}/issues/`,
-            query,
+          {
+            key: 'view-events',
+            label: t('View other events with this tag value'),
+            to: {
+              pathname: `/organizations/${organization.slug}/issues/${group.id}/events/`,
+              query: {...globalSelectionParams, ...query},
+            },
           },
-        },
-        {
-          key: 'copy-value',
-          label: t('Copy tag value to clipboard'),
-          onAction: handleCopy,
-        },
-      ]}
-    />
+          {
+            key: 'view-issues',
+            label: t('Search issues with this tag value'),
+            to: {
+              pathname: `/organizations/${organization.slug}/issues/`,
+              query: {...globalSelectionParams, ...query},
+            },
+          },
+          {
+            key: 'copy-value',
+            label: t('Copy tag value to clipboard'),
+            onAction: () =>
+              copy(tagValue.value, {successMessage: t('Copied tag value to clipboard')}),
+            hidden: tagValue.value === '',
+          },
+        ]}
+      />
+    </RevealOnHover.Action>
   );
 }
-
-const Table = styled('div')`
-  display: grid;
-  grid-template-columns: 1fr 0.22fr min-content min-content 45px min-content;
-  column-gap: ${space(1)};
-  row-gap: ${space(0.5)};
-  margin: 0 -${space(1)};
-
-  @media (min-width: ${p => p.theme.breakpoints.xlarge}) {
-    column-gap: ${space(2)};
-  }
-`;
-
-const ColumnTitle = styled('div')`
-  white-space: nowrap;
-  color: ${p => p.theme.subText};
-  font-weight: ${p => p.theme.fontWeightBold};
-`;
-
-const ShareColumnTitle = styled(ColumnTitle)`
-  text-align: center;
-`;
-
-const ColumnSort = styled(Link)`
-  display: flex;
-  gap: ${space(0.5)};
-  align-items: center;
-  white-space: nowrap;
-  color: ${p => p.theme.subText};
-  font-weight: ${p => p.theme.fontWeightBold};
-  text-decoration: underline;
-  text-decoration-style: dotted;
-  text-decoration-color: ${p => p.theme.textColor};
-  &:hover {
-    color: ${p => p.theme.subText};
-  }
-`;
-
-const Body = styled('div')`
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-`;
-
-const Header = styled(Body)`
-  border-bottom: 1px solid ${p => p.theme.border};
-  margin: 0 ${space(1)};
-`;
-
-const Row = styled(Body)`
-  &:nth-child(even) {
-    background: ${p => p.theme.backgroundSecondary};
-  }
-  align-items: center;
-  border-radius: 4px;
-  padding: ${space(0.25)} ${space(1)};
-
-  .invisible {
-    visibility: hidden;
-  }
-  &:hover,
-  &:active {
-    .invisible {
-      visibility: visible;
-    }
-  }
-`;
-
-const Value = styled('div')`
-  display: flex;
-  gap: ${space(0.5)};
-  align-items: center;
-`;
-
-const RightAlignedValue = styled('div')`
-  text-align: right;
-`;
-
-const UserSubtitle = styled('div')`
-  color: ${p => p.theme.subText};
-  display: inline-block; /* Prevent inheriting text decoration */
-`;
-
-const ValueLink = styled(Link)`
-  color: ${p => p.theme.textColor};
-  word-break: break-all;
-`;
-
-const OverflowTimeSince = styled(TimeSince)`
-  ${p => p.theme.overflowEllipsis};
-`;
-
-const ExternalLinkbutton = styled(Button)`
-  color: ${p => p.theme.subText};
-`;
-
-const UserValue = styled('div')`
-  display: flex;
-  gap: ${space(0.75)};
-  font-size: ${p => p.theme.fontSizeMedium};
-`;

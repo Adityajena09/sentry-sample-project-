@@ -1,21 +1,28 @@
 import {Fragment} from 'react';
-import {css} from '@emotion/react';
+import {css, type Theme} from '@emotion/react';
 
-import type {
-  EditOwnershipRulesModalOptions,
-  ModalRenderProps,
-} from 'sentry/actionCreators/modal';
+import type {ModalRenderProps} from '@sentry/scraps/modal';
+import {Heading} from '@sentry/scraps/text';
+
+import type {EditOwnershipRulesModalOptions} from 'sentry/actionCreators/modal';
 import {t} from 'sentry/locale';
-import theme from 'sentry/utils/theme';
 import {EditOwnershipRules} from 'sentry/views/settings/project/projectOwnership/editRulesModal';
 
 type Props = ModalRenderProps & EditOwnershipRulesModalOptions;
 
-function EditOwnershipRulesModal({Body, Header, onSave, closeModal, ...props}: Props) {
+export function EditOwnershipRulesModal({
+  Body,
+  Header,
+  onSave,
+  closeModal,
+  ...props
+}: Props) {
   return (
     <Fragment>
       <Header closeButton>
-        <h4>{t('Edit Ownership Rules')}</h4>
+        <Heading as="h4" size="xl">
+          {t('Edit Ownership Rules')}
+        </Heading>
       </Header>
       <Body>
         <EditOwnershipRules {...props} onSave={onSave} onCancel={closeModal} />
@@ -24,13 +31,11 @@ function EditOwnershipRulesModal({Body, Header, onSave, closeModal, ...props}: P
   );
 }
 
-export const modalCss = css`
-  @media (min-width: ${theme.breakpoints.small}) {
+export const modalCss = (theme: Theme) => css`
+  @media (min-width: ${theme.breakpoints.sm}) {
     width: 80%;
   }
   [role='document'] {
     overflow: initial;
   }
 `;
-
-export default EditOwnershipRulesModal;

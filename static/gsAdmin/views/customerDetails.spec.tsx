@@ -1,20 +1,19 @@
 import {ThemeProvider} from '@emotion/react';
 import {ConfigFixture} from 'sentry-fixture/config';
 import {OrganizationFixture} from 'sentry-fixture/organization';
+import {ThemeFixture} from 'sentry-fixture/theme';
 import {UserFixture} from 'sentry-fixture/user';
 
 import {BillingConfigFixture} from 'getsentry-test/fixtures/billingConfig';
 import {BillingHistoryFixture} from 'getsentry-test/fixtures/billingHistory';
 import {ChargeFixture} from 'getsentry-test/fixtures/charge';
 import {InvoiceFixture} from 'getsentry-test/fixtures/invoice';
-import {OnboardingTasksFixture} from 'getsentry-test/fixtures/onboardingTasks';
+import {MetricHistoryFixture} from 'getsentry-test/fixtures/metricHistory';
 import {OwnerFixture} from 'getsentry-test/fixtures/owner';
 import {PoliciesFixture} from 'getsentry-test/fixtures/policies';
 import {ProjectFixture} from 'getsentry-test/fixtures/project';
-import {
-  Am3DsEnterpriseSubscriptionFixture,
-  SubscriptionFixture,
-} from 'getsentry-test/fixtures/subscription';
+import {SubscriptionFixture} from 'getsentry-test/fixtures/subscription';
+import {PlanTier} from 'getsentry-test/planTier';
 import {initializeOrg} from 'sentry-test/initializeOrg';
 import {
   render,
@@ -25,22 +24,22 @@ import {
   waitFor,
   within,
 } from 'sentry-test/reactTestingLibrary';
-import selectEvent from 'sentry-test/selectEvent';
+import {selectEvent} from 'sentry-test/selectEvent';
 
-import ConfigStore from 'sentry/stores/configStore';
-import ModalStore from 'sentry/stores/modalStore';
+import {toast} from '@sentry/scraps/toast';
+
+import {ConfigStore} from 'sentry/stores/configStore';
 import {DataCategory} from 'sentry/types/core';
 import type {Organization} from 'sentry/types/organization';
-import theme from 'sentry/utils/theme';
-import * as useOrganization from 'sentry/utils/useOrganization';
 
-import {FREE_EVENTS_KEYS} from 'admin/components/addGiftEventsAction';
+import {getFreeEventsKey} from 'admin/components/addGiftEventsAction';
 import type {StatsGroup} from 'admin/components/customers/customerStats';
 import {populateChartData, useSeries} from 'admin/components/customers/customerStats';
-import CustomerDetails from 'admin/views/customerDetails';
+import {CustomerDetails} from 'admin/views/customerDetails';
 import type {Subscription} from 'getsentry/types';
-import {BillingType, PlanTier} from 'getsentry/types';
+import {BillingType} from 'getsentry/types';
 
+const theme = ThemeFixture();
 type Overwrite<T, U> = Pick<T, Exclude<keyof T, keyof U>> & U;
 
 type MockSubscription = Overwrite<
@@ -158,13 +157,8 @@ function Stats90DayFixture(): Response {
     ],
     groups: [
       {
-        by: {
-          outcome: 'invalid',
-          reason: 'browser-extensions',
-        },
-        totals: {
-          'sum(quantity)': 2300000,
-        },
+        by: {outcome: 'invalid', reason: 'browser-extensions'},
+        totals: {'sum(quantity)': 2300000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -175,13 +169,8 @@ function Stats90DayFixture(): Response {
         },
       },
       {
-        by: {
-          reason: 'cors',
-          outcome: 'invalid',
-        },
-        totals: {
-          'sum(quantity)': 2300000,
-        },
+        by: {reason: 'cors', outcome: 'invalid'},
+        totals: {'sum(quantity)': 2300000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -192,13 +181,8 @@ function Stats90DayFixture(): Response {
         },
       },
       {
-        by: {
-          reason: 'grace_period',
-          outcome: 'invalid',
-        },
-        totals: {
-          'sum(quantity)': 2200000,
-        },
+        by: {reason: 'grace_period', outcome: 'invalid'},
+        totals: {'sum(quantity)': 2200000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -209,13 +193,8 @@ function Stats90DayFixture(): Response {
         },
       },
       {
-        by: {
-          reason: 'usage_exceeded',
-          outcome: 'invalid',
-        },
-        totals: {
-          'sum(quantity)': 2200000,
-        },
+        by: {reason: 'usage_exceeded', outcome: 'invalid'},
+        totals: {'sum(quantity)': 2200000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -226,13 +205,8 @@ function Stats90DayFixture(): Response {
         },
       },
       {
-        by: {
-          reason: 'web-crawlers',
-          outcome: 'invalid',
-        },
-        totals: {
-          'sum(quantity)': 2300000,
-        },
+        by: {reason: 'web-crawlers', outcome: 'invalid'},
+        totals: {'sum(quantity)': 2300000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -243,13 +217,8 @@ function Stats90DayFixture(): Response {
         },
       },
       {
-        by: {
-          outcome: 'rate_limited',
-          reason: 'none',
-        },
-        totals: {
-          'sum(quantity)': 18000000,
-        },
+        by: {outcome: 'rate_limited', reason: 'none'},
+        totals: {'sum(quantity)': 18000000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -261,13 +230,8 @@ function Stats90DayFixture(): Response {
         },
       },
       {
-        by: {
-          reason: 'error-message',
-          outcome: 'invalid',
-        },
-        totals: {
-          'sum(quantity)': 2200000,
-        },
+        by: {reason: 'error-message', outcome: 'invalid'},
+        totals: {'sum(quantity)': 2200000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -278,13 +242,8 @@ function Stats90DayFixture(): Response {
         },
       },
       {
-        by: {
-          reason: 'legacy-browsers',
-          outcome: 'invalid',
-        },
-        totals: {
-          'sum(quantity)': 2300000,
-        },
+        by: {reason: 'legacy-browsers', outcome: 'invalid'},
+        totals: {'sum(quantity)': 2300000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -295,13 +254,8 @@ function Stats90DayFixture(): Response {
         },
       },
       {
-        by: {
-          reason: 'localhost',
-          outcome: 'invalid',
-        },
-        totals: {
-          'sum(quantity)': 2200000,
-        },
+        by: {reason: 'localhost', outcome: 'invalid'},
+        totals: {'sum(quantity)': 2200000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -312,13 +266,8 @@ function Stats90DayFixture(): Response {
         },
       },
       {
-        by: {
-          outcome: 'filtered',
-          reason: 'none',
-        },
-        totals: {
-          'sum(quantity)': 18000000,
-        },
+        by: {outcome: 'filtered', reason: 'none'},
+        totals: {'sum(quantity)': 18000000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -330,13 +279,8 @@ function Stats90DayFixture(): Response {
         },
       },
       {
-        by: {
-          reason: 'none',
-          outcome: 'accepted',
-        },
-        totals: {
-          'sum(quantity)': 18000000,
-        },
+        by: {reason: 'none', outcome: 'accepted'},
+        totals: {'sum(quantity)': 18000000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -381,13 +325,8 @@ function StatsBillingPeriodFixture(): Response {
     ],
     groups: [
       {
-        by: {
-          outcome: 'filtered',
-          reason: 'none',
-        },
-        totals: {
-          'sum(quantity)': 4000,
-        },
+        by: {outcome: 'filtered', reason: 'none'},
+        totals: {'sum(quantity)': 4000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 500, 500, 500, 500, 500, 500, 500, 500,
@@ -396,13 +335,8 @@ function StatsBillingPeriodFixture(): Response {
         },
       },
       {
-        by: {
-          outcome: 'filtered',
-          reason: 'browser-extensions',
-        },
-        totals: {
-          'sum(quantity)': 8000,
-        },
+        by: {outcome: 'filtered', reason: 'browser-extensions'},
+        totals: {'sum(quantity)': 8000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, 1000, 1000, 1000,
@@ -411,13 +345,8 @@ function StatsBillingPeriodFixture(): Response {
         },
       },
       {
-        by: {
-          outcome: 'filtered',
-          reason: 'Sampled:3',
-        },
-        totals: {
-          'sum(quantity)': 3558,
-        },
+        by: {outcome: 'filtered', reason: 'Sampled:3'},
+        totals: {'sum(quantity)': 3558},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3558, 0,
@@ -425,13 +354,8 @@ function StatsBillingPeriodFixture(): Response {
         },
       },
       {
-        by: {
-          outcome: 'filtered',
-          reason: 'Sampled:4',
-        },
-        totals: {
-          'sum(quantity)': 1404,
-        },
+        by: {outcome: 'filtered', reason: 'Sampled:4'},
+        totals: {'sum(quantity)': 1404},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1404, 0,
@@ -439,13 +363,8 @@ function StatsBillingPeriodFixture(): Response {
         },
       },
       {
-        by: {
-          outcome: 'rate_limited',
-          reason: 'grace_period',
-        },
-        totals: {
-          'sum(quantity)': 8000,
-        },
+        by: {outcome: 'rate_limited', reason: 'grace_period'},
+        totals: {'sum(quantity)': 8000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, 1000, 1000, 1000,
@@ -454,13 +373,8 @@ function StatsBillingPeriodFixture(): Response {
         },
       },
       {
-        by: {
-          outcome: 'rate_limited',
-          reason: 'browser-extensions',
-        },
-        totals: {
-          'sum(quantity)': 8000,
-        },
+        by: {outcome: 'rate_limited', reason: 'browser-extensions'},
+        totals: {'sum(quantity)': 8000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, 1000, 1000, 1000,
@@ -469,13 +383,8 @@ function StatsBillingPeriodFixture(): Response {
         },
       },
       {
-        by: {
-          outcome: 'invalid',
-          reason: 'legacy-browsers',
-        },
-        totals: {
-          'sum(quantity)': 8000,
-        },
+        by: {outcome: 'invalid', reason: 'legacy-browsers'},
+        totals: {'sum(quantity)': 8000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, 1000, 1000, 1000,
@@ -484,13 +393,8 @@ function StatsBillingPeriodFixture(): Response {
         },
       },
       {
-        by: {
-          reason: 'error-message',
-          outcome: 'invalid',
-        },
-        totals: {
-          'sum(quantity)': 8000,
-        },
+        by: {reason: 'error-message', outcome: 'invalid'},
+        totals: {'sum(quantity)': 8000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, 1000, 1000, 1000,
@@ -499,13 +403,8 @@ function StatsBillingPeriodFixture(): Response {
         },
       },
       {
-        by: {
-          outcome: 'invalid',
-          reason: 'cors',
-        },
-        totals: {
-          'sum(quantity)': 8000,
-        },
+        by: {outcome: 'invalid', reason: 'cors'},
+        totals: {'sum(quantity)': 8000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, 1000, 1000, 1000,
@@ -514,13 +413,8 @@ function StatsBillingPeriodFixture(): Response {
         },
       },
       {
-        by: {
-          reason: 'project_abuse_limit',
-          outcome: 'rate_limited',
-        },
-        totals: {
-          'sum(quantity)': 8000,
-        },
+        by: {reason: 'project_abuse_limit', outcome: 'rate_limited'},
+        totals: {'sum(quantity)': 8000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, 1000, 1000, 1000,
@@ -529,13 +423,8 @@ function StatsBillingPeriodFixture(): Response {
         },
       },
       {
-        by: {
-          reason: 'localhost',
-          outcome: 'invalid',
-        },
-        totals: {
-          'sum(quantity)': 8000,
-        },
+        by: {reason: 'localhost', outcome: 'invalid'},
+        totals: {'sum(quantity)': 8000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, 1000, 1000, 1000,
@@ -544,13 +433,8 @@ function StatsBillingPeriodFixture(): Response {
         },
       },
       {
-        by: {
-          outcome: 'accepted',
-          reason: 'none',
-        },
-        totals: {
-          'sum(quantity)': 8000,
-        },
+        by: {outcome: 'accepted', reason: 'none'},
+        totals: {'sum(quantity)': 8000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, 1000, 1000, 1000,
@@ -559,13 +443,8 @@ function StatsBillingPeriodFixture(): Response {
         },
       },
       {
-        by: {
-          outcome: 'rate_limited',
-          reason: 'usage_exceeded',
-        },
-        totals: {
-          'sum(quantity)': 8000,
-        },
+        by: {outcome: 'rate_limited', reason: 'usage_exceeded'},
+        totals: {'sum(quantity)': 8000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, 1000, 1000, 1000,
@@ -574,13 +453,8 @@ function StatsBillingPeriodFixture(): Response {
         },
       },
       {
-        by: {
-          reason: 'web-crawlers',
-          outcome: 'invalid',
-        },
-        totals: {
-          'sum(quantity)': 8000,
-        },
+        by: {reason: 'web-crawlers', outcome: 'invalid'},
+        totals: {'sum(quantity)': 8000},
         series: {
           'sum(quantity)': [
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, 1000, 1000, 1000,
@@ -592,14 +466,14 @@ function StatsBillingPeriodFixture(): Response {
   };
 }
 
-function renderMocks(
+function setUpMocks(
   organization: Organization,
   subscription?: Partial<MockSubscription>
 ) {
-  // We mock the useOrganization hook here instead on the top level because we call renderMocks explicitly with different orgs
-  // TODO(ogi): find a better way to do this
-  jest.spyOn(useOrganization, 'default').mockReturnValue(organization);
-
+  MockApiClient.addMockResponse({
+    url: `/_admin/customers/${organization.slug}/pauses/`,
+    body: [],
+  });
   MockApiClient.addMockResponse({
     url: `/organizations/${organization.slug}/`,
     body: organization,
@@ -613,13 +487,9 @@ function renderMocks(
     },
   });
   MockApiClient.addMockResponse({
-    url: `/customers/${organization.slug}/billing-config/?tier=all`,
+    url: `/customers/${organization.slug}/billing-config/`,
     body: BillingConfigFixture(PlanTier.ALL),
-  });
-  // TODO(isabella): remove this once all billing config api calls are updated to use tier=all
-  MockApiClient.addMockResponse({
-    url: `/customers/${organization.slug}/billing-config/?tier=mm2`,
-    body: BillingConfigFixture(PlanTier.MM2),
+    match: [MockApiClient.matchQuery({tier: 'all'})],
   });
   MockApiClient.addMockResponse({
     url: `/customers/${organization.slug}/billing-config/?tier=am1`,
@@ -646,20 +516,20 @@ function renderMocks(
     body: [OwnerFixture()],
   });
   MockApiClient.addMockResponse({
-    url: `/organizations/${organization.slug}/projects/?statsPeriod=30d`,
-    body: [ProjectFixture({})],
+    url: `/organizations/${organization.slug}/projects/`,
+    body: [{...ProjectFixture({}), stats: []}],
   });
   MockApiClient.addMockResponse({
     url: `/customers/${organization.slug}/history/`,
     body: [BillingHistoryFixture()],
   });
   MockApiClient.addMockResponse({
-    url: `/internal-stats/${organization.slug}/onboarding-tasks/`,
-    body: OnboardingTasksFixture(),
-  });
-  MockApiClient.addMockResponse({
     url: `/customers/${organization.slug}/policies/`,
     body: PoliciesFixture(),
+  });
+  MockApiClient.addMockResponse({
+    url: `/_admin/customers/${organization.slug}/contracts/`,
+    body: [],
   });
   MockApiClient.addMockResponse({
     url: `/customers/${organization.slug}/invoices/`,
@@ -674,24 +544,37 @@ function renderMocks(
     body: organization,
   });
   MockApiClient.addMockResponse({
-    url: `/organizations/${organization.slug}/projects/`,
+    url: `/customers/${organization.slug}/integrations/`,
     body: [],
   });
+  MockApiClient.addMockResponse({url: `/audit-logs/`, body: {rows: [], filters: {}}});
 }
 
-describe('Customer Details', function () {
-  const {organization, router} = initializeOrg();
+async function openCustomerActions() {
+  await screen.findByRole('heading', {name: 'Customers'});
+  await userEvent.click(screen.getAllByRole('button', {name: 'Customers Actions'})[0]!);
+}
 
-  const mockUser = UserFixture({permissions: new Set([])});
+describe('Customer Details', () => {
+  const {organization} = initializeOrg();
+
+  const mockUser = UserFixture({permissions: new Set()});
   ConfigStore.loadInitialData(ConfigFixture({user: mockUser}));
+
+  beforeEach(() => {
+    ConfigStore.set('user', mockUser);
+    MockApiClient.addMockResponse({
+      url: `/_admin/customers/${organization.slug}/pauses/`,
+      body: [],
+    });
+  });
 
   afterEach(() => {
     MockApiClient.clearMockResponses();
-    ModalStore.reset();
   });
 
-  it('populates chart data', function () {
-    renderMocks(organization);
+  it('populates chart data', () => {
+    setUpMocks(organization);
 
     const data = StatsBillingPeriodFixture();
 
@@ -734,7 +617,7 @@ describe('Customer Details', function () {
           {name: '2021-07-19T00:00:00Z', value: 1000},
           {name: '2021-07-20T00:00:00Z', value: 0},
         ],
-        color: theme.purple300,
+        color: theme.tokens.graphics.accent.vibrant,
       },
       {
         seriesName: 'Filtered (Server)',
@@ -845,7 +728,7 @@ describe('Customer Details', function () {
             ],
           },
         ],
-        color: theme.purple200,
+        color: theme.tokens.graphics.accent.moderate,
       },
       {
         seriesName: 'Over Quota',
@@ -873,12 +756,12 @@ describe('Customer Details', function () {
           {name: '2021-07-19T00:00:00Z', value: 2000},
           {name: '2021-07-20T00:00:00Z', value: 0},
         ],
-        color: theme.pink200,
+        color: theme.tokens.graphics.promotion.moderate,
       },
       {
         seriesName: 'Discarded (Client)',
         data: [],
-        color: theme.yellow300,
+        color: theme.tokens.graphics.warning.vibrant,
       },
       {
         seriesName: 'Dropped (Server)',
@@ -1097,800 +980,234 @@ describe('Customer Details', function () {
             ],
           },
         ],
-        color: theme.red300,
+        color: theme.tokens.graphics.danger.vibrant,
       },
     ]);
   });
 
-  it('renders correct sections', async function () {
-    renderMocks(organization);
+  it('renders correct dropdown options', async () => {
+    setUpMocks(organization);
+    render(<CustomerDetails />, {
+      initialRouterConfig: {
+        location: {pathname: `/customers/${organization.slug}`},
+        route: '/customers/:orgId',
+      },
+      organization,
+    });
 
-    render(
-      <CustomerDetails
-        router={router}
-        location={router.location}
-        routes={router.routes}
-        routeParams={router.params}
-        route={{}}
-        params={{orgId: organization.slug}}
-      />,
-      {
-        router,
-      }
-    );
+    expect(await screen.findByText('Legacy Billing')).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('banner')).queryByText('Billing Platform')
+    ).not.toBeInTheDocument();
 
-    await screen.findByRole('heading', {name: 'Customers'});
+    await openCustomerActions();
+
+    expect(screen.getByRole('option', {name: /Start Trial/})).toBeInTheDocument();
+    expect(
+      screen.getByRole('option', {name: /Convert to Sponsored/})
+    ).toBeInTheDocument();
+    expect(screen.getByRole('option', {name: /Gift errors/})).toBeInTheDocument();
+    expect(screen.getByRole('option', {name: /Gift transactions/})).toBeInTheDocument();
+    expect(screen.getByRole('option', {name: /Gift attachments/})).toBeInTheDocument();
+    expect(
+      screen.queryByRole('option', {name: /Gift to reserved budget/})
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Clear Pending Changes')).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', {name: /Allow Trial/})).not.toBeInTheDocument();
+    expect(screen.getByTestId('endTrialEarly')).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('option', {name: /Change Plan/})).toBeInTheDocument();
+    expect(
+      screen.getByRole('option', {name: /Start Enterprise Trial/})
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('option', {name: /Change Google Domain/})
+    ).toBeInTheDocument();
+    expect(screen.getByRole('option', {name: /Suspend Account/})).toBeInTheDocument();
+    expect(
+      screen.getByRole('option', {name: /Generate Spike Projections/})
+    ).toBeInTheDocument();
   });
 
-  it('renders correct dropdown options', async function () {
-    renderMocks(organization);
+  it('shows limited events help text for free plan enterprise trial', async () => {
+    setUpMocks(organization, {plan: 'am1_f', isFree: true});
 
-    render(
-      <CustomerDetails
-        router={router}
-        location={router.location}
-        routes={router.routes}
-        routeParams={router.params}
-        route={{}}
-        params={{orgId: organization.slug}}
-      />,
-      {
-        router,
-      }
-    );
+    render(<CustomerDetails />, {
+      initialRouterConfig: {
+        location: {pathname: `/customers/${organization.slug}`},
+        route: '/customers/:orgId',
+      },
+      organization,
+    });
 
-    await screen.findByRole('heading', {name: 'Customers'});
-
-    await userEvent.click(
-      screen.getAllByRole('button', {
-        name: 'Customers Actions',
-      })[1]!
-    );
-
-    expect(screen.getByText('Start Trial')).toBeInTheDocument();
-    expect(screen.getByText('Convert to Sponsored')).toBeInTheDocument();
-    expect(screen.getByText('Gift errors')).toBeInTheDocument();
-    expect(screen.getByText('Gift transactions')).toBeInTheDocument();
-    expect(screen.getByText('Gift attachments')).toBeInTheDocument();
-    expect(screen.getByText('Change Plan')).toBeInTheDocument();
-    expect(screen.getByText('Start Enterprise Trial')).toBeInTheDocument();
-    expect(screen.getByText('Change Google Domain')).toBeInTheDocument();
-    expect(screen.getByText('Suspend Account')).toBeInTheDocument();
-    expect(screen.getByText('Add Legacy Soft Cap')).toBeInTheDocument();
-  });
-
-  it('renders and hides generic confirmation modals', async function () {
-    renderMocks(organization);
-    render(
-      <CustomerDetails
-        router={router}
-        location={router.location}
-        routes={router.routes}
-        routeParams={router.params}
-        route={{}}
-        params={{orgId: organization.slug}}
-      />
-    );
-
-    await screen.findByRole('heading', {name: 'Customers'});
-
-    await userEvent.click(
-      screen.getAllByRole('button', {
-        name: 'Customers Actions',
-      })[1]!
-    );
-
-    await userEvent.click(screen.getByText('Convert to Sponsored'));
-
-    const {waitForModalToHide} = renderGlobalModal();
+    await openCustomerActions();
 
     expect(
-      screen.getByRole('heading', {name: 'Convert to Sponsored'})
+      screen.getByRole('option', {name: /Start Enterprise Trial/})
     ).toBeInTheDocument();
-
-    expect(screen.getByRole('button', {name: 'Cancel'})).toBeInTheDocument();
-    expect(screen.getByRole('button', {name: 'Confirm'})).toBeInTheDocument();
-
-    // Close Modal
-    await userEvent.click(screen.getByRole('button', {name: 'Cancel'}));
-    await waitForModalToHide();
-
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByText(/capped event limits/)).toBeInTheDocument();
   });
 
-  describe('change legacy soft cap', function () {
-    const softCapOrg = OrganizationFixture({slug: 'soft-cap'});
-    const mockBillingAdminUser = UserFixture({
-      permissions: new Set(['billing.admin']),
+  it('hides Start Enterprise Trial for paid plans', async () => {
+    setUpMocks(organization, {plan: 'am3_business', isFree: false});
+
+    render(<CustomerDetails />, {
+      initialRouterConfig: {
+        location: {pathname: `/customers/${organization.slug}`},
+        route: '/customers/:orgId',
+      },
+      organization,
     });
 
-    it('renders disabled without billing.admin permissions', async function () {
-      ConfigStore.set('user', mockUser);
+    await openCustomerActions();
 
-      renderMocks(organization, {isBillingAdmin: false});
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {name: 'Customers Actions'})[1]!
-      );
-
-      expect(screen.getByTestId('action-changeSoftCap')).toHaveAttribute(
-        'aria-disabled',
-        'true'
-      );
-
-      await userEvent.hover(
-        within(screen.getByTestId('action-changeSoftCap')).getByTestId('icon-not')
-      );
-
-      expect(
-        await screen.findByText('Requires billing admin permissions.')
-      ).toBeInTheDocument();
-    });
-
-    it('renders enabled with billing.admin permissions', async function () {
-      ConfigStore.set('user', mockBillingAdminUser);
-      renderMocks(softCapOrg, {isPartner: false});
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: softCapOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.getByText('Add Legacy Soft Cap')).toBeInTheDocument();
-    });
-
-    it('renders disabled if legacy soft cap already enabled', async function () {
-      ConfigStore.set('user', mockBillingAdminUser);
-      renderMocks(softCapOrg, {isPartner: false, hasSoftCap: true});
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: softCapOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[0]!
-      );
-
-      expect(screen.getByText('Remove Legacy Soft Cap')).toBeInTheDocument();
-    });
-
-    it('enables legacy soft cap', async function () {
-      ConfigStore.set('user', mockBillingAdminUser);
-      renderMocks(softCapOrg, {isPartner: false, hasSoftCap: false});
-
-      const updateMock = MockApiClient.addMockResponse({
-        url: `/customers/${softCapOrg.slug}/`,
-        method: 'PUT',
-        body: OrganizationFixture(),
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: softCapOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      await userEvent.click(screen.getByText('Add Legacy Soft Cap'));
-
-      renderGlobalModal();
-
-      await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
-
-      await waitFor(() =>
-        expect(updateMock).toHaveBeenCalledWith(
-          `/customers/${softCapOrg.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              softCap: true,
-            },
-          })
-        )
-      );
-    });
-
-    it('disables legacy soft cap', async function () {
-      ConfigStore.set('user', mockBillingAdminUser);
-      renderMocks(softCapOrg, {isPartner: false, hasSoftCap: true});
-
-      const updateMock = MockApiClient.addMockResponse({
-        url: `/customers/${softCapOrg.slug}/`,
-        method: 'PUT',
-        body: OrganizationFixture(),
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: softCapOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      await userEvent.click(screen.getByText('Remove Legacy Soft Cap'));
-
-      renderGlobalModal();
-
-      await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
-
-      await waitFor(() =>
-        expect(updateMock).toHaveBeenCalledWith(
-          `/customers/${softCapOrg.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              softCap: false,
-            },
-          })
-        )
-      );
-    });
+    expect(
+      screen.queryByRole('option', {name: /Start Enterprise Trial/})
+    ).not.toBeInTheDocument();
   });
 
-  describe('change overage notifications', function () {
-    const softCapOrg = OrganizationFixture({slug: 'soft-cap'});
-    const noNotificationsOrg = OrganizationFixture();
-
-    const mockBillingAdminUser = UserFixture({
-      permissions: new Set(['billing.admin']),
-    });
-
-    it('renders disable option with billing.admin permissions', async function () {
-      ConfigStore.set('user', mockBillingAdminUser);
-      renderMocks(softCapOrg, {hasOverageNotificationsDisabled: false, hasSoftCap: true});
-      renderMocks(noNotificationsOrg, {
-        hasOverageNotificationsDisabled: false,
-        hasSoftCap: true,
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: softCapOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.getByText('Disable Overage Notification')).toBeInTheDocument();
-    });
-
-    it('renders enabled option with billing.admin permissions', async function () {
-      ConfigStore.set('user', mockBillingAdminUser);
-      renderMocks(softCapOrg, {hasOverageNotificationsDisabled: true, hasSoftCap: true});
-      renderMocks(noNotificationsOrg, {
-        hasOverageNotificationsDisabled: true,
-        hasSoftCap: true,
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: softCapOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.getByText('Enable Overage Notification')).toBeInTheDocument();
-    });
-
-    it('disables overage notifications', async function () {
-      ConfigStore.set('user', mockBillingAdminUser);
-      renderMocks(softCapOrg, {hasOverageNotificationsDisabled: false, hasSoftCap: true});
-      renderMocks(noNotificationsOrg, {
-        hasOverageNotificationsDisabled: false,
-        hasSoftCap: true,
-      });
-
-      const updateMock = MockApiClient.addMockResponse({
-        url: `/customers/${softCapOrg.slug}/`,
-        method: 'PUT',
-        body: OrganizationFixture(),
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: softCapOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      await userEvent.click(screen.getByText('Disable Overage Notification'));
-
-      renderGlobalModal();
-
-      await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
-
-      await waitFor(() =>
-        expect(updateMock).toHaveBeenCalledWith(
-          `/customers/${softCapOrg.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              overageNotificationsDisabled: true,
-            },
-          })
-        )
-      );
-    });
-
-    it('enables overage notifications', async function () {
-      ConfigStore.set('user', mockBillingAdminUser);
-      const updateMock = MockApiClient.addMockResponse({
-        url: `/customers/${noNotificationsOrg.slug}/`,
-        method: 'PUT',
-        body: OrganizationFixture(),
-      });
-
-      renderMocks(noNotificationsOrg, {
-        hasOverageNotificationsDisabled: true,
-        hasSoftCap: true,
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: noNotificationsOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      renderGlobalModal();
-
-      await userEvent.click(screen.getByText('Enable Overage Notification'));
-
-      await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
-
-      await waitFor(() =>
-        expect(updateMock).toHaveBeenCalledWith(
-          `/customers/${noNotificationsOrg.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              overageNotificationsDisabled: false,
-            },
-          })
-        )
-      );
-    });
-  });
-
-  describe('clear pending changes', function () {
+  describe('clear pending changes', () => {
     const pendingChangesOrg = OrganizationFixture();
 
-    it('renders in the dropdown when there are pending changes', async function () {
-      renderMocks(pendingChangesOrg, {pendingChanges: true});
+    it('renders in the dropdown when there are pending changes', async () => {
+      setUpMocks(pendingChangesOrg, {pendingChanges: true});
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: pendingChangesOrg.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${pendingChangesOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: pendingChangesOrg,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       expect(screen.getByText('Clear Pending Changes')).toBeInTheDocument();
     });
+  });
 
-    it('is hidden when there are no changes', async function () {
-      renderMocks(organization);
+  describe('clear pending pay-as-you-go', () => {
+    const pendingPaygOrg = OrganizationFixture();
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
+    it('renders disabled without billing.admin permissions', async () => {
+      ConfigStore.set('user', mockUser);
+      setUpMocks(pendingPaygOrg, {pendingChanges: true});
+
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${pendingPaygOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: pendingPaygOrg,
+      });
+
+      await openCustomerActions();
+
+      expect(screen.getByTestId('clearPendingPayg')).toHaveAttribute(
+        'aria-disabled',
+        'true'
       );
+    });
 
-      await screen.findByRole('heading', {name: 'Customers'});
+    it('clears pending pay-as-you-go', async () => {
+      ConfigStore.set('user', UserFixture({permissions: new Set(['billing.admin'])}));
+      setUpMocks(pendingPaygOrg, {pendingChanges: true});
 
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      const updateMock = MockApiClient.addMockResponse({
+        url: `/customers/${pendingPaygOrg.slug}/`,
+        method: 'PUT',
+        body: OrganizationFixture(),
+      });
 
-      expect(screen.queryByText('Clear Pending Changes')).not.toBeInTheDocument();
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${pendingPaygOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: pendingPaygOrg,
+      });
+
+      await openCustomerActions();
+
+      await userEvent.click(screen.getByText('Clear Pending Pay-as-you-go'));
+
+      renderGlobalModal();
+      await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
+
+      await waitFor(() => {
+        expect(updateMock).toHaveBeenCalledWith(
+          `/customers/${pendingPaygOrg.slug}/`,
+          expect.objectContaining({method: 'PUT', data: {clearPendingPayg: true}})
+        );
+      });
     });
   });
 
-  describe('allow trial', function () {
+  describe('allow trial', () => {
     const cannotTrialOrg = OrganizationFixture({slug: 'cannot-trial-org'});
 
-    it('renders Allow Trial in the dropdown', async function () {
-      renderMocks(cannotTrialOrg, {canTrial: false, isTrial: false});
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: cannotTrialOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.getByText('Allow Trial')).toBeInTheDocument();
-    });
-
-    it('hides Allow Trial in the dropdown when not eligible', async function () {
-      renderMocks(organization, {canTrial: true, isTrial: false});
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.queryByText('Allow Trial')).not.toBeInTheDocument();
-    });
-
-    it('hides Allow Trial in the dropdown when on active trial', async function () {
-      renderMocks(organization, {canTrial: false, isTrial: true});
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.queryByText('Allow Trial')).not.toBeInTheDocument();
-    });
-
-    it('allows an org to trial', async function () {
+    it('allows an org to trial', async () => {
       const trialMock = MockApiClient.addMockResponse({
         url: `/customers/${cannotTrialOrg.slug}/`,
         method: 'PUT',
         body: OrganizationFixture(),
       });
 
-      renderMocks(cannotTrialOrg, {canTrial: false, isTrial: false});
+      setUpMocks(cannotTrialOrg, {canTrial: false, trialPlan: null});
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: cannotTrialOrg.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${cannotTrialOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: cannotTrialOrg,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       renderGlobalModal();
 
-      await userEvent.click(screen.getByText('Allow Trial'));
+      await userEvent.click(screen.getByRole('option', {name: /Allow Trial/}));
 
       await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
 
       await waitFor(() => {
         expect(trialMock).toHaveBeenCalledWith(
           `/customers/${cannotTrialOrg.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              canTrial: true,
-            },
-          })
+          expect.objectContaining({method: 'PUT', data: {canTrial: true}})
         );
       });
     });
   });
 
-  describe('allow grace period', function () {
-    const gracePeriodOrg = OrganizationFixture({slug: 'grace-period'});
-
-    it('renders in the dropdown', async function () {
-      renderMocks(gracePeriodOrg);
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: gracePeriodOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.getByText('Allow Grace Period')).toBeInTheDocument();
-    });
-
-    it('disabled in the dropdown', async function () {
-      renderMocks(organization);
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.getByTestId('action-allowGrace')).toHaveAttribute(
-        'aria-disabled',
-        'true'
-      );
-
-      await userEvent.hover(
-        within(screen.getByTestId('action-allowGrace')).getByTestId('icon-not')
-      );
-
-      expect(
-        await screen.findByText('Account may already be in a grace period')
-      ).toBeInTheDocument();
-    });
-
-    it('allows an org to grace period again', async function () {
-      const updateMock = MockApiClient.addMockResponse({
-        url: `/customers/${gracePeriodOrg.slug}/`,
-        method: 'PUT',
-        body: OrganizationFixture(),
-      });
-
-      renderMocks(gracePeriodOrg, {canGracePeriod: false});
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: gracePeriodOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      renderGlobalModal();
-
-      await userEvent.click(screen.getByText('Allow Grace Period'));
-
-      await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
-
-      await waitFor(() =>
-        expect(updateMock).toHaveBeenCalledWith(
-          `/customers/${gracePeriodOrg.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              canGracePeriod: true,
-            },
-          })
-        )
-      );
-    });
-  });
-
-  describe('terminate contract', function () {
+  describe('terminate contract', () => {
     const terminateOrg = OrganizationFixture();
 
-    it('renders dropdown disabled without billing.admin permissions', async function () {
+    it('renders dropdown disabled without billing.admin permissions', async () => {
       ConfigStore.set('user', mockUser);
 
-      renderMocks(terminateOrg, {
-        contractInterval: 'annual',
+      setUpMocks(terminateOrg, {
+        billingInterval: 'annual',
         canCancel: true,
         isBillingAdmin: false,
       });
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: terminateOrg.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${terminateOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: terminateOrg,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
+      await openCustomerActions();
 
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.getByTestId('action-terminateContract')).toHaveAttribute(
+      expect(screen.getByTestId('terminateContract')).toHaveAttribute(
         'aria-disabled',
         'true'
       );
 
       await userEvent.hover(
-        within(screen.getByTestId('action-terminateContract')).getByTestId('icon-not')
+        within(screen.getByTestId('terminateContract')).getByText('Terminate Contract')
       );
 
       expect(
@@ -1898,53 +1215,13 @@ describe('Customer Details', function () {
       ).toBeInTheDocument();
     });
 
-    it('renders dropdown enabled with billing.admin permissions', async function () {
-      const mockBillingAdminUser = UserFixture({
-        permissions: new Set(['billing.admin']),
-      });
+    it("terminates an organization's contract", async () => {
+      const mockBillingAdminUser = UserFixture({permissions: new Set(['billing.admin'])});
 
       ConfigStore.set('user', mockBillingAdminUser);
 
-      renderMocks(terminateOrg, {
-        contractInterval: 'annual',
-        canCancel: true,
-        isBillingAdmin: false,
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: terminateOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.getByTestId('action-terminateContract')).toHaveAttribute(
-        'aria-disabled',
-        'false'
-      );
-    });
-
-    it("terminates an organization's contract", async function () {
-      const mockBillingAdminUser = UserFixture({
-        permissions: new Set(['billing.admin']),
-      });
-
-      ConfigStore.set('user', mockBillingAdminUser);
-
-      renderMocks(terminateOrg, {
-        contractInterval: 'annual',
+      setUpMocks(terminateOrg, {
+        billingInterval: 'annual',
         canCancel: true,
         isBillingAdmin: false,
       });
@@ -1955,24 +1232,15 @@ describe('Customer Details', function () {
         body: OrganizationFixture(),
       });
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: terminateOrg.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${terminateOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: terminateOrg,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       await userEvent.click(screen.getByText('Terminate Contract'));
 
@@ -1982,20 +1250,360 @@ describe('Customer Details', function () {
       await waitFor(() => {
         expect(updateMock).toHaveBeenCalledWith(
           `/customers/${terminateOrg.slug}/`,
+          expect.objectContaining({method: 'PUT', data: {terminateContract: true}})
+        );
+      });
+    });
+  });
+
+  describe('recreate billing platform models', () => {
+    const recreateOrg = OrganizationFixture();
+
+    it('recreates billing platform models', async () => {
+      setUpMocks(recreateOrg, {isBillingAdmin: false});
+
+      const updateMock = MockApiClient.addMockResponse({
+        url: `/customers/${recreateOrg.slug}/`,
+        method: 'PUT',
+        body: OrganizationFixture(),
+      });
+
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${recreateOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: recreateOrg,
+      });
+
+      await openCustomerActions();
+
+      await userEvent.click(screen.getByText('Recreate Billing Platform Models'));
+
+      renderGlobalModal();
+      await userEvent.click(
+        screen.getByRole('button', {name: 'Recreate Billing Platform Models'})
+      );
+
+      await waitFor(() => {
+        expect(updateMock).toHaveBeenCalledWith(
+          `/customers/${recreateOrg.slug}/`,
           expect.objectContaining({
             method: 'PUT',
-            data: {
-              terminateContract: true,
-            },
+            data: {recreateBillingPlatformModels: true},
           })
         );
       });
     });
   });
 
-  describe('close account', function () {
-    it('closes an account', async function () {
-      renderMocks(organization);
+  describe('test organization flag', () => {
+    const testOrg = OrganizationFixture();
+    async function openActions() {
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${testOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: testOrg,
+      });
+      await screen.findByRole('heading', {name: 'Customers'});
+      await userEvent.click(
+        screen.getAllByRole('button', {name: 'Customers Actions'})[0]!
+      );
+    }
+
+    beforeEach(() => {
+      ConfigStore.set('user', UserFixture({permissions: new Set()}));
+    });
+
+    it.each([false, true])(
+      'changes isTest from %s and refreshes the badge',
+      async isTest => {
+        setUpMocks(testOrg, {isTest});
+        const update = MockApiClient.addMockResponse({
+          url: `/_admin/customers/${testOrg.slug}/test-flag/`,
+          method: 'PUT',
+          body: {isTest: !isTest},
+        });
+        await openActions();
+        await userEvent.click(
+          screen.getByRole('option', {
+            name: isTest ? 'Remove test organization flag' : 'Mark as test organization',
+          })
+        );
+        renderGlobalModal();
+        await userEvent.type(
+          screen.getByRole('textbox', {name: 'Notes'}),
+          'Internal testing'
+        );
+        setUpMocks(testOrg, {isTest: !isTest});
+        await userEvent.click(
+          screen.getByRole('button', {name: isTest ? 'Remove test flag' : 'Mark as test'})
+        );
+        await waitFor(() => {
+          expect(update).toHaveBeenCalledWith(
+            `/_admin/customers/${testOrg.slug}/test-flag/`,
+            expect.objectContaining({
+              method: 'PUT',
+              data: {isTest: !isTest, notes: 'Internal testing'},
+            })
+          );
+          expect(!!screen.queryByText('Test Organization')).toBe(!isTest);
+        });
+      }
+    );
+
+    it('does not ask for a ticket URL', async () => {
+      setUpMocks(testOrg, {isTest: false});
+      await openActions();
+      await userEvent.click(
+        screen.getByRole('option', {name: 'Mark as test organization'})
+      );
+      renderGlobalModal();
+      expect(await screen.findByRole('textbox', {name: 'Notes'})).toBeInTheDocument();
+      expect(screen.queryByRole('textbox', {name: 'TicketURL'})).not.toBeInTheDocument();
+    });
+
+    it('does not require billing admin permissions', async () => {
+      setUpMocks(testOrg, {isTest: false});
+      await openActions();
+      expect(
+        screen.getByRole('option', {name: 'Mark as test organization'})
+      ).not.toHaveAttribute('aria-disabled', 'true');
+    });
+
+    it('disables the action when the backend does not expose the flag', async () => {
+      setUpMocks(testOrg, {isTest: undefined});
+      await openActions();
+      expect(
+        screen.getByRole('option', {name: 'Mark as test organization'})
+      ).toHaveAttribute('aria-disabled', 'true');
+    });
+
+    it('does not update on cancel', async () => {
+      setUpMocks(testOrg, {isTest: false});
+      const update = MockApiClient.addMockResponse({
+        url: `/_admin/customers/${testOrg.slug}/test-flag/`,
+        method: 'PUT',
+      });
+      await openActions();
+      await userEvent.click(
+        screen.getByRole('option', {name: 'Mark as test organization'})
+      );
+      renderGlobalModal();
+      await userEvent.click(screen.getByRole('button', {name: 'Cancel'}));
+      expect(update).not.toHaveBeenCalled();
+      expect(screen.queryByText('Test Organization')).not.toBeInTheDocument();
+    });
+
+    it('keeps the current flag when saving fails', async () => {
+      setUpMocks(testOrg, {isTest: false});
+      const update = MockApiClient.addMockResponse({
+        url: `/_admin/customers/${testOrg.slug}/test-flag/`,
+        method: 'PUT',
+        statusCode: 500,
+        body: {detail: 'Internal Error'},
+      });
+      await openActions();
+      await userEvent.click(
+        screen.getByRole('option', {name: 'Mark as test organization'})
+      );
+      renderGlobalModal();
+      await userEvent.click(screen.getByRole('button', {name: 'Mark as test'}));
+      await waitFor(() => expect(update).toHaveBeenCalled());
+      expect(screen.queryByText('Test Organization')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('enable restricted members', () => {
+    const restrictedOrg = OrganizationFixture({slug: 'restricted-members-org'});
+
+    function renderCustomerDetails() {
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${restrictedOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: restrictedOrg,
+      });
+    }
+
+    it('enables restricted members', async () => {
+      ConfigStore.set('user', UserFixture({permissions: new Set(['billing.admin'])}));
+      setUpMocks(restrictedOrg);
+      const enableMock = MockApiClient.addMockResponse({
+        url: `/_admin/customers/${restrictedOrg.slug}/members/enable-restricted/`,
+        method: 'POST',
+        statusCode: 204,
+      });
+
+      renderCustomerDetails();
+      await openCustomerActions();
+      await userEvent.click(
+        screen.getByRole('option', {name: /Enable Restricted Members/})
+      );
+      renderGlobalModal();
+      await userEvent.type(
+        screen.getByRole('textbox', {name: 'Notes'}),
+        'Trial workaround'
+      );
+      await userEvent.click(screen.getByRole('button', {name: 'Enable Members'}));
+
+      await waitFor(() => {
+        expect(enableMock).toHaveBeenCalledWith(
+          `/_admin/customers/${restrictedOrg.slug}/members/enable-restricted/`,
+          expect.objectContaining({method: 'POST', data: {notes: 'Trial workaround'}})
+        );
+      });
+    });
+
+    it('requires billing admin permissions', async () => {
+      ConfigStore.set('user', UserFixture({permissions: new Set()}));
+      setUpMocks(restrictedOrg);
+
+      renderCustomerDetails();
+      await openCustomerActions();
+
+      expect(screen.getByTestId('enableRestrictedMembers')).toHaveAttribute(
+        'aria-disabled',
+        'true'
+      );
+    });
+  });
+
+  describe('billing platform migration', () => {
+    const migrationOrg = OrganizationFixture();
+
+    async function openMigrationAction(name: string) {
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${migrationOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: migrationOrg,
+      });
+
+      await screen.findByRole('heading', {name: 'Customers'});
+
+      const isMigrated = name.includes('Unmigrate');
+      const header = within(screen.getByRole('banner'));
+      expect(
+        header.getByText(isMigrated ? 'Billing Platform' : 'Legacy Billing')
+      ).toBeInTheDocument();
+      expect(
+        header.queryByText(isMigrated ? 'Legacy Billing' : 'Billing Platform')
+      ).not.toBeInTheDocument();
+
+      await userEvent.click(
+        screen.getAllByRole('button', {name: 'Customers Actions'})[0]!
+      );
+
+      await userEvent.click(screen.getByText(name));
+
+      renderGlobalModal();
+      await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
+    }
+
+    it('migrates an org to the billing platform', async () => {
+      setUpMocks(migrationOrg, {hasMigratedToBillingPlatform: false});
+
+      const migrateMock = MockApiClient.addMockResponse({
+        url: `/_admin/customers/${migrationOrg.slug}/billing-platform-migration/`,
+        method: 'POST',
+      });
+
+      await openMigrationAction('[Do Not Use] Migrate to Billing Platform');
+
+      await waitFor(() => {
+        expect(migrateMock).toHaveBeenCalledWith(
+          `/_admin/customers/${migrationOrg.slug}/billing-platform-migration/`,
+          expect.objectContaining({method: 'POST', data: {migrated: true}})
+        );
+      });
+    });
+
+    it('unmigrates an org from the billing platform', async () => {
+      setUpMocks(migrationOrg, {hasMigratedToBillingPlatform: true});
+
+      const unmigrateMock = MockApiClient.addMockResponse({
+        url: `/_admin/customers/${migrationOrg.slug}/billing-platform-migration/`,
+        method: 'POST',
+      });
+
+      await openMigrationAction('[Do Not Use] Unmigrate from Billing Platform');
+
+      await waitFor(() => {
+        expect(unmigrateMock).toHaveBeenCalledWith(
+          `/_admin/customers/${migrationOrg.slug}/billing-platform-migration/`,
+          expect.objectContaining({method: 'POST', data: {migrated: false}})
+        );
+      });
+    });
+  });
+
+  describe('set contract package', () => {
+    const packageOrg = OrganizationFixture({slug: 'package-org'});
+    const packageUid = 'c2fa2600-1075-4855-99a2-f11e35baffde';
+
+    function renderPackageOrg() {
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${packageOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: packageOrg,
+      });
+    }
+
+    it('is hidden for orgs on legacy billing', async () => {
+      ConfigStore.set('user', UserFixture({permissions: new Set(['billing.admin'])}));
+      setUpMocks(packageOrg, {hasMigratedToBillingPlatform: false});
+      renderPackageOrg();
+
+      await openCustomerActions();
+
+      expect(screen.queryByText('Set Contract Package')).not.toBeInTheDocument();
+    });
+
+    it('posts the package uid and refreshes the contracts table', async () => {
+      ConfigStore.set('user', UserFixture({permissions: new Set(['billing.admin'])}));
+      setUpMocks(packageOrg, {hasMigratedToBillingPlatform: true});
+      const contractsMock = MockApiClient.addMockResponse({
+        url: `/_admin/customers/${packageOrg.slug}/contracts/`,
+        body: [],
+      });
+      const setPackageMock = MockApiClient.addMockResponse({
+        url: `/_admin/customers/${packageOrg.slug}/contract/package/`,
+        method: 'POST',
+      });
+      renderPackageOrg();
+
+      await waitFor(() => expect(contractsMock).toHaveBeenCalledTimes(1));
+      await openCustomerActions();
+      renderGlobalModal();
+      await userEvent.click(screen.getByText('Set Contract Package'));
+
+      expect(screen.getByRole('button', {name: 'Confirm'})).toBeDisabled();
+      await userEvent.type(
+        screen.getByRole('textbox', {name: 'Package UID'}),
+        packageUid
+      );
+      await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
+
+      await waitFor(() =>
+        expect(setPackageMock).toHaveBeenCalledWith(
+          `/_admin/customers/${packageOrg.slug}/contract/package/`,
+          expect.objectContaining({method: 'POST', data: {packageUid}})
+        )
+      );
+      await waitFor(() => expect(contractsMock).toHaveBeenCalledTimes(2));
+    });
+  });
+
+  describe('close account', () => {
+    it('closes an account', async () => {
+      setUpMocks(organization);
 
       const apiMock = MockApiClient.addMockResponse({
         url: `/customers/${organization.slug}/`,
@@ -2003,24 +1611,15 @@ describe('Customer Details', function () {
         body: OrganizationFixture(),
       });
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       renderGlobalModal();
 
@@ -2037,19 +1636,14 @@ describe('Customer Details', function () {
       await waitFor(() =>
         expect(apiMock).toHaveBeenCalledWith(
           `/customers/${organization.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              orgClose: true,
-            },
-          })
+          expect.objectContaining({method: 'PUT', data: {orgClose: true}})
         )
       );
     });
   });
 
-  describe('test vercel api endpoints', function () {
-    it('calls api with correct args', async function () {
+  describe('test vercel api endpoints', () => {
+    it('calls api with extra data for refund', async () => {
       organization.features.push('vc-marketplace-active-customer');
       const subscription = SubscriptionFixture({
         organization,
@@ -2057,58 +1651,37 @@ describe('Customer Details', function () {
         partner: {
           externalId: '123',
           name: 'test',
-          partnership: {
-            id: 'XX',
-            displayName: 'XX',
-            supportNote: '',
-          },
+          partnership: {id: 'XX', displayName: 'XX', supportNote: ''},
           isActive: true,
         },
       });
-      renderMocks(organization, subscription);
+      setUpMocks(organization, subscription);
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       renderGlobalModal();
 
-      await userEvent.click(screen.getByText('Test Vercel API'));
+      await userEvent.click(screen.getByText('Vercel Refund'));
 
       expect(
         screen.getByText(
-          'Test Vercel API endpoints for development and debugging purposes.'
+          'Send request to Vercel to initiate a refund for a given invoice.'
         )
       ).toBeInTheDocument();
 
-      await selectEvent.openMenu(screen.getByRole('textbox', {name: 'Vercel Endpoint'}));
-
-      ['submit_billing_data', 'submit_invoice', 'create_event'].forEach(endpoint =>
-        expect(screen.getByRole('menuitemradio', {name: endpoint})).toBeInTheDocument()
-      );
-
-      await selectEvent.select(
-        screen.getByRole('textbox', {name: 'Vercel Endpoint'}),
-        'submit_billing_data'
-      );
+      await userEvent.type(screen.getByRole('textbox', {name: 'Invoice GUID'}), '123');
+      await userEvent.type(screen.getByRole('textbox', {name: 'Reason'}), 'test');
 
       const apiMock = MockApiClient.addMockResponse({
-        url: `/_admin/${organization.slug}/test-vercel-api/`,
+        url: `/customers/${organization.slug}/refund-vercel/`,
         method: 'POST',
         body: {},
       });
@@ -2117,174 +1690,13 @@ describe('Customer Details', function () {
 
       await waitFor(() =>
         expect(apiMock).toHaveBeenCalledWith(
-          `/_admin/${organization.slug}/test-vercel-api/`,
-          expect.objectContaining({
-            method: 'POST',
-            data: {
-              extra: null,
-              vercel_endpoint: 'submit_billing_data',
-            },
-          })
+          `/customers/${organization.slug}/refund-vercel/`,
+          expect.objectContaining({method: 'POST', data: {guid: '123', reason: 'test'}})
         )
       );
     });
 
-    it('calls api with extra data for submit invoice', async function () {
-      organization.features.push('vc-marketplace-active-customer');
-      const subscription = SubscriptionFixture({
-        organization,
-        isSelfServePartner: true,
-        partner: {
-          externalId: '123',
-          name: 'test',
-          partnership: {
-            id: 'XX',
-            displayName: 'XX',
-            supportNote: '',
-          },
-          isActive: true,
-        },
-      });
-      renderMocks(organization, subscription);
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      renderGlobalModal();
-
-      await userEvent.click(screen.getByText('Test Vercel API'));
-
-      expect(
-        screen.getByText(
-          'Test Vercel API endpoints for development and debugging purposes.'
-        )
-      ).toBeInTheDocument();
-
-      await selectEvent.select(
-        screen.getByRole('textbox', {name: 'Vercel Endpoint'}),
-        'submit_invoice'
-      );
-
-      await selectEvent.select(
-        screen.getByRole('textbox', {name: 'Invoice Result'}),
-        'paid'
-      );
-
-      const apiMock = MockApiClient.addMockResponse({
-        url: `/_admin/${organization.slug}/test-vercel-api/`,
-        method: 'POST',
-        body: {},
-      });
-
-      await userEvent.click(screen.getByRole('button', {name: 'Send Request'}));
-
-      await waitFor(() =>
-        expect(apiMock).toHaveBeenCalledWith(
-          `/_admin/${organization.slug}/test-vercel-api/`,
-          expect.objectContaining({
-            method: 'POST',
-            data: {
-              extra: 'paid',
-              vercel_endpoint: 'submit_invoice',
-            },
-          })
-        )
-      );
-    });
-
-    it('calls api with extra data for refund', async function () {
-      organization.features.push('vc-marketplace-active-customer');
-      const subscription = SubscriptionFixture({
-        organization,
-        isSelfServePartner: true,
-        partner: {
-          externalId: '123',
-          name: 'test',
-          partnership: {
-            id: 'XX',
-            displayName: 'XX',
-            supportNote: '',
-          },
-          isActive: true,
-        },
-      });
-      renderMocks(organization, subscription);
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      renderGlobalModal();
-
-      await userEvent.click(screen.getByText('Test Vercel API'));
-
-      expect(
-        screen.getByText(
-          'Test Vercel API endpoints for development and debugging purposes.'
-        )
-      ).toBeInTheDocument();
-
-      await selectEvent.select(
-        screen.getByRole('textbox', {name: 'Vercel Endpoint'}),
-        'refund'
-      );
-
-      await userEvent.type(screen.getByRole('textbox', {name: 'Invoice ID'}), '123');
-
-      const apiMock = MockApiClient.addMockResponse({
-        url: `/_admin/${organization.slug}/test-vercel-api/`,
-        method: 'POST',
-        body: {},
-      });
-
-      await userEvent.click(screen.getByRole('button', {name: 'Send Request'}));
-
-      await waitFor(() =>
-        expect(apiMock).toHaveBeenCalledWith(
-          `/_admin/${organization.slug}/test-vercel-api/`,
-          expect.objectContaining({
-            method: 'POST',
-            data: {
-              extra: '123',
-              vercel_endpoint: 'refund',
-            },
-          })
-        )
-      );
-    });
-
-    it('does not render if subscription is not self serve partner', async function () {
+    it('does not render if subscription is not self serve partner', async () => {
       organization.features.push('vc-marketplace-active-customer');
       const subscription = SubscriptionFixture({
         organization,
@@ -2292,41 +1704,28 @@ describe('Customer Details', function () {
         partner: {
           externalId: '123',
           name: 'test',
-          partnership: {
-            id: 'XX',
-            displayName: 'XX',
-            supportNote: '',
-          },
+          partnership: {id: 'XX', displayName: 'XX', supportNote: ''},
           isActive: true,
         },
       });
-      renderMocks(organization, subscription);
+      setUpMocks(organization, subscription);
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       renderGlobalModal();
 
-      expect(screen.queryByText('Test Vercel API')).not.toBeInTheDocument();
+      expect(screen.queryByText('Vercel Refund')).not.toBeInTheDocument();
     });
 
-    it('does not render without vc-marketplace-active-customer feature', async function () {
+    it('does not render without vc-marketplace-active-customer feature', async () => {
       organization.features = [];
       const subscription = SubscriptionFixture({
         organization,
@@ -2334,57 +1733,38 @@ describe('Customer Details', function () {
         partner: {
           externalId: '123',
           name: 'test',
-          partnership: {
-            id: 'XX',
-            displayName: 'XX',
-            supportNote: '',
-          },
+          partnership: {id: 'XX', displayName: 'XX', supportNote: ''},
           isActive: true,
         },
       });
-      renderMocks(organization, subscription);
+      setUpMocks(organization, subscription);
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       renderGlobalModal();
 
-      expect(screen.queryByText('Test Vercel API')).not.toBeInTheDocument();
+      expect(screen.queryByText('Vercel Refund')).not.toBeInTheDocument();
     });
   });
 
-  describe('fork customer', function () {
-    beforeEach(function () {
-      ConfigStore.set('regions', [
-        {
-          name: 'foo',
-          url: 'https://foo.example.com/api/0/',
-        },
-        {
-          name: 'bar',
-          url: 'https://bar.example.com/api/0/',
-        },
+  describe('fork customer', () => {
+    beforeEach(() => {
+      ConfigStore.set('localities', [
+        {name: 'foo', url: 'https://foo.example.com/api/0/'},
+        {name: 'bar', url: 'https://bar.example.com/api/0/'},
       ]);
     });
 
-    it('forks a customer', async function () {
-      renderMocks(organization);
+    it('forks a customer', async () => {
+      setUpMocks(organization);
 
       MockApiClient.addMockResponse({
         url: `/customers/${organization.slug}/`,
@@ -2398,16 +1778,8 @@ describe('Customer Details', function () {
           dateAdded: '2023-12-18T01:02:03:45.678Z',
           dateUpdated: '2023-12-18T02:02:03:45.678Z',
           uuid: 'd39f84fc-554a-4d7d-95b7-78f983bcba73',
-          creator: {
-            email: 'alice@example.com',
-            id: '2',
-            username: 'alice',
-          },
-          owner: {
-            email: 'alice@example.com',
-            id: '2',
-            username: 'alice',
-          },
+          creator: {email: 'alice@example.com', id: '2', username: 'alice'},
+          owner: {email: 'alice@example.com', id: '2', username: 'alice'},
           status: 'IN_PROGRESS',
           step: 'IMPORTING',
           provenanve: 'SAAS_TO_SAAS',
@@ -2420,34 +1792,25 @@ describe('Customer Details', function () {
         },
       });
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
+      await openCustomerActions();
 
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      renderGlobalModal();
+      const {router} = renderGlobalModal();
 
       await userEvent.click(screen.getByText('Fork Customer'));
       await selectEvent.openMenu(
-        screen.getByRole('textbox', {name: 'Duplicate into Region'})
+        screen.getByRole('combobox', {name: 'Duplicate into Region'})
       );
       ['foo', 'bar'].forEach(step => expect(screen.getByText(step)).toBeInTheDocument());
       await selectEvent.select(
-        screen.getByRole('textbox', {name: 'Duplicate into Region'}),
+        screen.getByRole('combobox', {name: 'Duplicate into Region'}),
         'bar'
       );
 
@@ -2460,65 +1823,38 @@ describe('Customer Details', function () {
           `/organizations/${organization.slug}/fork/`,
           expect.objectContaining({
             method: 'POST',
+            host: 'https://bar.example.com/api/0/',
           })
+        )
+      );
+      await waitFor(() =>
+        expect(router.location.pathname).toBe(
+          '/_admin/relocations/bar/d39f84fc-554a-4d7d-95b7-78f983bcba73/'
         )
       );
     });
   });
 
-  describe('cancel subscription', function () {
+  describe('cancel subscription', () => {
     const cancelSubOrg = OrganizationFixture();
 
-    it('renders in the dropdown', async function () {
-      renderMocks(cancelSubOrg);
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: cancelSubOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.getByText('Cancel Subscription')).toBeInTheDocument();
-    });
-
-    it('cancels a subscription', async function () {
-      renderMocks(cancelSubOrg);
+    it('cancels a subscription', async () => {
+      setUpMocks(cancelSubOrg);
       const apiMock = MockApiClient.addMockResponse({
         url: `/customers/${cancelSubOrg.slug}/`,
         method: 'PUT',
         body: OrganizationFixture(),
       });
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: cancelSubOrg.slug}}
-        />
-      );
 
-      await screen.findByRole('heading', {name: 'Customers'});
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${cancelSubOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: cancelSubOrg,
+      });
 
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       await userEvent.click(screen.getByText('Cancel Subscription'));
 
@@ -2533,769 +1869,129 @@ describe('Customer Details', function () {
           `/customers/${cancelSubOrg.slug}/`,
           expect.objectContaining({
             method: 'PUT',
-            data: {
-              cancel: true,
-              cancelAtPeriodEnd: true,
-              applyBalance: true,
-            },
+            data: {cancel: true, cancelAtPeriodEnd: true, applyBalance: true},
           })
         );
       });
     });
   });
 
-  describe('change plan', function () {
-    const sub = SubscriptionFixture({
-      organization,
-      plan: 'mm2_b_500k',
-    });
+  describe('change plan', () => {
+    const sub = SubscriptionFixture({organization, plan: 'mm2_b_500k'});
 
-    it('can change to an mm2 plan', async function () {
-      renderMocks(organization, sub);
-
-      const updateMock = MockApiClient.addMockResponse({
-        url: `/customers/${sub.slug}/`,
-        method: 'PUT',
-        body: sub,
-      });
-
-      MockApiClient.addMockResponse({
-        url: `/subscriptions/${sub.slug}/`,
-        body: sub,
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-      renderGlobalModal();
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      await userEvent.click(screen.getByText('Change Plan'));
-
-      // When clicking on a different tier, it takes time for the plan list to update
-      await waitFor(() => {
-        const radios = document.querySelectorAll('input[type="radio"]');
-        expect(radios.length).toBeGreaterThan(0);
-      });
-
-      await userEvent.click(screen.getByTestId('mm2-tier'));
-
-      await userEvent.click(screen.getByTestId('change-plan-radio-btn-mm2_b_500k'));
-
-      await userEvent.click(screen.getByRole('button', {name: 'Change Plan'}));
-
-      await waitFor(() => {
-        expect(updateMock).toHaveBeenCalledWith(
-          `/customers/${sub.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              plan: 'mm2_b_500k',
-            },
-          })
-        );
-      });
-    });
-
-    it('can change NT plan', async function () {
+    it('is enabled for NT customers', async () => {
       const Subscription = SubscriptionFixture({
         organization,
         plan: 'am2_business',
         partner: {
           externalId: '123',
           name: 'test',
-          partnership: {
-            id: 'NT',
-            displayName: 'NT',
-            supportNote: '',
-          },
+          partnership: {id: 'NT', displayName: 'NT', supportNote: ''},
           isActive: true,
         },
         sponsoredType: 'NT',
       });
 
-      renderMocks(organization, Subscription);
+      setUpMocks(organization, Subscription);
       MockApiClient.addMockResponse({
         url: `/customers/${organization.slug}/`,
         method: 'PUT',
         body: Subscription,
       });
-      MockApiClient.addMockResponse({
-        url: `/subscriptions/${sub.slug}/`,
-        body: sub,
-      });
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
 
       renderGlobalModal();
 
       await screen.findByRole('heading', {name: 'Customers'});
       await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
+        screen.getAllByRole('button', {name: 'Customers Actions'})[0]!
       );
-
-      await userEvent.click(screen.getByText('Change Plan'));
-
-      // When clicking on a different tier, it takes time for the plan list to update
-      await waitFor(() => {
-        const radios = document.querySelectorAll('input[type="radio"]');
-        expect(radios.length).toBeGreaterThan(0);
-      });
-
-      expect(screen.queryByTestId('am2-tier')).not.toBeInTheDocument();
-      expect(
-        screen.getByTestId('change-plan-radio-btn-am2_business')
-      ).toBeInTheDocument();
+      expect(screen.getByTestId('changePlan')).toBeEnabled();
     });
 
-    it('can change plan of deactivated partner account', async function () {
+    it('is enabled for deactivated partner account', async () => {
       const partnerSubscription = SubscriptionFixture({
         organization,
         plan: 'am2_business',
         partner: {
           externalId: '123',
           name: 'test',
-          partnership: {
-            id: 'XX',
-            displayName: 'XX',
-            supportNote: '',
-          },
+          partnership: {id: 'XX', displayName: 'XX', supportNote: ''},
           isActive: false,
         },
         sponsoredType: 'XX',
       });
 
-      renderMocks(organization, partnerSubscription);
+      setUpMocks(organization, partnerSubscription);
       MockApiClient.addMockResponse({
         url: `/customers/${partnerSubscription.slug}/`,
         method: 'PUT',
         body: partnerSubscription,
       });
 
-      MockApiClient.addMockResponse({
-        url: `/subscriptions/${sub.slug}/`,
-        body: sub,
-      });
+      MockApiClient.addMockResponse({url: `/customers/${sub.slug}/`, body: sub});
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
 
       renderGlobalModal();
 
       await screen.findByRole('heading', {name: 'Customers'});
       await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
+        screen.getAllByRole('button', {name: 'Customers Actions'})[0]!
       );
-
-      await userEvent.click(screen.getByText('Change Plan'));
-
-      // When clicking on a different tier, it takes time for the plan list to update
-      await waitFor(() => {
-        const radios = document.querySelectorAll('input[type="radio"]');
-        expect(radios.length).toBeGreaterThan(0);
-      });
-
-      expect(screen.getByTestId('am3-tier')).toBeInTheDocument();
-      expect(
-        screen.getByTestId('change-plan-radio-btn-am3_business')
-      ).toBeInTheDocument();
+      expect(screen.getByTestId('changePlan')).toBeEnabled();
     });
 
-    it('cannot change plan of active, non-XX partner account', async function () {
+    it('is disabled for active, non-XX partner account', async () => {
       const partnerSubscription = SubscriptionFixture({
         organization,
         plan: 'am2_business',
         partner: {
           externalId: '123',
           name: 'test',
-          partnership: {
-            id: 'XX',
-            displayName: 'XX',
-            supportNote: '',
-          },
+          partnership: {id: 'XX', displayName: 'XX', supportNote: ''},
           isActive: true,
         },
         sponsoredType: 'XX',
       });
 
-      renderMocks(organization, partnerSubscription);
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.getByTestId('action-changePlan')).toHaveAttribute(
-        'aria-disabled',
-        'true'
-      );
-    });
-
-    it('can change to an am1 plan', async function () {
-      const am1Sub = SubscriptionFixture({organization, plan: 'am1_f'});
-      renderMocks(organization, am1Sub);
-
-      const updateMock = MockApiClient.addMockResponse({
-        url: `/customers/${organization.slug}/`,
-        method: 'PUT',
-      });
-
-      const subscriptionMock = MockApiClient.addMockResponse({
-        url: `/customers/${organization.slug}/subscription/`,
-        method: 'PUT',
-      });
-
-      MockApiClient.addMockResponse({
-        url: `/subscriptions/${organization.slug}/`,
-        body: am1Sub,
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      renderGlobalModal();
-
-      await screen.findByRole('heading', {name: 'Customers'});
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      await userEvent.click(screen.getByText('Change Plan'));
-
-      // When clicking on a different tier, it takes time for the plan list to update
-      await waitFor(() => {
-        const radios = document.querySelectorAll('input[type="radio"]');
-        expect(radios.length).toBeGreaterThan(0);
-      });
-
-      await userEvent.click(screen.getByTestId('am1-tier'));
-      await userEvent.click(screen.getByTestId('change-plan-radio-btn-am1_team'));
-
-      // reservedErrors
-      await selectEvent.openMenu(await screen.findByRole('textbox', {name: 'Errors'}));
-      await userEvent.click(
-        screen.getByText('100,000', {selector: '[data-test-id="menu-list-item-label"]'})
-      );
-
-      // reservedTransactions
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Transactions'})
-      );
-      await userEvent.click(screen.getByText('250,000'));
-
-      // reservedReplays
-      await selectEvent.openMenu(await screen.findByRole('textbox', {name: 'Replays'}));
-      await userEvent.click(screen.getByText('25,000'));
-
-      // reservedAttachments
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Attachments (GB)'})
-      );
-      await userEvent.click(screen.getByText('25'));
-
-      // reservedMonitorSeats
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Cron monitors'})
-      );
-      await userEvent.click(
-        screen
-          .getAllByText('1')
-          .find(e => e.getAttribute('data-test-id') === 'menu-list-item-label')!
-      );
-
-      // reservedUptime
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Uptime monitors'})
-      );
-      await userEvent.click(
-        screen
-          .getAllByText('1')
-          .find(e => e.getAttribute('data-test-id') === 'menu-list-item-label')!
-      );
-
-      await userEvent.click(screen.getByRole('button', {name: 'Change Plan'}));
-
-      await waitFor(() => {
-        expect(subscriptionMock).toHaveBeenCalledWith(
-          `/customers/${organization.slug}/subscription/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              plan: 'am1_team',
-              reservedErrors: 100000,
-              reservedTransactions: 250000,
-              reservedReplays: 25_000,
-              reservedAttachments: 25,
-              reservedMonitorSeats: 1,
-              reservedUptime: 1,
-              reservedProfileDuration: 0,
-              reservedProfileDurationUI: 0,
-            },
-          })
-        );
-      });
-
-      expect(updateMock).not.toHaveBeenCalled();
-    });
-
-    it('requires am1 reserved volumes to be set', async function () {
-      renderMocks(organization, sub);
-
-      MockApiClient.addMockResponse({
-        url: `/subscriptions/${organization.slug}/`,
-        body: sub,
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-      renderGlobalModal();
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      await userEvent.click(screen.getByText('Change Plan'));
-
-      // When clicking on a different tier, it takes time for the plan list to update
-      await waitFor(() => {
-        const radios = document.querySelectorAll('input[type="radio"]');
-        expect(radios.length).toBeGreaterThan(0);
-      });
-
-      await userEvent.click(screen.getByRole('link', {name: 'AM1'}));
-      await userEvent.click(screen.getByTestId('change-plan-radio-btn-am1_team'));
-
-      // Cannot submit yet.
-      expect(screen.getByRole('button', {name: 'Change Plan'})).toBeDisabled();
-    });
-
-    it('can change to an am2 plan', async function () {
-      renderMocks(organization, sub);
-
-      const updateMock = MockApiClient.addMockResponse({
-        url: `/customers/${organization.slug}/`,
-        method: 'PUT',
-      });
-      const subscriptionMock = MockApiClient.addMockResponse({
-        url: `/customers/${organization.slug}/subscription/`,
-        method: 'PUT',
-      });
-      MockApiClient.addMockResponse({
-        url: `/subscriptions/${organization.slug}/`,
-        body: sub,
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      await userEvent.click(screen.getByText('Change Plan'));
-
-      renderGlobalModal();
-
-      await userEvent.click(screen.getByTestId('am2-tier'));
-      await userEvent.click(screen.getByTestId('change-plan-radio-btn-am2_team'));
-
-      // all plan options show up
-      expect(screen.getByTestId('change-plan-radio-btn-am2_team')).toBeInTheDocument();
-      expect(
-        screen.getByTestId('change-plan-radio-btn-am2_business')
-      ).toBeInTheDocument();
-      expect(
-        screen.getByTestId('change-plan-radio-btn-am2_team_bundle')
-      ).toBeInTheDocument();
-      expect(
-        screen.getByTestId('change-plan-radio-btn-am2_business_249_bundle')
-      ).toBeInTheDocument();
-      expect(
-        screen.getByTestId('change-plan-radio-btn-am2_business_bundle')
-      ).toBeInTheDocument();
-
-      // reservedErrors
-      await selectEvent.openMenu(await screen.findByRole('textbox', {name: 'Errors'}));
-      await userEvent.click(screen.getByText('100,000'));
-
-      // reservedTransactions
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Performance units'})
-      );
-      await userEvent.click(screen.getByText('250,000'));
-
-      // reservedReplays
-      await selectEvent.openMenu(await screen.findByRole('textbox', {name: 'Replays'}));
-      await userEvent.click(screen.getByText('75,000'));
-
-      // reservedAttachments
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Attachments (GB)'})
-      );
-      await userEvent.click(screen.getByRole('menuitemradio', {name: '25'}));
-
-      // reservedMonitorSeats
-      await userEvent.click(
-        screen
-          .getAllByText('1')
-          .find(e => e.getAttribute('data-test-id') === 'menu-list-item-label')!
-      );
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Cron monitors'})
-      );
-      await userEvent.click(screen.getByRole('menuitemradio', {name: '1'}));
-
-      // reservedUptime
-      await userEvent.click(
-        screen
-          .getAllByText('1')
-          .find(e => e.getAttribute('data-test-id') === 'menu-list-item-label')!
-      );
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Uptime monitors'})
-      );
-      await userEvent.click(screen.getByRole('menuitemradio', {name: '1'}));
-
-      await userEvent.click(screen.getByRole('button', {name: 'Change Plan'}));
-
-      await waitFor(() =>
-        expect(subscriptionMock).toHaveBeenCalledWith(
-          `/customers/${organization.slug}/subscription/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              plan: 'am2_team',
-              reservedErrors: 100000,
-              reservedTransactions: 250000,
-              reservedReplays: 75000,
-              reservedAttachments: 25,
-              reservedMonitorSeats: 1,
-              reservedUptime: 1,
-              reservedProfileDuration: 0,
-              reservedProfileDurationUI: 0,
-            },
-          })
-        )
-      );
-
-      expect(updateMock).not.toHaveBeenCalled();
-    });
-
-    it('can change to an am3 plan', async function () {
-      renderMocks(organization, sub);
-
-      const updateMock = MockApiClient.addMockResponse({
-        url: `/customers/${organization.slug}/`,
-        method: 'PUT',
-      });
-      const subscriptionMock = MockApiClient.addMockResponse({
-        url: `/customers/${organization.slug}/subscription/`,
-        method: 'PUT',
-      });
-
-      MockApiClient.addMockResponse({
-        url: `/subscriptions/${organization.slug}/`,
-        body: sub,
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-      renderGlobalModal();
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      await userEvent.click(screen.getByText('Change Plan'));
-
-      await userEvent.click(screen.getByTestId('am3-tier'));
-      await userEvent.click(screen.getByTestId('change-plan-radio-btn-am3_team'));
-
-      // all plan options show up
-      expect(screen.getByTestId('change-plan-radio-btn-am3_team')).toBeInTheDocument();
-      expect(
-        screen.getByTestId('change-plan-radio-btn-am3_business')
-      ).toBeInTheDocument();
-
-      // reservedErrors
-      await selectEvent.openMenu(await screen.findByRole('textbox', {name: 'Errors'}));
-      await userEvent.click(screen.getByText('100,000'));
-
-      // reservedReplays
-      await selectEvent.openMenu(await screen.findByRole('textbox', {name: 'Replays'}));
-      await userEvent.click(screen.getByText('75,000'));
-
-      // reservedSpans
-      await selectEvent.openMenu(await screen.findByRole('textbox', {name: 'Spans'}));
-      await userEvent.click(screen.getByRole('menuitemradio', {name: '20,000,000'}));
-
-      // reservedMonitorSeats
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Cron monitors'})
-      );
-      await userEvent.click(screen.getByRole('menuitemradio', {name: '1'}));
-
-      // reservedUptime
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Uptime monitors'})
-      );
-      await userEvent.click(screen.getByRole('menuitemradio', {name: '1'}));
-
-      // reservedAttachments
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Attachments (GB)'})
-      );
-      await userEvent.click(screen.getByRole('menuitemradio', {name: '25'}));
-
-      await userEvent.click(screen.getByRole('button', {name: 'Change Plan'}));
-
-      await waitFor(() =>
-        expect(subscriptionMock).toHaveBeenCalledWith(
-          `/customers/${organization.slug}/subscription/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              plan: 'am3_team',
-              reservedErrors: 100_000,
-              reservedReplays: 75_000,
-              reservedSpans: 20_000_000,
-              reservedMonitorSeats: 1,
-              reservedAttachments: 25,
-              reservedProfileDuration: 0,
-              reservedProfileDurationUI: 0,
-              reservedUptime: 1,
-            },
-          })
-        )
-      );
-
-      expect(updateMock).not.toHaveBeenCalled();
-    });
-
-    it('can change to an am3 plan with zero reserved', async function () {
-      renderMocks(organization, sub);
-      MockApiClient.addMockResponse({
-        url: `/customers/${organization.slug}/billing-config/?tier=am3`,
-        body: {
-          ...BillingConfigFixture(PlanTier.AM3),
-          defaultReserved: {
-            errors: 50_000,
-            attachments: 1,
-            replays: 50,
-            monitorSeats: 1,
-            spans: 10_000_000,
-            profileDuration: 0,
-            uptime: 1,
-          },
+      setUpMocks(organization, partnerSubscription);
+
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
         },
+        organization,
       });
-
-      const updateMock = MockApiClient.addMockResponse({
-        url: `/customers/${organization.slug}/`,
-        method: 'PUT',
-      });
-      const subscriptionMock = MockApiClient.addMockResponse({
-        url: `/customers/${organization.slug}/subscription/`,
-        method: 'PUT',
-      });
-
-      MockApiClient.addMockResponse({
-        url: `/subscriptions/${organization.slug}/`,
-        body: sub,
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-      renderGlobalModal();
 
       await screen.findByRole('heading', {name: 'Customers'});
-
       await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
+        screen.getAllByRole('button', {name: 'Customers Actions'})[0]!
       );
 
-      await userEvent.click(screen.getByText('Change Plan'));
-
-      // When clicking on a different tier, it takes time for the plan list to update
-      await waitFor(() => {
-        const radios = document.querySelectorAll('input[type="radio"]');
-        expect(radios.length).toBeGreaterThan(0);
-      });
-
-      await userEvent.click(screen.getByTestId('am3-tier'));
-      await userEvent.click(screen.getByTestId('change-plan-radio-btn-am3_team'));
-
-      // all plan options show up
-      expect(screen.getByTestId('change-plan-radio-btn-am3_team')).toBeInTheDocument();
-      expect(
-        screen.getByTestId('change-plan-radio-btn-am3_business')
-      ).toBeInTheDocument();
-
-      // reservedErrors
-      await selectEvent.openMenu(await screen.findByRole('textbox', {name: 'Errors'}));
-      await userEvent.click(screen.getByText('100,000'));
-
-      // reservedReplays
-      await selectEvent.openMenu(await screen.findByRole('textbox', {name: 'Replays'}));
-      await userEvent.click(screen.getByText('75,000'));
-
-      // reservedSpans
-      await selectEvent.openMenu(await screen.findByRole('textbox', {name: 'Spans'}));
-      await userEvent.click(screen.getByRole('menuitemradio', {name: '20,000,000'}));
-
-      // reservedMonitorSeats
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Cron monitors'})
-      );
-      await userEvent.click(screen.getByRole('menuitemradio', {name: '1'}));
-
-      // reservedUptime
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Uptime monitors'})
-      );
-      await userEvent.click(screen.getByRole('menuitemradio', {name: '1'}));
-
-      // reservedAttachments
-      await selectEvent.openMenu(
-        await screen.findByRole('textbox', {name: 'Attachments (GB)'})
-      );
-      await userEvent.click(screen.getByRole('menuitemradio', {name: '25'}));
-
-      await userEvent.click(screen.getByRole('button', {name: 'Change Plan'}));
-
-      await waitFor(() =>
-        expect(subscriptionMock).toHaveBeenCalledWith(
-          `/customers/${organization.slug}/subscription/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              plan: 'am3_team',
-              reservedErrors: 100_000,
-              reservedReplays: 75_000,
-              reservedSpans: 20_000_000,
-              reservedMonitorSeats: 1,
-              reservedAttachments: 25,
-              reservedProfileDuration: 0,
-              reservedProfileDurationUI: 0,
-              reservedUptime: 1,
-            },
-          })
-        )
-      );
-
-      expect(updateMock).not.toHaveBeenCalled();
+      expect(screen.getByTestId('changePlan')).toHaveAttribute('aria-disabled', 'true');
     });
   });
 
-  describe('early end', function () {
-    it('can end trial early', async function () {
+  describe('early end', () => {
+    it('can end trial early', async () => {
       const trialOrg = OrganizationFixture();
 
-      renderMocks(trialOrg, {isTrial: true});
+      setUpMocks(trialOrg, {trialPlan: 'am1_t'});
 
       const updateMock = MockApiClient.addMockResponse({
         url: `/customers/${trialOrg.slug}/`,
@@ -3303,24 +1999,17 @@ describe('Customer Details', function () {
         body: trialOrg,
       });
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: trialOrg.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${trialOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: trialOrg,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
+      await openCustomerActions();
 
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      expect(screen.queryByRole('option', {name: /Allow Trial/})).not.toBeInTheDocument();
 
       renderGlobalModal();
 
@@ -3331,135 +2020,22 @@ describe('Customer Details', function () {
       await waitFor(() => {
         expect(updateMock).toHaveBeenCalledWith(
           `/customers/${trialOrg.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              endTrialEarly: true,
-            },
-          })
+          expect.objectContaining({method: 'PUT', data: {endTrialEarly: true}})
         );
       });
     });
-
-    it('is disabled for non-trial org', async function () {
-      renderMocks(organization);
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.getByTestId('action-endTrialEarly')).toHaveAttribute(
-        'aria-disabled',
-        'true'
-      );
-    });
   });
 
-  describe('on demand invoices', function () {
+  describe('on demand invoices', () => {
     const invoicedOrg = OrganizationFixture({slug: 'invoiced'});
     const onDemandInvoicedOrg = OrganizationFixture({slug: 'ondemand-invoiced'});
 
-    const mockBillingAdminUser = UserFixture({
-      permissions: new Set(['billing.admin']),
-    });
+    const mockBillingAdminUser = UserFixture({permissions: new Set(['billing.admin'])});
 
-    ConfigStore.set('user', mockBillingAdminUser);
-
-    it('renders disable on demand invoices when enabled', async function () {
+    it('does not render on-demand invoices actions when manually invoiced on-demand flag is True', async () => {
       ConfigStore.set('user', mockBillingAdminUser);
 
-      renderMocks(invoicedOrg, {onDemandInvoiced: true});
-      renderMocks(onDemandInvoicedOrg, {
-        onDemandInvoiced: true,
-        type: BillingType.INVOICED,
-        paymentSource: {
-          last4: '4242',
-          zipCode: '12345',
-          countryCode: 'US',
-          expMonth: 12,
-          expYear: 2028,
-        },
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: onDemandInvoicedOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.getByText('Disable On Demand Billing')).toBeInTheDocument();
-    });
-
-    it('renders enable on demand invoices when disabled', async function () {
-      ConfigStore.set('user', mockBillingAdminUser);
-
-      renderMocks(invoicedOrg, {onDemandInvoiced: false});
-      renderMocks(onDemandInvoicedOrg, {
-        onDemandInvoiced: false,
-        type: BillingType.INVOICED,
-        paymentSource: {
-          last4: '4242',
-          zipCode: '12345',
-          countryCode: 'US',
-          expMonth: 12,
-          expYear: 2028,
-        },
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: onDemandInvoicedOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.getByText('Enable On Demand Billing')).toBeInTheDocument();
-    });
-
-    it('does not render on-demand invoices actions when manually invoiced on-demand flag is True', async function () {
-      ConfigStore.set('user', mockBillingAdminUser);
-
-      renderMocks(onDemandInvoicedOrg, {
+      setUpMocks(onDemandInvoicedOrg, {
         onDemandInvoiced: false,
         onDemandInvoicedManual: true,
         type: BillingType.INVOICED,
@@ -3469,35 +2045,27 @@ describe('Customer Details', function () {
           countryCode: 'US',
           expMonth: 12,
           expYear: 2028,
+          brand: 'Visa',
         },
       });
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: onDemandInvoicedOrg.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${onDemandInvoicedOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: onDemandInvoicedOrg,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       expect(screen.queryByText('Enable On Demand Billing')).not.toBeInTheDocument();
     });
 
-    it('enables on demand invoices when disabled', async function () {
+    it('enables on demand invoices when disabled', async () => {
       ConfigStore.set('user', mockBillingAdminUser);
 
-      renderMocks(invoicedOrg, {
+      setUpMocks(invoicedOrg, {
         onDemandInvoiced: false,
         type: BillingType.INVOICED,
         paymentSource: {
@@ -3506,6 +2074,7 @@ describe('Customer Details', function () {
           countryCode: 'US',
           expMonth: 12,
           expYear: 2028,
+          brand: 'Visa',
         },
       });
 
@@ -3515,24 +2084,15 @@ describe('Customer Details', function () {
         body: OrganizationFixture(),
       });
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: invoicedOrg.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${invoicedOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: invoicedOrg,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       renderGlobalModal();
 
@@ -3543,20 +2103,15 @@ describe('Customer Details', function () {
       await waitFor(() =>
         expect(updateMock).toHaveBeenCalledWith(
           `/customers/${invoicedOrg.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              onDemandInvoiced: true,
-            },
-          })
+          expect.objectContaining({method: 'PUT', data: {onDemandInvoiced: true}})
         )
       );
     });
 
-    it('disables on demand invoices when enabled', async function () {
+    it('disables on demand invoices when enabled', async () => {
       ConfigStore.set('user', mockBillingAdminUser);
 
-      renderMocks(onDemandInvoicedOrg, {
+      setUpMocks(onDemandInvoicedOrg, {
         onDemandInvoiced: true,
         type: BillingType.INVOICED,
         paymentSource: {
@@ -3565,6 +2120,7 @@ describe('Customer Details', function () {
           countryCode: 'US',
           expMonth: 12,
           expYear: 2028,
+          brand: 'Visa',
         },
       });
 
@@ -3574,24 +2130,15 @@ describe('Customer Details', function () {
         body: OrganizationFixture(),
       });
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: onDemandInvoicedOrg.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${onDemandInvoicedOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: onDemandInvoicedOrg,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       renderGlobalModal();
 
@@ -3602,89 +2149,26 @@ describe('Customer Details', function () {
       await waitFor(() =>
         expect(updateMock).toHaveBeenCalledWith(
           `/customers/${onDemandInvoicedOrg.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              onDemandInvoiced: false,
-            },
-          })
+          expect.objectContaining({method: 'PUT', data: {onDemandInvoiced: false}})
         )
       );
     });
   });
 
-  describe('converting to sponsored', function () {
-    it('converts a plan to sponsored', async function () {
-      renderMocks(organization);
-
-      const apiMock = MockApiClient.addMockResponse({
-        url: `/customers/${organization.slug}/`,
-        method: 'PUT',
-        body: OrganizationFixture(),
-      });
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      await userEvent.click(screen.getByText('Convert to Sponsored'));
-
-      renderGlobalModal();
-
-      const selectSponsoredType = await screen.findByRole('textbox', {
-        name: 'Sponsored Type',
-      });
-      // Click for dropdown
-      await userEvent.click(selectSponsoredType);
-      await userEvent.click(screen.getByTestId('open_source'));
-
-      await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
-
-      await waitFor(() =>
-        expect(apiMock).toHaveBeenCalledWith(
-          `/customers/${organization.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              sponsoredType: 'open_source',
-            },
-          })
-        )
-      );
-    });
-
-    it('can convert subscription with active partner account to sponsored', async function () {
+  describe('converting to sponsored', () => {
+    it('can convert subscription with active partner account to sponsored', async () => {
       const partnerSubscription = SubscriptionFixture({
         organization,
         plan: 'am2_business',
         partner: {
           externalId: '123',
           name: 'test',
-          partnership: {
-            id: 'XX',
-            displayName: 'XX',
-            supportNote: '',
-          },
+          partnership: {id: 'XX', displayName: 'XX', supportNote: ''},
           isActive: true,
         },
         sponsoredType: 'XX',
       });
-      renderMocks(organization, partnerSubscription);
+      setUpMocks(organization, partnerSubscription);
 
       const apiMock = MockApiClient.addMockResponse({
         url: `/customers/${organization.slug}/`,
@@ -3692,30 +2176,21 @@ describe('Customer Details', function () {
         body: OrganizationFixture(),
       });
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       await userEvent.click(screen.getByText('Convert to Sponsored'));
 
       renderGlobalModal();
 
-      const selectSponsoredType = await screen.findByRole('textbox', {
+      const selectSponsoredType = await screen.findByRole('combobox', {
         name: 'Sponsored Type',
       });
       // Click for dropdown
@@ -3727,242 +2202,145 @@ describe('Customer Details', function () {
       await waitFor(() =>
         expect(apiMock).toHaveBeenCalledWith(
           `/customers/${organization.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              sponsoredType: 'open_source',
-            },
-          })
+          expect.objectContaining({method: 'PUT', data: {sponsoredType: 'open_source'}})
         )
       );
     });
 
-    it('cannot convert partner-type subscription to sponsored', async function () {
-      const partnerSubscription = SubscriptionFixture({
+    it('can remove sponsorship', async () => {
+      const sponsoredSubscription = SubscriptionFixture({
         organization,
-        isPartner: true,
+        isSponsored: true,
+        sponsoredType: 'open_source',
       });
-      renderMocks(organization, partnerSubscription);
+      setUpMocks(organization, sponsoredSubscription);
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
+      const apiMock = MockApiClient.addMockResponse({
+        url: `/customers/${organization.slug}/`,
+        method: 'PUT',
+        body: OrganizationFixture(),
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
+
+      await openCustomerActions();
+
+      await userEvent.click(screen.getByText('Change Sponsorship'));
+
+      renderGlobalModal();
 
       await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
+        await screen.findByRole('combobox', {name: 'Sponsored Type'})
       );
+      await userEvent.click(screen.getByTestId('remove'));
 
-      expect(screen.getByTestId('action-convertToSponsored')).toHaveAttribute(
+      await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
+
+      await waitFor(() =>
+        expect(apiMock).toHaveBeenCalledWith(
+          `/customers/${organization.slug}/`,
+          expect.objectContaining({method: 'PUT', data: {sponsoredType: null}})
+        )
+      );
+    });
+
+    it('cannot convert partner-type subscription to sponsored', async () => {
+      const partnerSubscription = SubscriptionFixture({organization, isPartner: true});
+      setUpMocks(organization, partnerSubscription);
+
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
+
+      await openCustomerActions();
+
+      expect(screen.getByTestId('convertToSponsored')).toHaveAttribute(
         'aria-disabled',
         'true'
       );
     });
   });
 
-  describe('AddGiftEventsAction', function () {
-    it('renders and hides modal', async function () {
-      renderMocks(organization);
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      const {waitForModalToHide} = renderGlobalModal();
+  describe('AddGiftEventsAction', () => {
+    it('gifts error and transaction events', async () => {
+      const subscription = SubscriptionFixture({organization});
+      setUpMocks(organization, subscription);
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
+      renderGlobalModal();
 
       for (const dataCategory of [DataCategory.ERRORS, DataCategory.TRANSACTIONS]) {
-        await userEvent.click(
-          screen.getAllByRole('button', {
-            name: 'Customers Actions',
-          })[1]!
-        );
+        await openCustomerActions();
 
-        await userEvent.click(screen.getByTestId(`action-gift-${dataCategory}`));
+        const freeEventsKey = getFreeEventsKey(dataCategory);
+        const updateMock = MockApiClient.addMockResponse({
+          url: `/customers/${organization.slug}/`,
+          method: 'PUT',
+          body: {...subscription, [freeEventsKey]: 26000},
+        });
 
-        expect(
-          await screen.findByText(
-            `How many ${dataCategory} in multiples of 1,000s? (50 is 50,000 ${dataCategory})`
+        await userEvent.click(screen.getByTestId(`gift-${dataCategory}`));
+        expect(screen.getByText('Total: 0')).toBeInTheDocument();
+
+        const input = await screen.findByRole('textbox', {
+          name: `How many ${dataCategory} in multiples of 1,000s? (50 is 50,000 ${dataCategory})`,
+        });
+        await userEvent.type(input, '26{enter}');
+
+        expect(screen.getByText('Total: 26,000')).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
+
+        await waitFor(() =>
+          expect(updateMock).toHaveBeenCalledWith(
+            `/customers/${organization.slug}/`,
+            expect.objectContaining({method: 'PUT', data: {[freeEventsKey]: 26000}})
           )
-        ).toBeInTheDocument();
-
-        await userEvent.click(screen.getByRole('button', {name: 'Cancel'}));
-        await waitForModalToHide();
+        );
       }
-    });
-
-    it('can gift events - ERRORS', async function () {
-      renderMocks(organization);
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      renderGlobalModal();
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      const freeEventsKey = FREE_EVENTS_KEYS[DataCategory.ERRORS];
-      const updateMock = MockApiClient.addMockResponse({
-        url: `/customers/${organization.slug}/`,
-        method: 'PUT',
-        body: {...organization, [freeEventsKey]: 26000},
-      });
-
-      await userEvent.click(screen.getByTestId(`action-gift-${DataCategory.ERRORS}`));
-
-      expect(screen.getByText('Total: 0')).toBeInTheDocument();
-
-      // enter a number of events to gift
-      const input = await screen.findByRole('textbox', {
-        name: `How many ${DataCategory.ERRORS} in multiples of 1,000s? (50 is 50,000 ${DataCategory.ERRORS})`,
-      });
-
-      await userEvent.type(input, '26{enter}');
-
-      expect(screen.getByText('Total: 26,000')).toBeInTheDocument();
-
-      await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
-
-      await waitFor(() =>
-        expect(updateMock).toHaveBeenCalledWith(
-          `/customers/${organization.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              [freeEventsKey]: 26000,
-            },
-          })
-        )
-      );
-    });
-
-    it('can gift events - TRANSACTIONS', async function () {
-      renderMocks(organization);
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      renderGlobalModal();
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      const freeEventsKey = FREE_EVENTS_KEYS[DataCategory.TRANSACTIONS];
-      const updateMock = MockApiClient.addMockResponse({
-        url: `/customers/${organization.slug}/`,
-        method: 'PUT',
-        body: {...organization, [freeEventsKey]: 26000},
-      });
-
-      await userEvent.click(
-        screen.getByTestId(`action-gift-${DataCategory.TRANSACTIONS}`)
-      );
-
-      expect(screen.getByText('Total: 0')).toBeInTheDocument();
-
-      // enter a number of events to gift
-      const input = await screen.findByRole('textbox', {
-        name: 'How many transactions in multiples of 1,000s? (50 is 50,000 transactions)',
-      });
-
-      await userEvent.type(input, '26{enter}');
-
-      expect(screen.getByText('Total: 26,000')).toBeInTheDocument();
-
-      await userEvent.click(screen.getByRole('button', {name: 'Confirm'}));
-
-      await waitFor(() =>
-        expect(updateMock).toHaveBeenCalledWith(
-          `/customers/${organization.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              [freeEventsKey]: 26000,
-            },
-          })
-        )
-      );
     });
   });
 
-  it('can gift events - REPLAYS', async function () {
+  it('can gift events - REPLAYS', async () => {
     const am2Sub = SubscriptionFixture({organization, plan: 'am2_f'});
-    renderMocks(organization, am2Sub);
+    setUpMocks(organization, am2Sub);
 
-    render(
-      <CustomerDetails
-        router={router}
-        location={router.location}
-        routes={router.routes}
-        routeParams={router.params}
-        route={{}}
-        params={{orgId: organization.slug}}
-      />
-    );
+    render(<CustomerDetails />, {
+      initialRouterConfig: {
+        location: {pathname: `/customers/${organization.slug}`},
+        route: '/customers/:orgId',
+      },
+      organization,
+    });
 
     await screen.findByRole('heading', {name: 'Customers'});
 
     renderGlobalModal();
 
-    await userEvent.click(
-      screen.getAllByRole('button', {
-        name: 'Customers Actions',
-      })[1]!
-    );
+    await userEvent.click(screen.getAllByRole('button', {name: 'Customers Actions'})[0]!);
 
-    const freeEventsKey = FREE_EVENTS_KEYS[DataCategory.REPLAYS];
+    const freeEventsKey = getFreeEventsKey(DataCategory.REPLAYS);
     const updateMock = MockApiClient.addMockResponse({
       url: `/customers/${organization.slug}/`,
       method: 'PUT',
       body: {...organization, [freeEventsKey]: 50},
     });
 
-    await userEvent.click(screen.getByTestId(`action-gift-${DataCategory.REPLAYS}`));
+    await userEvent.click(screen.getByTestId(`gift-${DataCategory.REPLAYS}`));
 
     expect(screen.getByText('Total: 0')).toBeInTheDocument();
 
@@ -3980,49 +2358,37 @@ describe('Customer Details', function () {
     await waitFor(() =>
       expect(updateMock).toHaveBeenCalledWith(
         `/customers/${organization.slug}/`,
-        expect.objectContaining({
-          method: 'PUT',
-          data: {
-            [freeEventsKey]: 50,
-          },
-        })
+        expect.objectContaining({method: 'PUT', data: {[freeEventsKey]: 50}})
       )
     );
   });
 
-  it('can gift events - SPANS', async function () {
+  it('can gift events - SPANS', async () => {
     const am3Sub = SubscriptionFixture({organization, plan: 'am3_f'});
-    renderMocks(organization, am3Sub);
+    setUpMocks(organization, am3Sub);
 
-    render(
-      <CustomerDetails
-        router={router}
-        location={router.location}
-        routes={router.routes}
-        routeParams={router.params}
-        route={{}}
-        params={{orgId: organization.slug}}
-      />
-    );
+    render(<CustomerDetails />, {
+      initialRouterConfig: {
+        location: {pathname: `/customers/${organization.slug}`},
+        route: '/customers/:orgId',
+      },
+      organization,
+    });
 
     await screen.findByRole('heading', {name: 'Customers'});
 
     renderGlobalModal();
 
-    await userEvent.click(
-      screen.getAllByRole('button', {
-        name: 'Customers Actions',
-      })[1]!
-    );
+    await userEvent.click(screen.getAllByRole('button', {name: 'Customers Actions'})[0]!);
 
-    const freeEventsKey = FREE_EVENTS_KEYS[DataCategory.SPANS];
+    const freeEventsKey = getFreeEventsKey(DataCategory.SPANS);
     const updateMock = MockApiClient.addMockResponse({
       url: `/customers/${organization.slug}/`,
       method: 'PUT',
       body: {...organization, [freeEventsKey]: 50},
     });
 
-    await userEvent.click(screen.getByTestId(`action-gift-${DataCategory.SPANS}`));
+    await userEvent.click(screen.getByTestId(`gift-${DataCategory.SPANS}`));
 
     expect(screen.getByText('Total: 0')).toBeInTheDocument();
 
@@ -4040,108 +2406,58 @@ describe('Customer Details', function () {
     await waitFor(() =>
       expect(updateMock).toHaveBeenCalledWith(
         `/customers/${organization.slug}/`,
-        expect.objectContaining({
-          method: 'PUT',
-          data: {
-            [freeEventsKey]: 5_000_000,
-          },
-        })
+        expect.objectContaining({method: 'PUT', data: {[freeEventsKey]: 5_000_000}})
       )
     );
   });
-  it('cannot gift events in different units - SPANS_INDEXED', async function () {
-    const am3Sub = Am3DsEnterpriseSubscriptionFixture({organization});
-    renderMocks(organization, am3Sub);
-
-    render(
-      <CustomerDetails
-        router={router}
-        location={router.location}
-        routes={router.routes}
-        routeParams={router.params}
-        route={{}}
-        params={{orgId: organization.slug}}
-      />
-    );
-
-    await screen.findByRole('heading', {name: 'Customers'});
-
-    renderGlobalModal();
-    await userEvent.click(
-      screen.getAllByRole('button', {
-        name: 'Customers Actions',
-      })[1]!
-    );
-
-    const item = screen.getByTestId(`action-gift-${DataCategory.SPANS_INDEXED}`);
-    expect(item).toBeInTheDocument();
-    expect(item).toHaveAttribute('aria-disabled', 'true');
-  });
-  it('cannot gift events without checkout category - SPANS_INDEXED', async function () {
+  it('cannot gift events without checkout category - SPANS_INDEXED', async () => {
     const am3Sub = SubscriptionFixture({organization, plan: 'am3_team'});
-    renderMocks(organization, am3Sub);
+    setUpMocks(organization, am3Sub);
 
-    render(
-      <CustomerDetails
-        router={router}
-        location={router.location}
-        routes={router.routes}
-        routeParams={router.params}
-        route={{}}
-        params={{orgId: organization.slug}}
-      />
-    );
+    render(<CustomerDetails />, {
+      initialRouterConfig: {
+        location: {pathname: `/customers/${organization.slug}`},
+        route: '/customers/:orgId',
+      },
+      organization,
+    });
 
     await screen.findByRole('heading', {name: 'Customers'});
 
     renderGlobalModal();
 
-    await userEvent.click(
-      screen.getAllByRole('button', {
-        name: 'Customers Actions',
-      })[1]!
-    );
+    await userEvent.click(screen.getAllByRole('button', {name: 'Customers Actions'})[0]!);
 
-    const item = screen.getByTestId(`action-gift-${DataCategory.SPANS_INDEXED}`);
-    expect(item).toBeInTheDocument();
-    expect(item).toHaveAttribute('aria-disabled', 'true');
+    const item = screen.queryByTestId(`gift-${DataCategory.SPANS_INDEXED}`);
+    expect(item).not.toBeInTheDocument();
   });
 
-  it('can gift events - MONITOR SEATS', async function () {
+  it('can gift events - MONITOR SEATS', async () => {
     const am2Sub = SubscriptionFixture({organization, plan: 'am2_f'});
-    renderMocks(organization, am2Sub);
+    setUpMocks(organization, am2Sub);
 
-    render(
-      <CustomerDetails
-        router={router}
-        location={router.location}
-        routes={router.routes}
-        routeParams={router.params}
-        route={{}}
-        params={{orgId: organization.slug}}
-      />
-    );
+    render(<CustomerDetails />, {
+      initialRouterConfig: {
+        location: {pathname: `/customers/${organization.slug}`},
+        route: '/customers/:orgId',
+      },
+      organization,
+    });
 
     await screen.findByRole('heading', {name: 'Customers'});
 
     renderGlobalModal();
 
-    await userEvent.click(
-      screen.getAllByRole('button', {
-        name: 'Customers Actions',
-      })[1]!
-    );
+    await userEvent.click(screen.getAllByRole('button', {name: 'Customers Actions'})[0]!);
 
-    const freeEventsKey = FREE_EVENTS_KEYS[DataCategory.MONITOR_SEATS];
+    const freeEventsKey = getFreeEventsKey(DataCategory.MONITOR_SEATS);
     const updateMock = MockApiClient.addMockResponse({
       url: `/customers/${organization.slug}/`,
       method: 'PUT',
       body: {...organization, [freeEventsKey]: 50},
     });
 
-    await userEvent.click(
-      screen.getByTestId(`action-gift-${DataCategory.MONITOR_SEATS}`)
-    );
+    await userEvent.click(screen.getByTestId(`gift-${DataCategory.MONITOR_SEATS}`));
 
     expect(screen.getByText('Total: 0')).toBeInTheDocument();
 
@@ -4159,116 +2475,62 @@ describe('Customer Details', function () {
     await waitFor(() =>
       expect(updateMock).toHaveBeenCalledWith(
         `/customers/${organization.slug}/`,
-        expect.objectContaining({
-          method: 'PUT',
-          data: {
-            [freeEventsKey]: 50,
-          },
-        })
+        expect.objectContaining({method: 'PUT', data: {[freeEventsKey]: 50}})
       )
     );
   });
 
-  describe('adjust contract end dates', function () {
-    const mockBillingAdminUser = UserFixture({
-      permissions: new Set(['billing.admin']),
+  describe('adjust contract end dates', () => {
+    const mockBillingAdminUser = UserFixture({permissions: new Set(['billing.admin'])});
+
+    beforeEach(() => {
+      ConfigStore.set('user', mockBillingAdminUser);
     });
 
-    ConfigStore.set('user', mockBillingAdminUser);
-
-    it('ChangeContractEndDateAction not rendered for monthly contract interval', async function () {
+    it('ChangeContractEndDateAction not rendered for monthly contract interval', async () => {
       const invoicedOrg = OrganizationFixture();
 
-      renderMocks(invoicedOrg, {contractInterval: 'monthly', type: BillingType.INVOICED});
+      setUpMocks(invoicedOrg, {billingInterval: 'monthly', type: BillingType.INVOICED});
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: invoicedOrg.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${invoicedOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: invoicedOrg,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       expect(
         screen.queryByRole('button', {name: 'Oct 24, 2018'})
       ).not.toBeInTheDocument();
     });
 
-    it('ChangeContractEndDateAction rendered for annual contract interval', async function () {
+    it('ChangeContractEndDateAction rendered for annual contract interval', async () => {
       const invoicedOrg = OrganizationFixture();
 
-      renderMocks(invoicedOrg, {contractInterval: 'annual', type: BillingType.INVOICED});
+      setUpMocks(invoicedOrg, {billingInterval: 'annual', type: BillingType.INVOICED});
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: invoicedOrg.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${invoicedOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: invoicedOrg,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       expect(screen.getByRole('button', {name: 'Oct 24, 2018'})).toBeInTheDocument();
     });
   });
 
-  describe('unsuspend organization', function () {
+  describe('unsuspend organization', () => {
     const suspendedOrg = OrganizationFixture({slug: 'suspended'});
 
-    const mockBillingAdminUser = UserFixture({
-      permissions: new Set(['billing.admin']),
-    });
-
-    ConfigStore.set('user', mockBillingAdminUser);
-
-    it("doesn't render in the dropdown if already suspended", async function () {
-      renderMocks(suspendedOrg, {isSuspended: true});
-
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: suspendedOrg.slug}}
-        />
-      );
-
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
-
-      expect(screen.queryByText('Suspend Account')).not.toBeInTheDocument();
-    });
-
-    it('unsuspends an organization', async function () {
-      renderMocks(suspendedOrg, {isSuspended: true});
+    it('unsuspends an organization', async () => {
+      setUpMocks(suspendedOrg, {isSuspended: true});
 
       const apiMock = MockApiClient.addMockResponse({
         url: `/customers/${suspendedOrg.slug}/`,
@@ -4276,24 +2538,17 @@ describe('Customer Details', function () {
         body: suspendedOrg,
       });
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: suspendedOrg.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${suspendedOrg.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: suspendedOrg,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
+      await openCustomerActions();
 
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      expect(screen.queryByText('Suspend Account')).not.toBeInTheDocument();
 
       renderGlobalModal();
 
@@ -4304,18 +2559,13 @@ describe('Customer Details', function () {
       await waitFor(() =>
         expect(apiMock).toHaveBeenCalledWith(
           `/customers/${suspendedOrg.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: {
-              suspended: false,
-            },
-          })
+          expect.objectContaining({method: 'PUT', data: {suspended: false}})
         )
       );
     });
 
-    it('suspends an organization', async function () {
-      renderMocks(organization, {isSuspended: false});
+    it('suspends an organization', async () => {
+      setUpMocks(organization, {isSuspended: false});
 
       const apiMock = MockApiClient.addMockResponse({
         url: `/customers/${organization.slug}/`,
@@ -4323,24 +2573,15 @@ describe('Customer Details', function () {
         body: organization,
       });
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {
-          name: 'Customers Actions',
-        })[1]!
-      );
+      await openCustomerActions();
 
       renderGlobalModal();
 
@@ -4350,10 +2591,10 @@ describe('Customer Details', function () {
         screen.getByText('This account was reported as fraudulent')
       ).toBeInTheDocument();
 
-      await userEvent.click(
-        screen.getByRole('radio', {
-          name: 'Fraudulent',
-        })
+      await userEvent.click(screen.getByRole('radio', {name: /^Fraudulent/}));
+      await userEvent.type(
+        screen.getByRole('textbox', {name: 'Notes'}),
+        'Chargeback reported'
       );
 
       await userEvent.click(screen.getByRole('button', {name: 'Suspend Account'}));
@@ -4368,127 +2609,343 @@ describe('Customer Details', function () {
             data: {
               suspended: true,
               suspensionReason: 'fraud',
+              notes: 'Chargeback reported',
             },
+          })
+        );
+      });
+    });
+
+    it('suspends an organization for security/abuse', async () => {
+      setUpMocks(organization, {isSuspended: false});
+
+      const apiMock = MockApiClient.addMockResponse({
+        url: `/customers/${organization.slug}/`,
+        method: 'PUT',
+        body: organization,
+      });
+
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
+
+      await openCustomerActions();
+
+      renderGlobalModal();
+
+      await userEvent.click(screen.getByText('Suspend Account'));
+
+      expect(
+        screen.getByText('This account has been suspended for security or abuse reasons')
+      ).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('radio', {name: /^Security\/Abuse/}));
+
+      await userEvent.click(screen.getByRole('button', {name: 'Suspend Account'}));
+
+      await waitFor(() => {
+        expect(apiMock).toHaveBeenCalledWith(
+          `/customers/${organization.slug}/`,
+          expect.objectContaining({
+            method: 'PUT',
+            data: {suspended: true, suspensionReason: 'security_abuse'},
           })
         );
       });
     });
   });
 
-  describe('AddGiftBudgetAction', function () {
-    it('shows gift budget action when org has reserved budgets', async function () {
-      const am3Sub = Am3DsEnterpriseSubscriptionFixture({
-        organization,
-        hasReservedBudgets: true,
+  describe('suspend account validation', () => {
+    it('prevents duplicate submissions and closes after a successful suspension', async () => {
+      setUpMocks(organization, {isSuspended: false});
+
+      const response = Promise.withResolvers<void>();
+      const apiMock = MockApiClient.addMockResponse({
+        url: `/customers/${organization.slug}/`,
+        method: 'PUT',
+        body: organization,
+        asyncDelay: response.promise,
       });
-      renderMocks(organization, am3Sub);
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
 
-      await screen.findByRole('heading', {name: 'Customers'});
+      await openCustomerActions();
+      renderGlobalModal();
+      await userEvent.click(screen.getByText('Suspend Account'));
+      await userEvent.click(screen.getByRole('radio', {name: /^Fraudulent/}));
 
-      await userEvent.click(
-        screen.getAllByRole('button', {name: /customers actions/i})[1]!
-      );
+      const submitButton = screen.getByRole('button', {name: 'Suspend Account'});
+      await userEvent.click(submitButton);
 
-      expect(screen.getByText('Gift to reserved budget')).toBeInTheDocument();
+      expect(submitButton).toBeDisabled();
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      await userEvent.click(submitButton);
+      expect(apiMock).toHaveBeenCalledTimes(1);
+
+      response.resolve();
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(apiMock).toHaveBeenCalledTimes(1);
     });
 
-    it('hides gift budget action when org has no reserved budgets', async function () {
-      const nonDsSub = SubscriptionFixture({
-        organization,
-        hasReservedBudgets: false,
+    it('keeps the modal open after a failed suspension and allows retrying', async () => {
+      setUpMocks(organization, {isSuspended: false});
+
+      const errorMessage = jest.spyOn(toast, 'error');
+      MockApiClient.addMockResponse({
+        url: `/customers/${organization.slug}/`,
+        method: 'PUT',
+        statusCode: 400,
+        body: {detail: 'Unable to suspend account'},
       });
-      renderMocks(organization, nonDsSub);
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
+
+      await openCustomerActions();
+      renderGlobalModal();
+      await userEvent.click(screen.getByText('Suspend Account'));
+      await userEvent.click(screen.getByRole('radio', {name: /^Fraudulent/}));
+      await userEvent.click(screen.getByRole('button', {name: 'Suspend Account'}));
+
+      await waitFor(() =>
+        expect(errorMessage).toHaveBeenCalledWith('Unable to suspend account')
       );
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(screen.getByRole('radio', {name: /^Fraudulent/})).toBeChecked();
+      expect(screen.getByRole('button', {name: 'Suspend Account'})).toBeEnabled();
 
-      await screen.findByRole('heading', {name: 'Customers'});
-
-      await userEvent.click(
-        screen.getAllByRole('button', {name: /customers actions/i})[1]!
-      );
-
-      expect(screen.queryByText('Gift to reserved budget')).not.toBeInTheDocument();
+      MockApiClient.addMockResponse({
+        url: `/customers/${organization.slug}/`,
+        method: 'PUT',
+        body: organization,
+      });
+      await userEvent.click(screen.getByRole('button', {name: 'Suspend Account'}));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     });
 
-    it('can open modal and gift budget', async function () {
-      const am3Sub = Am3DsEnterpriseSubscriptionFixture({
-        organization,
-        hasReservedBudgets: true,
-      });
-      renderMocks(organization, am3Sub);
+    it('shows an error when no reason is selected', async () => {
+      setUpMocks(organization, {isSuspended: false});
 
-      const updateMock = MockApiClient.addMockResponse({
+      const apiMock = MockApiClient.addMockResponse({
         url: `/customers/${organization.slug}/`,
         method: 'PUT',
         body: organization,
       });
 
-      render(
-        <CustomerDetails
-          router={router}
-          location={router.location}
-          routes={router.routes}
-          routeParams={router.params}
-          route={{}}
-          params={{orgId: organization.slug}}
-        />
-      );
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
+
+      await openCustomerActions();
+      renderGlobalModal();
+      await userEvent.click(screen.getByText('Suspend Account'));
+
+      const confirmButton = screen.getByRole('button', {name: 'Suspend Account'});
+      expect(confirmButton).toBeEnabled();
+      await userEvent.click(confirmButton);
+
+      expect(await screen.findByText('Select a suspension reason')).toBeInTheDocument();
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(apiMock).not.toHaveBeenCalled();
+    });
+
+    it('does not suspend while the ticket URL is invalid', async () => {
+      setUpMocks(organization, {isSuspended: false});
+
+      const apiMock = MockApiClient.addMockResponse({
+        url: `/customers/${organization.slug}/`,
+        method: 'PUT',
+        body: organization,
+      });
+
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${organization.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization,
+      });
+
+      await openCustomerActions();
+      renderGlobalModal();
+      await userEvent.click(screen.getByText('Suspend Account'));
+
+      await userEvent.click(screen.getByRole('radio', {name: /^Fraudulent/}));
+      await userEvent.type(screen.getByRole('textbox', {name: 'TicketURL'}), 'abc');
+      await userEvent.click(screen.getByRole('button', {name: 'Suspend Account'}));
+
+      expect(await screen.findByText('Invalid ticket URL')).toBeInTheDocument();
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(apiMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('delete billing metric history', () => {
+    // Add afterEach to clean up after tests
+    afterEach(() => {
+      MockApiClient.clearMockResponses();
+      jest.restoreAllMocks();
+    });
+
+    it('shows option when feature flag is enabled', async () => {
+      // Set up organization with the required feature flag
+      const orgWithDeleteFeature = OrganizationFixture({
+        features: ['delete-billing-metric-history-admin'],
+      });
+      setUpMocks(orgWithDeleteFeature);
+
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${orgWithDeleteFeature.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: orgWithDeleteFeature,
+      });
 
       await screen.findByRole('heading', {name: 'Customers'});
       renderGlobalModal();
 
-      // Open actions dropdown and click gift budget action
+      // Open the actions dropdown
       await userEvent.click(
-        screen.getAllByRole('button', {name: /customers actions/i})[1]!
+        screen.getAllByRole('button', {name: 'Customers Actions'})[0]!
       );
-      await userEvent.click(screen.getByText('Gift to reserved budget'));
 
-      // Fill out form
-      await userEvent.type(
-        screen.getByRole('spinbutton', {name: /gift amount \(\$\)/i}),
-        '500'
-      );
-      await userEvent.type(
-        screen.getByRole('textbox', {name: /ticketurl/i}),
-        'https://example.com'
-      );
-      await userEvent.type(screen.getByRole('textbox', {name: /notes/i}), 'Test notes');
-
-      // Submit form
-      await userEvent.click(screen.getByRole('button', {name: /confirm/i}));
-      await waitFor(() => {
-        expect(updateMock).toHaveBeenCalledWith(
-          `/customers/${organization.slug}/`,
-          expect.objectContaining({
-            method: 'PUT',
-            data: expect.objectContaining({
-              freeReservedBudget: expect.any(Object),
-              ticketUrl: 'https://example.com',
-              notes: 'Test notes',
-            }),
-          })
-        );
-      });
+      // The delete option should be present
+      expect(screen.getByText('Delete Billing Metric History')).toBeInTheDocument();
     });
+
+    it('does not show option when feature flag is missing', async () => {
+      // Set up organization without the feature flag
+      const orgWithoutDeleteFeature = OrganizationFixture({features: []});
+      setUpMocks(orgWithoutDeleteFeature);
+
+      render(<CustomerDetails />, {
+        initialRouterConfig: {
+          location: {pathname: `/customers/${orgWithoutDeleteFeature.slug}`},
+          route: '/customers/:orgId',
+        },
+        organization: orgWithoutDeleteFeature,
+      });
+
+      await screen.findByRole('heading', {name: 'Customers'});
+
+      // Open the actions dropdown
+      await userEvent.click(
+        screen.getAllByRole('button', {name: 'Customers Actions'})[0]!
+      );
+
+      // The delete option should not be present
+      expect(screen.queryByText('Delete Billing Metric History')).not.toBeInTheDocument();
+    });
+  });
+});
+
+describe('Gift Categories Availability', () => {
+  const {organization} = initializeOrg();
+  const customSubscription = SubscriptionFixture({
+    organization,
+    planDetails: {
+      ...SubscriptionFixture({organization}).planDetails,
+      onDemandCategories: [
+        DataCategory.ERRORS,
+        DataCategory.PROFILE_DURATION,
+        DataCategory.SEER_AUTOFIX,
+        DataCategory.SEER_SCANNER,
+      ],
+      categories: [
+        DataCategory.ERRORS,
+        DataCategory.REPLAYS,
+        DataCategory.PROFILE_DURATION,
+        DataCategory.SPANS,
+        DataCategory.SEER_AUTOFIX,
+        DataCategory.SEER_SCANNER,
+      ],
+    },
+    categories: {
+      errors: MetricHistoryFixture({
+        category: DataCategory.ERRORS,
+        reserved: 50000,
+        order: 1,
+      }),
+      replays: MetricHistoryFixture({
+        category: DataCategory.REPLAYS,
+        reserved: 50,
+        order: 2,
+      }),
+      profileDuration: MetricHistoryFixture({
+        category: DataCategory.PROFILE_DURATION,
+        reserved: 0,
+        order: 3,
+      }),
+      spans: MetricHistoryFixture({
+        category: DataCategory.SPANS,
+        reserved: -1, // Unlimited
+        order: 4,
+      }),
+      seerAutofix: MetricHistoryFixture({
+        category: DataCategory.SEER_AUTOFIX,
+        reserved: 0,
+        order: 5,
+      }),
+      seerScanner: MetricHistoryFixture({
+        category: DataCategory.SEER_SCANNER,
+        reserved: 0,
+        order: 6,
+      }),
+    },
+  });
+
+  it('sets availability for every gift category', async () => {
+    setUpMocks(organization, customSubscription);
+    render(<CustomerDetails />, {
+      initialRouterConfig: {
+        location: {pathname: `/customers/${organization.slug}`},
+        route: '/customers/:orgId',
+      },
+      organization,
+    });
+    await openCustomerActions();
+
+    expect(screen.getByTestId(`gift-${DataCategory.REPLAYS}`)).not.toHaveAttribute(
+      'aria-disabled'
+    );
+    expect(
+      screen.getByTestId(`gift-${DataCategory.PROFILE_DURATION}`)
+    ).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByTestId(`gift-${DataCategory.ERRORS}`)).not.toHaveAttribute(
+      'aria-disabled'
+    );
+    expect(screen.getByTestId(`gift-${DataCategory.SPANS}`)).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    expect(
+      screen.queryByTestId(`gift-${DataCategory.PROFILE_DURATION_UI}`)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`gift-${DataCategory.SEER_AUTOFIX}`)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`gift-${DataCategory.SEER_SCANNER}`)
+    ).not.toBeInTheDocument();
   });
 });

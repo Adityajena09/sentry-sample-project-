@@ -27,7 +27,6 @@ class Topic(Enum):
     TRANSACTIONS_SUBSCRIPTIONS_RESULTS = "transactions-subscription-results"
     GENERIC_METRICS_SUBSCRIPTIONS_RESULTS = "generic-metrics-subscription-results"
     METRICS_SUBSCRIPTIONS_RESULTS = "metrics-subscription-results"
-    EAP_SPANS_SUBSCRIPTIONS_RESULTS = "eap-spans-subscription-results"
     INGEST_EVENTS = "ingest-events"
     INGEST_EVENTS_DLQ = "ingest-events-dlq"
     INGEST_EVENTS_BACKLOG = "ingest-events-backlog"
@@ -39,10 +38,14 @@ class Topic(Enum):
     INGEST_TRANSACTIONS_DLQ = "ingest-transactions-dlq"
     INGEST_TRANSACTIONS_BACKLOG = "ingest-transactions-backlog"
     INGEST_SPANS = "ingest-spans"
+    INGEST_SPANS_DLQ = "ingest-spans-dlq"
     INGEST_METRICS = "ingest-metrics"
     INGEST_METRICS_DLQ = "ingest-metrics-dlq"
     SNUBA_METRICS = "snuba-metrics"
     PROFILES = "profiles"
+    PROFILES_CALL_TREE = "profiles-call-tree"
+    PROFILE_CHUNKS = "snuba-profile-chunks"
+    PROCESSED_PROFILES = "processed-profiles"
     INGEST_PERFORMANCE_METRICS = "ingest-performance-metrics"
     INGEST_GENERIC_METRICS_DLQ = "ingest-generic-metrics-dlq"
     SNUBA_GENERIC_METRICS = "snuba-generic-metrics"
@@ -54,21 +57,23 @@ class Topic(Enum):
     MONITORS_CLOCK_TASKS = "monitors-clock-tasks"
     MONITORS_INCIDENT_OCCURRENCES = "monitors-incident-occurrences"
     UPTIME_RESULTS = "uptime-results"
-    SNUBA_UPTIME_RESULTS = "snuba-uptime-results"
-    UPTIME_CONFIGS = "uptime-configs"
     EVENTSTREAM_GENERIC = "generic-events"
     GENERIC_EVENTS_COMMIT_LOG = "snuba-generic-events-commit-log"
     GROUP_ATTRIBUTES = "group-attributes"
     SHARED_RESOURCES_USAGE = "shared-resources-usage"
-    SNUBA_SPANS = "snuba-spans"
-    SNUBA_OURLOGS = "snuba-ourlogs"
+    SNUBA_ITEMS = "snuba-items"
+    LLM_PROXY_COST = "snuba-llm-proxy-cost"
+    EAP_ITEMS_SUBSCRIPTIONS_RESULTS = "subscription-results-eap-items"
+    # Nothing produces to or consumes this topic anymore -- segments go straight
+    # to process_segment_task. It stays registered because the schema still
+    # describes the payload the flusher hands to that task, and because
+    # getsentry asserts a cluster mapping exists for it.
     BUFFERED_SEGMENTS = "buffered-segments"
-    BUFFERED_SEGMENTS_DLQ = "buffered-segments-dlq"
     TASKWORKER = "taskworker"
+    TASKWORKER_CONTROL = "taskworker-control"
 
 
 class ConsumerDefinition(TypedDict, total=False):
-
     # Default topic
     topic: Required[Topic]
 
@@ -83,6 +88,10 @@ class ConsumerDefinition(TypedDict, total=False):
 
     # Hardcoded additional kwargs for strategy_factory
     static_args: Mapping[str, Any]
+
+    # Pass optional kwargs to the strategy factory
+    pass_consumer_group: bool
+    pass_kafka_slice_id: bool
 
     require_synchronization: bool
     synchronize_commit_group_default: str
@@ -105,7 +114,7 @@ def validate_consumer_definition(consumer_definition: ConsumerDefinition) -> Non
         )
 
 
-def get_topic_codec(topic: Topic) -> Codec:
+def get_topic_codec(topic: Topic) -> Codec[Any]:
     """
     Like sentry_kafka_schemas.get_codec, but only accepts a Topic enum
     """

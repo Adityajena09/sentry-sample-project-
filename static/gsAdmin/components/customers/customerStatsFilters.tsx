@@ -2,94 +2,31 @@ import {Fragment, useCallback, useMemo} from 'react';
 import styled from '@emotion/styled';
 import moment from 'moment-timezone';
 
+import {CompactSelect} from '@sentry/scraps/compactSelect';
+import {DateTime} from '@sentry/scraps/dateTime';
+import {Flex} from '@sentry/scraps/layout';
+import {OverlayTrigger} from '@sentry/scraps/overlayTrigger';
+
 import type {DateTimeObject} from 'sentry/components/charts/utils';
-import {CompactSelect} from 'sentry/components/core/compactSelect';
-import {DateTime} from 'sentry/components/dateTime';
-import {normalizeDateTimeParams} from 'sentry/components/organizations/pageFilters/parse';
-import type {ChangeData} from 'sentry/components/timeRangeSelector';
-import {TimeRangeSelector} from 'sentry/components/timeRangeSelector';
-import {DEFAULT_RELATIVE_PERIODS} from 'sentry/constants';
-import {space} from 'sentry/styles/space';
+import {normalizeDateTimeParams} from 'sentry/components/pageFilters/parse';
+import {
+  TimeRangeSelector,
+  TimeRangeSelectTrigger,
+  type ChangeData,
+} from 'sentry/components/timeRangeSelector';
+import {DATA_CATEGORY_INFO, DEFAULT_RELATIVE_PERIODS} from 'sentry/constants';
+import {DataCategoryExact} from 'sentry/types/core';
 import type {Organization} from 'sentry/types/organization';
-import useRouter from 'sentry/utils/useRouter';
+import {useLocation} from 'sentry/utils/useLocation';
+import {useNavigate} from 'sentry/utils/useNavigate';
+
+import {billingCalendarDateToTimestamp} from 'getsentry/utils/billingCalendarDate';
 
 const ON_DEMAND_PERIOD_KEY = 'onDemand';
 
-export enum DataType {
-  ERRORS = 'errors',
-  TRANSACTIONS = 'transactions',
-  INDEXED_TRANSACTIONS = 'indexed_transactions',
-  REPLAYS = 'replays',
-  FEEDBACK = 'feedback',
-  PROFILES = 'profiles',
-  INDEXED_PROFILES = 'indexed_profiles',
-  MONITORS = 'monitors',
-  SPANS = 'spans',
-  INDEXED_SPANS = 'indexed_spans',
-  PROFILE_DURATION = 'profile_duration',
-  PROFILE_DURATION_UI = 'profile_duration_ui',
-  PROFILE_CHUNK = 'profile_chunk',
-  PROFILE_CHUNK_UI = 'profile_chunk_ui',
-  ATTACHMENTS = 'attachments',
-}
-
-const dataTypeLabels = {
-  [DataType.ERRORS]: 'Errors',
-  [DataType.TRANSACTIONS]: 'Transactions',
-  [DataType.INDEXED_TRANSACTIONS]: 'Indexed Transactions',
-  [DataType.PROFILES]: 'Profiles',
-  [DataType.INDEXED_PROFILES]: 'Indexed Profiles',
-  [DataType.PROFILE_DURATION]: 'Profile Hours',
-  [DataType.PROFILE_DURATION_UI]: 'UI Profile Hours',
-  [DataType.PROFILE_CHUNK]: 'Profile Chunks',
-  [DataType.PROFILE_CHUNK_UI]: 'UI Profile Chunks',
-  [DataType.REPLAYS]: 'Replays',
-  [DataType.FEEDBACK]: 'Feedback',
-  [DataType.MONITORS]: 'Monitor Check-Ins',
-  [DataType.SPANS]: 'Spans',
-  [DataType.INDEXED_SPANS]: 'Indexed Spans',
-  [DataType.ATTACHMENTS]: 'Attachments',
-};
-
-export function categoryFromDataType(dataType: DataType): string {
-  switch (dataType) {
-    case DataType.TRANSACTIONS:
-      return 'transaction';
-    case DataType.INDEXED_TRANSACTIONS:
-      return 'transaction_indexed';
-    case DataType.PROFILES:
-      return 'profile';
-    case DataType.INDEXED_PROFILES:
-      return 'profile_indexed';
-    case DataType.PROFILE_DURATION:
-      return 'profile_duration';
-    case DataType.PROFILE_DURATION_UI:
-      return 'profile_duration_ui';
-    case DataType.PROFILE_CHUNK:
-      return 'profile_chunk';
-    case DataType.PROFILE_CHUNK_UI:
-      return 'profile_chunk_ui';
-    case DataType.REPLAYS:
-      return 'replay';
-    case DataType.FEEDBACK:
-      return 'feedback';
-    case DataType.MONITORS:
-      return 'monitor';
-    case DataType.SPANS:
-      return 'span';
-    case DataType.INDEXED_SPANS:
-      return 'span_indexed';
-    case DataType.ATTACHMENTS:
-      return 'attachment';
-    case DataType.ERRORS:
-    default:
-      return 'error';
-  }
-}
-
 type Props = {
-  dataType: DataType;
-  onChange: (dataType: DataType) => void;
+  dataType: DataCategoryExact;
+  onChange: (dataType: DataCategoryExact) => void;
   organization: Organization;
   onDemandPeriodEnd?: string;
   onDemandPeriodStart?: string;
@@ -101,13 +38,12 @@ export function CustomerStatsFilters({
   onDemandPeriodStart,
   onDemandPeriodEnd,
 }: Props) {
-  const router = useRouter();
+  const location = useLocation();
+  const navigate = useNavigate();
   const onDemand = !!onDemandPeriodStart && !!onDemandPeriodEnd;
 
   const pageDateTime = useMemo((): DateTimeObject => {
-    const query = router.location.query;
-
-    const {start, end, statsPeriod} = normalizeDateTimeParams(query, {
+    const {start, end, statsPeriod} = normalizeDateTimeParams(location.query, {
       allowEmptyPeriod: true,
       allowAbsoluteDatetime: true,
       allowAbsolutePageDatetime: true,
@@ -118,14 +54,11 @@ export function CustomerStatsFilters({
     }
 
     if (start && end) {
-      return {
-        start: moment.utc(start).format(),
-        end: moment.utc(end).format(),
-      };
+      return {start: moment.utc(start).format(), end: moment.utc(end).format()};
     }
 
     return {};
-  }, [router.location.query]);
+  }, [location.query]);
 
   const handleDateChange = useCallback(
     (datetime: ChangeData) => {
@@ -134,10 +67,10 @@ export function CustomerStatsFilters({
       if (start && end) {
         const parser = utc ? moment.utc : moment;
 
-        router.push({
+        navigate({
           ...location,
           query: {
-            ...router.location.query,
+            ...location.query,
             statsPeriod: undefined,
             start: parser(start).format(),
             end: parser(end).format(),
@@ -147,10 +80,10 @@ export function CustomerStatsFilters({
         return;
       }
 
-      router.push({
+      navigate({
         ...location,
         query: {
-          ...router.location.query,
+          ...location.query,
           statsPeriod: relative === ON_DEMAND_PERIOD_KEY ? undefined : relative,
           start: undefined,
           end: undefined,
@@ -158,38 +91,62 @@ export function CustomerStatsFilters({
         },
       });
     },
-    [router]
+    [location, navigate]
   );
 
   const {start, end, period, utc} = pageDateTime;
 
+  // TODO(billing): Should we start calling On-Demand periods "Pay-as-you-go" periods?
   const onDemandLabel = (
     <Fragment>
       On-Demand (
-      <DateTime date={onDemandPeriodStart} /> - <DateTime date={onDemandPeriodEnd} />)
+      {onDemandPeriodStart && (
+        <DateTime
+          date={billingCalendarDateToTimestamp(onDemandPeriodStart)}
+          timezone="UTC"
+          showTimezone={false}
+        />
+      )}{' '}
+      -{' '}
+      {onDemandPeriodEnd && (
+        <DateTime
+          date={billingCalendarDateToTimestamp(onDemandPeriodEnd)}
+          timezone="UTC"
+          showTimezone={false}
+        />
+      )}
+      )
     </Fragment>
   );
 
   return (
-    <Filters>
+    <Flex wrap="wrap" marginBottom="2xl" gap="xl" width="100%">
       <CompactSelect
-        triggerProps={{prefix: 'Data Type'}}
+        trigger={triggerProps => (
+          <OverlayTrigger.Button {...triggerProps} prefix="Data Type" />
+        )}
         value={dataType}
-        options={Object.entries(dataTypeLabels).map(([value, label]) => ({
-          value,
-          label,
-        }))}
-        onChange={opt => onChange(opt.value as DataType)}
+        options={Object.entries(DATA_CATEGORY_INFO)
+          .filter(([_, categoryInfo]) => categoryInfo.statsInfo.showInternalStats)
+          .map(([category, categoryInfo]) => ({
+            value: categoryInfo.name,
+            label:
+              category === DataCategoryExact.SPAN
+                ? 'Accepted Spans'
+                : categoryInfo.titleName,
+          }))}
+        onChange={opt => onChange(opt.value)}
       />
       <DateTimeRange
-        triggerProps={{prefix: 'Date Range'}}
-        triggerLabel={
-          !period && !start && !end
-            ? onDemand
-              ? onDemandLabel
-              : DEFAULT_RELATIVE_PERIODS['90d']
-            : undefined
-        }
+        trigger={triggerProps => (
+          <TimeRangeSelectTrigger {...triggerProps} prefix="Date Range">
+            {!period && !start && !end
+              ? onDemand
+                ? onDemandLabel
+                : DEFAULT_RELATIVE_PERIODS['90d']
+              : triggerProps.children}
+          </TimeRangeSelectTrigger>
+        )}
         relative={period ?? ''}
         start={start ?? null}
         end={end ?? null}
@@ -206,7 +163,7 @@ export function CustomerStatsFilters({
         }
         defaultPeriod={onDemand ? ON_DEMAND_PERIOD_KEY : '90d'}
         defaultAbsolute={
-          onDemand
+          onDemandPeriodStart && onDemandPeriodEnd
             ? {
                 start: moment(onDemandPeriodStart).toDate(),
                 end: moment(onDemandPeriodEnd).toDate(),
@@ -214,17 +171,9 @@ export function CustomerStatsFilters({
             : undefined
         }
       />
-    </Filters>
+    </Flex>
   );
 }
-
-const Filters = styled('div')`
-  display: flex;
-  width: 100%;
-  margin-bottom: ${space(3)};
-  gap: ${space(2)};
-  flex-wrap: wrap;
-`;
 
 const DateTimeRange = styled(TimeRangeSelector)`
   flex: 1;

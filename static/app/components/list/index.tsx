@@ -1,7 +1,7 @@
 import {Children, cloneElement, isValidElement} from 'react';
 import styled from '@emotion/styled';
 
-import {space} from 'sentry/styles/space';
+import type {SpaceSize} from '@sentry/scraps/theme';
 
 import type {ListItemProps} from './listItem';
 import {getListSymbolStyle, listSymbol} from './utils';
@@ -12,18 +12,12 @@ type Props = {
   children: ListItemChild | ListItemChild[];
   className?: string;
   'data-test-id'?: string;
-  initialCounterValue?: number;
+  gap?: SpaceSize;
   symbol?: keyof typeof listSymbol | React.ReactElement;
 };
 
-const List = styled(
-  ({
-    children,
-    className,
-    symbol,
-    initialCounterValue: _initialCounterValue,
-    ...props
-  }: Props) => {
+export const List = styled(
+  ({children, className, symbol, gap: _gap, ...props}: Props) => {
     const getWrapperComponent = () => {
       switch (symbol) {
         case 'numeric':
@@ -52,11 +46,9 @@ const List = styled(
   list-style: none;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: ${space(0.5)};
+  gap: ${p => p.theme.space[p.gap ?? 'xs']};
   ${p =>
     typeof p.symbol === 'string' &&
     listSymbol[p.symbol] &&
-    getListSymbolStyle(p.theme, p.symbol, p.initialCounterValue)}
+    getListSymbolStyle(p.theme, p.symbol)}
 `;
-
-export default List;

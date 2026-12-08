@@ -1,78 +1,75 @@
 import {Fragment, useRef, useState} from 'react';
 import styled from '@emotion/styled';
 
-import {addErrorMessage, addSuccessMessage} from 'sentry/actionCreators/indicator';
-import {Client} from 'sentry/api';
-import {Button} from 'sentry/components/core/button';
-import {CompactSelect} from 'sentry/components/core/compactSelect';
-import {Input} from 'sentry/components/core/input';
-import Well from 'sentry/components/well';
-import {t} from 'sentry/locale';
-import ConfigStore from 'sentry/stores/configStore';
-import {space} from 'sentry/styles/space';
-import {browserHistory} from 'sentry/utils/browserHistory';
-import useApi from 'sentry/utils/useApi';
+import {Button} from '@sentry/scraps/button';
+import {CompactSelect} from '@sentry/scraps/compactSelect';
+import {Input} from '@sentry/scraps/input';
+import {OverlayTrigger} from '@sentry/scraps/overlayTrigger';
+import {toast} from '@sentry/scraps/toast';
 
-import PageHeader from 'admin/components/pageHeader';
+import {Client} from 'sentry/api';
+import {getCells} from 'sentry/utils/cells';
+import {RequestError} from 'sentry/utils/requestError/requestError';
+import {useApi} from 'sentry/utils/useApi';
+import {useNavigate} from 'sentry/utils/useNavigate';
+
+import {PageHeader} from 'admin/components/pageHeader';
 
 const FILE_MAX_SIZE = 200e6; // 200 MB limit for file upload
 
-const PROMO_CODE_ERROR_MSG = t(
-  'That promotional code has already been claimed, does not have enough remaining uses, is no longer valid, or never existed.'
-);
+const PROMO_CODE_ERROR_MSG =
+  'That promotional code has already been claimed, does not have enough remaining uses, is no longer valid, or never existed.';
 
 function RelocationForm() {
+  const navigate = useNavigate();
   // Use our own api client to initialize, since we need to be careful with the headers when using multipart/form-data
   const api = useApi({
     api: new Client({headers: {Accept: 'application/json; charset=utf-8'}}),
   });
-  const promoCodeApi = useApi({
-    api: new Client({baseUrl: ''}),
-  });
-  const regions = ConfigStore.get('regions');
+  const promoCodeApi = useApi({api: new Client({baseUrl: ''})});
+  const cells = getCells();
   const inputFileRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
-  const [region, setRegion] = useState(regions[0]!);
+  const [cell, setCell] = useState(cells[0]!);
 
   const handleSubmit = async (event: any) => {
     event.preventDefault();
     const formData = new FormData(event.target);
     if (!formData.get('owner') || !formData.get('orgs') || !file) {
-      addErrorMessage('Requires relocation file, organization slug(s), and owner.');
+      toast.error('Requires relocation file, organization slug(s), and owner.');
       return;
     }
     try {
       // Verify that the promo code exists, has remaining claims, etc.
       const promoCode = formData.get('promo_code');
-      if (promoCode) {
-        await promoCodeApi
-          .requestPromise(`/promocodes-external/${promoCode}`, {
+      if (typeof promoCode === 'string' && promoCode) {
+        try {
+          await promoCodeApi.requestPromise(`/promocodes-external/${promoCode}`, {
             method: 'GET',
-            host: region.url,
-          })
-          .catch(error => {
-            if (error.status === 403) {
-              addErrorMessage(PROMO_CODE_ERROR_MSG);
-
-              // Ensure that the wrapping `catch` block doesn't try to re-print this error message.
-              // eslint-disable-next-line unicorn/error-message
-              throw new Error();
-            }
+            host: cell.locality_url,
           });
+        } catch (error) {
+          if (error instanceof RequestError && error.status === 403) {
+            toast.error(PROMO_CODE_ERROR_MSG);
+            return;
+          }
+          // oxlint-disable-next-line react/todo
+          throw error;
+        }
       }
 
       // Start the relocation.
-      const response = await api.requestPromise(`/relocations/`, {
+      const response = await api.requestPromise('/relocations/', {
         method: 'POST',
-        host: region.url,
+        host: cell.locality_url,
         data: formData,
       });
 
-      addSuccessMessage('The relocation job has started!');
-      browserHistory.push(`/_admin/relocations/${region.name}/${response.uuid}/`);
-    } catch (error) {
-      if (error.responseJSON) {
-        addErrorMessage(error.responseJSON.detail);
+      toast.success('The relocation job has started!');
+      navigate(`/_admin/relocations/${cell.name}/${response.uuid}/`);
+    } catch (error: any) {
+      if (typeof error.responseJSON?.detail === 'string') {
+        toast.error(error.responseJSON.detail);
       }
     }
   };
@@ -86,12 +83,12 @@ function RelocationForm() {
     }
 
     if (!/.*.tar/.test(newFile.name)) {
-      addErrorMessage('That is not a supported file type.');
+      toast.error('That is not a supported file type.');
       return;
     }
 
     if (newFile.size > FILE_MAX_SIZE) {
-      addErrorMessage('Please upload a file less than 200 MB.');
+      toast.error('Please upload a file less than 200 MB.');
       return;
     }
 
@@ -111,25 +108,24 @@ function RelocationForm() {
           <li>This API has a ratelimit of 1 request per org per day</li>
           <li>Owner must be a single username</li>
           <li>Orgs can be entered as a comma separated list of slugs</li>
-          <li>Uploaded files have a maximum size of 200 MB</li>
+          <li>Uploaded files have a maximum size of 100 MB</li>
           <li>Files must be tar archives (.tar) </li>
         </ul>
         <CompactSelect
-          triggerProps={{prefix: 'Region'}}
-          value={region.url}
-          options={regions.map((r: any) => ({
-            label: r.name,
-            value: r.url,
-          }))}
+          trigger={triggerProps => (
+            <OverlayTrigger.Button {...triggerProps} prefix="Region" />
+          )}
+          value={cell.locality_url}
+          options={cells.map((r: any) => ({label: r.name, value: r.locality_url}))}
           onChange={opt => {
-            const reg = ConfigStore.get('regions').find((r: any) => r.url === opt.value);
-            if (reg === undefined) {
+            const newCell = cells.find(c => c.locality_url === opt.value);
+            if (newCell === undefined) {
               return;
             }
-            setRegion(reg);
+            setCell(newCell);
           }}
         />
-        <UploadWell centered>
+        <UploadWell>
           <UploadInput
             name="file"
             type="file"
@@ -164,7 +160,7 @@ function RelocationForm() {
           aria-label="promo-code-input"
           placeholder=""
         />
-        <SubmitButton priority="primary" type="submit">
+        <SubmitButton variant="primary" type="submit">
           Submit
         </SubmitButton>
       </form>
@@ -172,8 +168,14 @@ function RelocationForm() {
   );
 }
 
-const UploadWell = styled(Well)`
-  margin-top: ${space(2)};
+const UploadWell = styled('div')`
+  margin-top: ${p => p.theme.space.xl};
+  margin-bottom: ${p => p.theme.space['2xl']};
+  border: 1px solid ${p => p.theme.tokens.border.primary};
+  background: ${p => p.theme.tokens.background.secondary};
+  padding: ${p => p.theme.space.xl} ${p => p.theme.space['2xl']};
+  border-radius: 3px;
+  text-align: center;
 `;
 
 const UploadInput = styled('input')`
@@ -183,14 +185,14 @@ const UploadInput = styled('input')`
 
 const InputLabel = styled('label')`
   display: block;
-  margin-top: ${space(2)};
+  margin-top: ${p => p.theme.space.xl};
 `;
 
 const SubmitButton = styled(Button)`
-  margin-top: ${space(2)};
+  margin-top: ${p => p.theme.space.xl};
 `;
 
-function RelocationCreate() {
+export function RelocationCreate() {
   return (
     <div>
       <PageHeader title="Relocation" />
@@ -199,5 +201,3 @@ function RelocationCreate() {
     </div>
   );
 }
-
-export default RelocationCreate;

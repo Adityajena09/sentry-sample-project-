@@ -1,40 +1,49 @@
-import {Fragment} from 'react';
 import styled from '@emotion/styled';
 
-import {DateTime} from 'sentry/components/dateTime';
-import {PanelTable} from 'sentry/components/panels/panelTable';
+import {DateTime} from '@sentry/scraps/dateTime';
+import {Table, type TableColumnConfig} from '@sentry/scraps/table';
+
 import {t} from 'sentry/locale';
 import type {RelayActivity} from 'sentry/types/relay';
 
-type Props = {
-  activities: RelayActivity[];
-};
+type Props = {activities: RelayActivity[]};
 
-function ActivityList({activities}: Props) {
+export function ActivityList({activities}: Props) {
   return (
-    <StyledPanelTable headers={[t('Version'), t('First Used'), t('Last Used')]}>
+    <Table
+      columns={ACTIVITY_COLUMNS}
+      header={
+        <Table.HeaderRow>
+          <Table.HeaderCell>{t('Version')}</Table.HeaderCell>
+          <Table.HeaderCell>{t('First Used')}</Table.HeaderCell>
+          <Table.HeaderCell>{t('Last Used')}</Table.HeaderCell>
+        </Table.HeaderRow>
+      }
+    >
       {activities.map(({relayId, version, firstSeen, lastSeen}) => {
         return (
-          <Fragment key={relayId}>
-            <Version>{version}</Version>
-            <DateTime date={firstSeen} seconds={false} />
-            <DateTime date={lastSeen} seconds={false} />
-          </Fragment>
+          <Table.Row key={relayId}>
+            <Table.RowCell>
+              <Version>{version}</Version>
+            </Table.RowCell>
+            <Table.RowCell>
+              <DateTime date={firstSeen} />
+            </Table.RowCell>
+            <Table.RowCell>
+              <DateTime date={lastSeen} />
+            </Table.RowCell>
+          </Table.Row>
         );
       })}
-    </StyledPanelTable>
+    </Table>
   );
 }
 
-export default ActivityList;
-
-const StyledPanelTable = styled(PanelTable)`
-  grid-template-columns: repeat(3, 2fr);
-
-  @media (min-width: ${p => p.theme.breakpoints.large}) {
-    grid-template-columns: 2fr repeat(2, 1fr);
-  }
-`;
+const ACTIVITY_COLUMNS: TableColumnConfig[] = [
+  {key: 'version', width: 'minmax(max-content, 2fr)'},
+  {key: 'firstSeen', width: 'minmax(max-content, 1fr)'},
+  {key: 'lastSeen', width: 'minmax(max-content, 1fr)'},
+];
 
 const Version = styled('div')`
   font-variant-numeric: tabular-nums;

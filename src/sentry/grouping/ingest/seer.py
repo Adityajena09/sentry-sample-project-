@@ -1,44 +1,59 @@
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import sentry_sdk
 from django.conf import settings
 from django.utils import timezone
+from sentry_sdk import traces
 
 from sentry import options
 from sentry import ratelimits as ratelimiter
-from sentry.conf.server import SEER_SIMILARITY_MODEL_VERSION
-from sentry.eventstore.models import Event
-from sentry.grouping.grouping_info import get_grouping_info_from_variants
+from sentry.eventtypes.error import ErrorEvent
+from sentry.grouping.fingerprinting.utils import get_fingerprint_type
+from sentry.grouping.grouping_info import get_grouping_info_from_variants_legacy
 from sentry.grouping.ingest.grouphash_metadata import (
     check_grouphashes_for_positive_fingerprint_match,
 )
-from sentry.grouping.utils import get_fingerprint_type
 from sentry.grouping.variants import BaseVariant
 from sentry.models.grouphash import GroupHash
 from sentry.models.project import Project
+from sentry.seer.signed_seer_api import SeerViewerContext
+from sentry.seer.similarity.config import (
+    get_grouping_model_version,
+    should_send_to_seer_for_training,
+    should_skip_seer_fallback,
+)
 from sentry.seer.similarity.similar_issues import get_similarity_data_from_seer
-from sentry.seer.similarity.types import SimilarIssuesEmbeddingsRequest
+from sentry.seer.similarity.types import (
+    SimilarHashMissingGroupError,
+    SimilarIssuesEmbeddingsRequest,
+)
 from sentry.seer.similarity.utils import (
     SEER_INELIGIBLE_EVENT_PLATFORMS,
     ReferrerOptions,
     event_content_has_stacktrace,
     filter_null_from_string,
     get_stacktrace_string,
-    has_too_many_contributing_frames,
     killswitch_enabled,
+    project_uses_seer_similarity,
     record_did_call_seer_metric,
+    stacktrace_exceeds_limits,
 )
+from sentry.services.eventstore.models import Event
 from sentry.utils import metrics
-from sentry.utils.circuit_breaker2 import CircuitBreaker
+from sentry.utils.circuit_breaker2 import CircuitBreaker, CountBasedTripStrategy
 from sentry.utils.safe import get_path
 
 logger = logging.getLogger("sentry.events.grouping")
 
 
+@traces.trace
 def should_call_seer_for_grouping(
-    event: Event, variants: dict[str, BaseVariant], event_grouphash: GroupHash
+    event: Event,
+    variants: dict[str, BaseVariant],
+    event_grouphash: GroupHash,
+    training_mode: bool = False,
 ) -> bool:
     """
     Use event content, feature flags, rate limits, killswitches, seer health, etc. to determine
@@ -47,22 +62,24 @@ def should_call_seer_for_grouping(
 
     project = event.project
 
-    # Check both of these before returning based on either so we can gather metrics on their results
+    # Check both of these before returning based on either so we can always gather metrics on the
+    # results of both
     content_is_eligible = _event_content_is_seer_eligible(event)
     seer_enabled_for_project = _project_has_similarity_grouping_enabled(project)
     if not (content_is_eligible and seer_enabled_for_project):
         return False
 
     if (
-        _has_custom_fingerprint(event, variants)
-        or _has_too_many_contributing_frames(event, variants)
-        or _is_race_condition_skipped_event(event, event_grouphash)
-        or killswitch_enabled(project.id, ReferrerOptions.INGEST, event)
-        or _circuit_breaker_broken(event, project)
+        _has_custom_fingerprint(event, variants, training_mode)
+        or _is_race_condition_skipped_event(event, event_grouphash, training_mode)
+        or killswitch_enabled(project.id, ReferrerOptions.INGEST, event, training_mode)
+        or _circuit_breaker_broken(event, project, training_mode)
         # The rate limit check has to be last (see below) but rate-limiting aside, call this after other checks
         # because it calculates the stacktrace string, which we only want to spend the time to do if we already
         # know the other checks have passed.
-        or _has_empty_stacktrace_string(event, variants)
+        or _has_empty_stacktrace_string(event, variants, training_mode)
+        # do this after the empty stacktrace string check because it calculates the stacktrace string
+        or _stacktrace_exceeds_limits(event, variants, training_mode)
         # **Do not add any new checks after this.** The rate limit check MUST remain the last of all
         # the checks.
         #
@@ -70,14 +87,16 @@ def should_call_seer_for_grouping(
         # we've tried to call it, and if we fail any of the other checks, it shouldn't count as an
         # attempt. Thus we only want to run the rate limit check if every other check has already
         # succeeded.)
-        or _ratelimiting_enabled(event, project)
+        or _ratelimiting_enabled(event, project, training_mode)
     ):
         return False
 
     return True
 
 
-def _is_race_condition_skipped_event(event: Event, event_grouphash: GroupHash) -> bool:
+def _is_race_condition_skipped_event(
+    event: Event, event_grouphash: GroupHash, training_mode: bool = False
+) -> bool:
     """
     In cases where multiple events with the same new hash are racing to assign that hash to a group,
     we only want one of them to be sent to Seer.
@@ -95,14 +114,16 @@ def _is_race_condition_skipped_event(event: Event, event_grouphash: GroupHash) -
                 "event_id": event.event_id,
             },
         )
-        record_did_call_seer_metric(event, call_made=False, blocker="race_condition")
+        record_did_call_seer_metric(
+            event, call_made=False, blocker="race_condition", training_mode=training_mode
+        )
         return True
 
     # TODO: Temporary debugging for the fact that we're still sometimes seeing multiple events per
     # hash being let through
     initial_has_group = bool(event_grouphash.group_id)  # Should in theory always be False
+    new_has_group: Any = None  # mypy appeasement
     if not initial_has_group:
-        new_has_group: Any = None  # mypy appeasement
         try:
             event_grouphash.refresh_from_db()
             new_has_group = bool(event_grouphash.group_id)
@@ -152,41 +173,46 @@ def _event_content_is_seer_eligible(event: Event) -> bool:
     return True
 
 
-def _has_too_many_contributing_frames(event: Event, variants: dict[str, BaseVariant]) -> bool:
-    if has_too_many_contributing_frames(event, variants, ReferrerOptions.INGEST):
-        record_did_call_seer_metric(event, call_made=False, blocker="excess-frames")
+def _stacktrace_exceeds_limits(
+    event: Event, variants: dict[str, BaseVariant], training_mode: bool = False
+) -> bool:
+    model_version = get_grouping_model_version(event.project)
+    if stacktrace_exceeds_limits(event, variants, ReferrerOptions.INGEST, model_version):
+        record_did_call_seer_metric(
+            event, call_made=False, blocker="stacktrace-too-long", training_mode=training_mode
+        )
         return True
 
     return False
 
 
 def _project_has_similarity_grouping_enabled(project: Project) -> bool:
-    # TODO: This is a hack to get ingest to turn on for projects as soon as they're backfilled. When
-    # the backfill script completes, we turn on this option, enabling ingest immediately rather than
-    # forcing the project to wait until it's been manually added to a feature handler. Once all
-    # projects have been backfilled, the option (and this check) can go away.
-    has_been_backfilled = bool(project.get_option("sentry:similarity_backfill_completed"))
+    uses_seer = project_uses_seer_similarity(project)
 
+    # Tag name kept for dashboard continuity: it now reports the helper's answer, not only
+    # whether the project was backfilled.
     metrics.incr(
         "grouping.similarity.event_project_backfill_status",
         sample_rate=options.get("seer.similarity.metrics_sample_rate"),
-        tags={"backfilled": has_been_backfilled},
+        tags={"backfilled": uses_seer},
     )
 
-    return has_been_backfilled
+    return uses_seer
 
 
-def _has_custom_fingerprint(event: Event, variants: dict[str, BaseVariant]) -> bool:
-    fingerprint_variant = variants.get("custom_fingerprint") or variants.get("built_in_fingerprint")
-
-    if fingerprint_variant:
-        record_did_call_seer_metric(event, call_made=False, blocker=fingerprint_variant.type)
+def _has_custom_fingerprint(
+    event: Event, variants: dict[str, BaseVariant], training_mode: bool = False
+) -> bool:
+    if any(key.endswith("fingerprint") and "hybrid" not in key for key in variants):
+        record_did_call_seer_metric(
+            event, call_made=False, blocker="custom_fingerprint", training_mode=training_mode
+        )
         return True
 
     return False
 
 
-def _ratelimiting_enabled(event: Event, project: Project) -> bool:
+def _ratelimiting_enabled(event: Event, project: Project, training_mode: bool = False) -> bool:
     """
     Check both the global and project-based Seer similarity ratelimits.
     """
@@ -202,7 +228,9 @@ def _ratelimiting_enabled(event: Event, project: Project) -> bool:
     if ratelimiter.backend.is_limited("seer:similarity:global-limit", **global_ratelimit):
         logger_extra["limit_per_sec"] = global_limit_per_sec
         logger.warning("should_call_seer_for_grouping.global_ratelimit_hit", extra=logger_extra)
-        record_did_call_seer_metric(event, call_made=False, blocker="global-rate-limit")
+        record_did_call_seer_metric(
+            event, call_made=False, blocker="global-rate-limit", training_mode=training_mode
+        )
 
         return True
 
@@ -211,16 +239,22 @@ def _ratelimiting_enabled(event: Event, project: Project) -> bool:
     ):
         logger_extra["limit_per_sec"] = project_limit_per_sec
         logger.warning("should_call_seer_for_grouping.project_ratelimit_hit", extra=logger_extra)
-        record_did_call_seer_metric(event, call_made=False, blocker="project-rate-limit")
+        record_did_call_seer_metric(
+            event, call_made=False, blocker="project-rate-limit", training_mode=training_mode
+        )
 
         return True
 
     return False
 
 
-def _circuit_breaker_broken(event: Event, project: Project) -> bool:
+def _circuit_breaker_broken(event: Event, project: Project, training_mode: bool = False) -> bool:
     breaker_config = options.get("seer.similarity.circuit-breaker-config")
-    circuit_breaker = CircuitBreaker(settings.SEER_SIMILARITY_CIRCUIT_BREAKER_KEY, breaker_config)
+    circuit_breaker = CircuitBreaker(
+        settings.SEER_SIMILARITY_CIRCUIT_BREAKER_KEY,
+        breaker_config,
+        CountBasedTripStrategy.from_config(breaker_config),
+    )
     circuit_broken = not circuit_breaker.should_allow_request()
 
     if circuit_broken:
@@ -232,16 +266,25 @@ def _circuit_breaker_broken(event: Event, project: Project) -> bool:
                 **breaker_config,
             },
         )
-        record_did_call_seer_metric(event, call_made=False, blocker="circuit-breaker")
+        record_did_call_seer_metric(
+            event, call_made=False, blocker="circuit-breaker", training_mode=training_mode
+        )
 
     return circuit_broken
 
 
-def _has_empty_stacktrace_string(event: Event, variants: dict[str, BaseVariant]) -> bool:
-    stacktrace_string = get_stacktrace_string(get_grouping_info_from_variants(variants))
+def _has_empty_stacktrace_string(
+    event: Event, variants: dict[str, BaseVariant], training_mode: bool = False
+) -> bool:
+    stacktrace_string = get_stacktrace_string(get_grouping_info_from_variants_legacy(variants))
     if not stacktrace_string:
         if stacktrace_string == "":
-            record_did_call_seer_metric(event, call_made=False, blocker="empty-stacktrace-string")
+            record_did_call_seer_metric(
+                event,
+                call_made=False,
+                blocker="empty-stacktrace-string",
+                training_mode=training_mode,
+            )
         return True
     # Store the stacktrace string in the event so we only calculate it once. We need to pop it
     # later so it isn't stored in the database.
@@ -249,106 +292,190 @@ def _has_empty_stacktrace_string(event: Event, variants: dict[str, BaseVariant])
     return False
 
 
+def _build_seer_request(
+    event: Event,
+    variants: dict[str, BaseVariant],
+    training_mode: bool = False,
+) -> tuple[SimilarIssuesEmbeddingsRequest, dict[str, str | int | bool]]:
+    """
+    Build the request payload and metric tags for a Seer similar issues request.
+
+    Returns:
+        A tuple of (request_data, metric_tags).
+    """
+    exception_type = get_path(event.data, "exception", "values", -1, "type")
+
+    stacktrace_string = event.data.get(
+        "stacktrace_string",
+        get_stacktrace_string(get_grouping_info_from_variants_legacy(variants)),
+    )
+
+    model_version = get_grouping_model_version(event.project)
+
+    request_data: SimilarIssuesEmbeddingsRequest = {
+        "event_id": event.event_id,
+        "hash": event.get_primary_hash(),
+        "project_id": event.project.id,
+        "stacktrace": stacktrace_string,
+        "exception_type": filter_null_from_string(exception_type) if exception_type else None,
+        "k": options.get("seer.similarity.ingest.num_matches_to_request"),
+        "referrer": "ingest",
+        "model": model_version,
+        "training_mode": training_mode,
+        "platform": event.platform or "unknown",
+        "skip_fallback": should_skip_seer_fallback(event.project),
+    }
+    event.data.pop("stacktrace_string", None)
+
+    metric_tags: dict[str, str | int | bool] = {
+        "platform": event.platform or "unknown",
+        "model_version": model_version.value,
+        "training_mode": training_mode,
+    }
+
+    return request_data, metric_tags
+
+
+@traces.trace
 def get_seer_similar_issues(
     event: Event,
     event_grouphash: GroupHash,
     variants: dict[str, BaseVariant],
-    num_neighbors: int = 1,
-) -> tuple[dict[str, Any], GroupHash | None]:
+) -> tuple[float | None, GroupHash | None, str | None]:
     """
-    Ask Seer for the given event's nearest neighbor(s) and return the seer response data, sorted
-    with the best matches first, along with a grouphash linked to the group Seer decided the event
-    should go in (if any), or None if no neighbor was near enough.
+    Ask Seer for the given event's nearest neighbor(s) and return the stacktrace distance,
+    matching GroupHash of the closest match (if any), and the model Seer actually used,
+    or `(None, None, None)` if no match found.
+
+    Args:
+        event: The event being grouped
+        event_grouphash: The grouphash for this event
+        variants: Grouping variants for the event
     """
     event_hash = event.get_primary_hash()
-    exception_type = get_path(event.data, "exception", "values", -1, "type")
     event_fingerprint = event.data.get("fingerprint")
     event_has_hybrid_fingerprint = get_fingerprint_type(event_fingerprint) == "hybrid"
+    event_exception_type, event_exception_value = _get_event_exception(event)
 
-    stacktrace_string = event.data.get(
-        "stacktrace_string",
-        get_stacktrace_string(get_grouping_info_from_variants(variants)),
+    request_data, seer_request_metric_tags = _build_seer_request(event, variants)
+
+    viewer_context = SeerViewerContext(organization_id=event.project.organization_id)
+    seer_results, model_used = get_similarity_data_from_seer(
+        request_data,
+        {**seer_request_metric_tags, "hybrid_fingerprint": event_has_hybrid_fingerprint},
+        viewer_context=viewer_context,
     )
 
-    request_data: SimilarIssuesEmbeddingsRequest = {
-        "event_id": event.event_id,
-        "hash": event_hash,
-        "project_id": event.project.id,
-        "stacktrace": stacktrace_string,
-        "exception_type": filter_null_from_string(exception_type) if exception_type else None,
-        "k": num_neighbors,
-        "referrer": "ingest",
-        "use_reranking": options.get("seer.similarity.ingest.use_reranking"),
-    }
-    event.data.pop("stacktrace_string", None)
+    # All of these will get overridden if we find a usable match
+    matching_seer_result = None  # JSON of result data
+    winning_parent_grouphash = None  # A GroupHash object
+    stacktrace_distance = None
+    seer_match_status = "no_matches_usable" if seer_results else "no_seer_matches"
 
-    seer_request_metric_tags = {"hybrid_fingerprint": event_has_hybrid_fingerprint}
+    parent_grouphashes = GroupHash.objects.filter(
+        hash__in=[result.parent_hash for result in seer_results],
+        project_id=event.project.id,
+    ).select_related("group")
+    parent_grouphashes_by_hash = {grouphash.hash: grouphash for grouphash in parent_grouphashes}
 
-    # Similar issues are returned with the closest match first
-    seer_results = get_similarity_data_from_seer(request_data, seer_request_metric_tags)
-    seer_results_json = [asdict(result) for result in seer_results]
-    parent_grouphash = (
-        GroupHash.objects.filter(
-            hash=seer_results[0].parent_hash, project_id=event.project.id
-        ).first()
-        if seer_results
-        else None
-    )
+    hybrid_fingerprint_checks = 0
 
-    if parent_grouphash:
-        # In order for a grouphash returned by Seer to count as a match to an event with a hybrid
-        # fingerprint,
-        #   a) the Seer grouphash must also have come from a hybrid fingerprint, and
-        #   b) the two fingerprints much match.
+    if parent_grouphashes:
+        # Search for a Seer match we can use. If there are no hybrid fingerprints involved, this
+        # will be the first match returned. If hybrid fingerprints *are* involved, this will be the
+        # first match returned whose fingerprint values match the incoming event.
         #
-        # The same is true in reverse: If a Seer grouphash is from a hybrid fingerprint, so must the
-        # new event be, and again the values must match.
-        parent_fingerprint = parent_grouphash.get_associated_fingerprint()
-        parent_has_hybrid_fingerprint = get_fingerprint_type(parent_fingerprint) == "hybrid"
-        parent_has_metadata = bool(
-            parent_grouphash.metadata and parent_grouphash.metadata.hashing_metadata
+        # Similar issues are returned sorted in descending order of similarity, so we want to use
+        # the first match we find.
+        for seer_result in seer_results:
+            parent_grouphash = parent_grouphashes_by_hash[seer_result.parent_hash]
+
+            match_result = _should_use_seer_match_for_grouping(
+                event,
+                event_grouphash,
+                parent_grouphash,
+                event_has_hybrid_fingerprint,
+                event_exception_type,
+                event_exception_value,
+                hybrid_fingerprint_checks,
+            )
+            if match_result.hybrid_related:
+                hybrid_fingerprint_checks += 1
+
+            if match_result.accepted:
+                winning_parent_grouphash = parent_grouphash
+                matching_seer_result = asdict(seer_result)
+                stacktrace_distance = seer_result.stacktrace_distance
+                seer_match_status = "match_found"
+                break
+
+    # If Seer sent back matches, that means it didn't store the incoming event's data in its
+    # database. But if we then weren't able to use any of the matches Seer sent back, we do actually
+    # want a Seer record to be created, so that future events with this fingerprint have something
+    # with which to match.
+    if seer_match_status == "no_matches_usable" and options.get(
+        "seer.similarity.ingest.store_hybrid_fingerprint_non_matches"
+    ):
+        request_data = {
+            **request_data,
+            "referrer": "ingest_follow_up",
+            # By asking Seer to find zero matches, we can trick it into thinking there aren't
+            # any, thereby forcing it to create the record
+            "k": 0,
+        }
+
+        # TODO: Temporary log to prove things are working as they should. This should come in a pair
+        # with the `get_similarity_data_from_seer.ingest_follow_up` log in `similar_issues.py`,
+        # which should show that no matches are returned.
+        logger.info("get_seer_similar_issues.follow_up_seer_request", extra={"hash": event_hash})
+
+        # We only want this for the side effect, and we know it'll return no matches, so we don't
+        # bother to capture the return value.
+        get_similarity_data_from_seer(
+            request_data, seer_request_metric_tags, viewer_context=viewer_context
         )
 
-        if event_has_hybrid_fingerprint or parent_has_hybrid_fingerprint:
-            # This check will catch both fingerprint type match and fingerprint value match
-            fingerprints_match = check_grouphashes_for_positive_fingerprint_match(
-                event_grouphash, parent_grouphash
-            )
+    is_hybrid_fingerprint_case = (
+        event_has_hybrid_fingerprint
+        # This means we had to reject at least one match because it was a hybrid even though the
+        # event isn't
+        or hybrid_fingerprint_checks > 1
+        # This catches cases where we only checked one parent (presumably because there was only one
+        # to check) but we couldn't use it because it was hybrid. The hybrid_fingerprint_checks
+        # guard ensures we don't flag pure exception-type-mismatch rejections as hybrid cases.
+        or (seer_match_status == "no_matches_usable" and hybrid_fingerprint_checks > 0)
+    )
+    metrics_tags = {"platform": event.platform, "result": seer_match_status}
 
-            if not fingerprints_match:
-                parent_grouphash = None
-                seer_results_json = []
+    # We don't want to collect this metric in non-hybrid cases (for which the answer will always be
+    # 1) or in cases where Seer doesn't return any results (for which the answer will always be 0).
+    if is_hybrid_fingerprint_case and hybrid_fingerprint_checks > 0:
+        metrics.distribution(
+            "grouping.similarity.hybrid_fingerprint_results_checked",
+            hybrid_fingerprint_checks,
+            sample_rate=options.get("seer.similarity.metrics_sample_rate"),
+            tags=metrics_tags,
+        )
 
-            if not parent_has_metadata:
-                result = "no_parent_metadata"
-            elif event_has_hybrid_fingerprint and not parent_has_hybrid_fingerprint:
-                result = "only_event_hybrid"
-            elif parent_has_hybrid_fingerprint and not event_has_hybrid_fingerprint:
-                result = "only_parent_hybrid"
-            elif not fingerprints_match:
-                result = "no_fingerprint_match"
-            else:
-                result = "fingerprint_match"
-
-            metrics.incr(
-                "grouping.similarity.hybrid_fingerprint_seer_result",
-                sample_rate=options.get("seer.similarity.metrics_sample_rate"),
-                tags={"platform": event.platform, "result": result},
-            )
-    # For convenience and ease of graph creation in DD, we collect the no-match case as part of this
-    # metric in addition to collecting it as part of the overall seer request metric
-    else:
-        if event_has_hybrid_fingerprint:
-            metrics.incr(
-                "grouping.similarity.hybrid_fingerprint_seer_result",
-                sample_rate=options.get("seer.similarity.metrics_sample_rate"),
-                tags={"platform": event.platform, "result": "no_seer_match"},
-            )
-
-    similar_issues_metadata = {
-        "results": seer_results_json,
-        "similarity_model_version": SEER_SIMILARITY_MODEL_VERSION,
-    }
+    metrics.distribution(
+        "grouping.similarity.seer_results_returned",
+        len(seer_results),
+        sample_rate=options.get("seer.similarity.metrics_sample_rate"),
+        tags={
+            **metrics_tags,
+            "is_hybrid": is_hybrid_fingerprint_case,
+            "training_mode": False,
+        },
+    )
+    metrics.incr(
+        "grouping.similarity.get_seer_similar_issues",
+        sample_rate=options.get("seer.similarity.metrics_sample_rate"),
+        tags={
+            **metrics_tags,
+            "is_hybrid": is_hybrid_fingerprint_case,
+            "training_mode": False,
+        },
+    )
 
     logger.info(
         "get_seer_similar_issues.results",
@@ -356,14 +483,148 @@ def get_seer_similar_issues(
             "event_id": event.event_id,
             "project_id": event.project.id,
             "hash": event_hash,
-            "results": seer_results_json,
-            "grouphash_returned": bool(parent_grouphash),
+            "num_seer_matches": len(seer_results),
+            "num_hybrid_fingerprint_checks": hybrid_fingerprint_checks,
+            "matching_result": matching_seer_result,
+            "grouphash_returned": bool(winning_parent_grouphash),
         },
     )
 
-    return (similar_issues_metadata, parent_grouphash)
+    return (stacktrace_distance, winning_parent_grouphash, model_used)
 
 
+def _get_event_exception(event: Event) -> tuple[str | None, str | None]:
+    """
+    Return the event's main exception type and value, normalized exactly as they are stored in
+    group metadata (``group.data.metadata.{type,value}``) — so they compare apples-to-apples with
+    the parent's stored values. Reuses ``ErrorEvent.extract_metadata`` (the same code path that
+    produced the parent's values), which respects ``main_exception_id``. Returns ``(None, None)``
+    when there is no exception to compare.
+
+    A synthetic exception's type is withheld: it is a platform label, so a difference in it is
+    not a real mismatch.
+
+    Note: this reads the exception values directly (via ErrorEvent), so it does not depend on
+    the event's ``type`` discriminator being populated.
+    """
+    metadata = ErrorEvent().extract_metadata(event.data)
+    if metadata.get("synthetic"):
+        return None, metadata.get("value")
+    return metadata.get("type"), metadata.get("value")
+
+
+@dataclass(frozen=True)
+class SeerMatchResult:
+    accepted: bool
+    hybrid_related: bool
+
+
+def _should_use_seer_match_for_grouping(
+    event: Event,
+    event_grouphash: GroupHash,
+    parent_grouphash: GroupHash,
+    event_has_hybrid_fingerprint: bool,
+    event_exception_type: str | None,
+    event_exception_value: str | None,
+    num_hybrid_fingerprint_checks: int,
+) -> SeerMatchResult:
+    """
+    Determine if a match returned from Seer can be used to group the given event.
+
+    Returns a SeerMatchResult indicating whether the match is accepted and whether the
+    check is hybrid-fingerprint-related (for metrics accounting).
+
+    Checks applied in order:
+    - Exception type mismatch: rejects when event and parent have different exception types.
+      Skipped for synthetic exceptions (matching regular grouping behavior).
+    - Hybrid fingerprint compatibility: rejects when fingerprint types or values don't match.
+    """
+    # Exception type check — log mismatches for now so we can assess how often Seer matches
+    # across different exception types before deciding whether to reject them.
+
+    parent_group = parent_grouphash.group
+    if parent_group is None:
+        raise SimilarHashMissingGroupError(
+            f"Seer-matched grouphash {parent_grouphash.hash} unexpectedly has no group"
+        )
+    parent_exception_type = (
+        None
+        if get_path(parent_group.data, "metadata", "synthetic")
+        else get_path(parent_group.data, "metadata", "type")
+    )
+    if (
+        event_exception_type
+        and parent_exception_type
+        and event_exception_type != parent_exception_type
+    ):
+        metrics.incr(
+            "grouping.similarity.exception_type_mismatch",
+            sample_rate=options.get("seer.similarity.metrics_sample_rate"),
+            tags={"platform": event.platform},
+        )
+        logger.info(
+            "seer.exception_type_mismatch",
+            extra={
+                "event_id": event.event_id,
+                "organization_id": event.project.organization_id,
+                "project_id": event.project.id,
+                "platform": event.platform,
+                "sdk": get_path(event.data, "sdk", "name"),
+                "event_exception_type": event_exception_type,
+                "event_exception_value": event_exception_value,
+                "parent_exception_type": parent_exception_type,
+                "parent_exception_value": get_path(parent_group.data, "metadata", "value"),
+                "parent_group_id": parent_group.id,
+                "parent_hash": parent_grouphash.hash,
+            },
+        )
+
+    parent_has_hybrid_fingerprint = (
+        get_fingerprint_type(parent_grouphash.get_associated_fingerprint()) == "hybrid"
+    )
+
+    if not event_has_hybrid_fingerprint and not parent_has_hybrid_fingerprint:
+        # If this isn't the first result we're checking, and the incoming event doesn't have a
+        # hybrid fingerprint, we must have already hit a hybrid fingerprint parent and rejected it,
+        # so we want to collect this hybrid-fingerprint-related metric
+        if num_hybrid_fingerprint_checks > 0:
+            metrics.incr(
+                "grouping.similarity.hybrid_fingerprint_match_check",
+                sample_rate=options.get("seer.similarity.metrics_sample_rate"),
+                tags={"platform": event.platform, "result": "non-hybrid"},
+            )
+
+        return SeerMatchResult(accepted=True, hybrid_related=True)
+
+    # This check will catch both fingerprint type match and fingerprint value match
+    fingerprints_match = check_grouphashes_for_positive_fingerprint_match(
+        event_grouphash, parent_grouphash
+    )
+    parent_has_metadata = bool(
+        parent_grouphash.metadata and parent_grouphash.metadata.hashing_metadata
+    )
+
+    if not parent_has_metadata:
+        result = "no_parent_metadata"
+    elif event_has_hybrid_fingerprint and not parent_has_hybrid_fingerprint:
+        result = "only_event_hybrid"
+    elif parent_has_hybrid_fingerprint and not event_has_hybrid_fingerprint:
+        result = "only_parent_hybrid"
+    elif not fingerprints_match:
+        result = "no_fingerprint_match"
+    else:
+        result = "fingerprint_match"
+
+    metrics.incr(
+        "grouping.similarity.hybrid_fingerprint_match_check",
+        sample_rate=options.get("seer.similarity.metrics_sample_rate"),
+        tags={"platform": event.platform, "result": result},
+    )
+
+    return SeerMatchResult(accepted=fingerprints_match, hybrid_related=True)
+
+
+@traces.trace
 def maybe_check_seer_for_matching_grouphash(
     event: Event,
     event_grouphash: GroupHash,
@@ -376,9 +637,8 @@ def maybe_check_seer_for_matching_grouphash(
         record_did_call_seer_metric(event, call_made=True, blocker="none")
 
         try:
-            # If no matching group is found in Seer, we'll still get back result
-            # metadata, but `seer_matched_grouphash` will be None
-            seer_response_data, seer_matched_grouphash = get_seer_similar_issues(
+            # If no matching group is found in Seer, these will all be None
+            seer_match_distance, seer_matched_grouphash, seer_model_used = get_seer_similar_issues(
                 event, event_grouphash, variants
             )
         except Exception as e:  # Insurance - in theory we shouldn't ever land here
@@ -390,7 +650,6 @@ def maybe_check_seer_for_matching_grouphash(
         # Update the relevant GroupHash with Seer results
         gh_metadata = event_grouphash.metadata
         if gh_metadata:
-
             # TODO: This should never be true (anything created with `objects.create` should have an
             # id), but it seems in some cases to happen anyway. While we debug the problem, to avoid
             # errors, bail early.
@@ -414,6 +673,8 @@ def maybe_check_seer_for_matching_grouphash(
 
             timestamp = timezone.now()
 
+            model_version = get_grouping_model_version(event.project)
+
             gh_metadata.update(
                 # Technically the time of the metadata record creation and the time of the Seer
                 # request will be some milliseconds apart, but a) the difference isn't meaningful
@@ -427,13 +688,90 @@ def maybe_check_seer_for_matching_grouphash(
                 date_added=gh_metadata.date_added or timestamp,
                 seer_date_sent=gh_metadata.date_added or timestamp,
                 seer_event_sent=event.event_id,
-                seer_model=seer_response_data["similarity_model_version"],
+                seer_model=seer_model_used or model_version.value,
                 seer_matched_grouphash=seer_matched_grouphash,
-                seer_match_distance=(
-                    seer_response_data["results"][0]["stacktrace_distance"]
-                    if seer_matched_grouphash
-                    else None
-                ),
+                seer_match_distance=seer_match_distance,
+                seer_latest_training_model=model_version.value,
             )
 
     return seer_matched_grouphash
+
+
+@traces.trace
+def maybe_send_seer_for_new_model_training(
+    event: Event,
+    existing_grouphash: GroupHash,
+    variants: dict[str, BaseVariant],
+) -> None:
+    """
+    Send a training_mode=true request to Seer for the project's current non-stable model
+    version if the existing grouphash hasn't been sent to that version yet.
+
+    This only happens for projects using the configured next model. It helps
+    build data for existing groups without affecting production grouping decisions.
+
+    Args:
+        event: The event being grouped
+        existing_grouphash: The grouphash that was found for this event
+        variants: Grouping variants for the event
+    """
+
+    gh_metadata = existing_grouphash.metadata
+    grouphash_seer_latest_training_model = (
+        gh_metadata.seer_latest_training_model if gh_metadata else None
+    )
+
+    if not should_send_to_seer_for_training(event.project, grouphash_seer_latest_training_model):
+        return
+
+    # Honor all checks like rate limits, circuit breaker, etc.
+    if not should_call_seer_for_grouping(event, variants, existing_grouphash, training_mode=True):
+        return
+
+    record_did_call_seer_metric(event, call_made=True, blocker="none", training_mode=True)
+
+    request_data, metric_tags = _build_seer_request(event, variants, training_mode=True)
+
+    viewer_context = SeerViewerContext(organization_id=event.project.organization_id)
+    try:
+        get_similarity_data_from_seer(
+            request_data, metric_tags, raise_on_error=True, viewer_context=viewer_context
+        )
+    except Exception as e:
+        sentry_sdk.capture_exception(
+            e,
+            tags={
+                "event": event.event_id,
+                "project": event.project.id,
+                "grouphash": existing_grouphash.hash,
+            },
+        )
+        return
+
+    metrics.incr(
+        "grouping.similarity.get_seer_similar_issues",
+        sample_rate=options.get("seer.similarity.metrics_sample_rate"),
+        tags={
+            "platform": event.platform,
+            "result": "training",
+            "training_mode": True,
+        },
+    )
+
+    logger.info(
+        "get_seer_similar_issues.results",
+        extra={
+            "event_id": event.event_id,
+            "project_id": event.project.id,
+            "hash": event.get_primary_hash(),
+            "training_mode": True,
+        },
+    )
+
+    # Mark the grouphash as sent to this (non-stable) model so we don't send duplicate requests.
+    # We update seer_latest_training_model (not seer_model) to preserve the original
+    # grouping decision metadata.
+    if gh_metadata:
+        gh_metadata.update(
+            seer_latest_training_model=get_grouping_model_version(event.project).value
+        )

@@ -1,50 +1,53 @@
 import {Fragment} from 'react';
-import styled from '@emotion/styled';
+import {useMutation} from '@tanstack/react-query';
 
-import {addErrorMessage, addSuccessMessage} from 'sentry/actionCreators/indicator';
-import type {ModalRenderProps} from 'sentry/actionCreators/modal';
-import {Button} from 'sentry/components/core/button';
-import {browserHistory} from 'sentry/utils/browserHistory';
-import {handleXhrErrorResponse} from 'sentry/utils/handleXhrErrorResponse';
-import useApi from 'sentry/utils/useApi';
+import {Button} from '@sentry/scraps/button';
+import type {ModalRenderProps} from '@sentry/scraps/modal';
+import {Heading} from '@sentry/scraps/text';
+import {toast} from '@sentry/scraps/toast';
 
-type Props = ModalRenderProps & {
-  clientID: string | null;
-  name: string | null;
-};
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {fetchMutation} from 'sentry/utils/queryClient';
+import {useNavigate} from 'sentry/utils/useNavigate';
 
-function ConfirmClientDeleteModal({Body, Header, clientID, name}: Props) {
-  const api = useApi();
+type Props = ModalRenderProps & {clientID: string | null; name: string | null};
 
-  const deleteClientAndCloseModal = async () => {
-    try {
-      await api.requestPromise(`/_admin/instance-level-oauth/${clientID}/`, {
+export function ConfirmClientDeleteModal({Body, Footer, Header, clientID, name}: Props) {
+  const navigate = useNavigate();
+
+  const deleteClient = useMutation({
+    mutationFn: () =>
+      fetchMutation({
+        url: getApiUrl('/_admin/instance-level-oauth/$clientId/', {
+          path: {clientId: clientID ?? ''},
+        }),
         method: 'DELETE',
-      });
-      addSuccessMessage(`Client "${name}" deleted successfully`);
-      browserHistory.push(`/_admin/instance-level-oauth/`);
-    } catch (err) {
-      const message = 'Unable to load client data';
-      handleXhrErrorResponse(message, err);
-      addErrorMessage(message);
-    }
-  };
+      }),
+    onSuccess: () => {
+      toast.success(`Client "${name}" deleted successfully`);
+      navigate('/_admin/instance-level-oauth/');
+    },
+    onError: () => toast.error('Unable to delete client'),
+  });
 
   return (
     <Fragment>
-      <Header closeButton>Delete client: {name}</Header>
+      <Header closeButton>
+        <Heading as="h3">Delete client: {name}</Heading>
+      </Header>
       <Body>
         <b>WARNING: THIS ACTION WILL PERMANENTLY DELETE CLIENT WITH ID</b> {clientID}
       </Body>
-      <StyledButton size="sm" priority="danger" onClick={deleteClientAndCloseModal}>
-        Permanently and Irreversibly Delete Client
-      </StyledButton>
+      <Footer>
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={deleteClient.isPending}
+          onClick={() => deleteClient.mutate()}
+        >
+          Permanently and Irreversibly Delete Client
+        </Button>
+      </Footer>
     </Fragment>
   );
 }
-
-export default ConfirmClientDeleteModal;
-
-const StyledButton = styled(Button)`
-  margin-top: 10px;
-`;

@@ -1,21 +1,21 @@
-import type {Organization} from 'sentry/types/organization';
-import {useApiQuery} from 'sentry/utils/queryClient';
+import {useQuery} from '@tanstack/react-query';
 
-import {UPSELL_TIER} from 'getsentry/constants';
-import {type BillingConfig, PlanTier, type Subscription} from 'getsentry/types';
+import type {Organization} from 'sentry/types/organization';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+
+import {BillingConfigTier} from 'getsentry/constants';
+import type {BillingConfig} from 'getsentry/types';
 
 interface UseBillingConfigProps {
   organization: Organization;
-  subscription: Subscription;
 }
 
-export function useBillingConfig({organization, subscription}: UseBillingConfigProps) {
-  const upsellTier =
-    subscription.planTier === PlanTier.AM3 || subscription.trialTier === PlanTier.AM3
-      ? PlanTier.AM3
-      : UPSELL_TIER;
-  return useApiQuery<BillingConfig>(
-    [`/customers/${organization.slug}/billing-config/`, {query: {tier: upsellTier}}],
-    {staleTime: Infinity}
+export function useBillingConfig({organization}: UseBillingConfigProps) {
+  return useQuery(
+    apiOptions.as<BillingConfig>()('/customers/$organizationIdOrSlug/billing-config/', {
+      path: {organizationIdOrSlug: organization.slug},
+      query: {tier: BillingConfigTier.UPSELL},
+      staleTime: Infinity,
+    })
   );
 }

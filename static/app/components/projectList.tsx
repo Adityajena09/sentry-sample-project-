@@ -1,38 +1,72 @@
 import type {ReactNode} from 'react';
-import {css} from '@emotion/react';
+import {css, type Theme} from '@emotion/react';
 import styled from '@emotion/styled';
 
-import ProjectBadge from 'sentry/components/idBadge/projectBadge';
-import {Tooltip} from 'sentry/components/tooltip';
-import {space} from 'sentry/styles/space';
-import type {Project} from 'sentry/types/project';
-import useProjects from 'sentry/utils/useProjects';
+import {Stack} from '@sentry/scraps/layout';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
+import type {AvatarProject, Project} from 'sentry/types/project';
+import {useProjects} from 'sentry/utils/useProjects';
+
+import ProjectBadge from './idBadge/projectBadge';
 
 type ProjectListProps = {
   projectSlugs: string[];
   className?: string;
   collapsedProjectsTooltip?: (projects: Array<Project | {slug: string}>) => ReactNode;
+  /**
+   * Render project chips without project-details links, e.g. when the list sits
+   * inside another link.
+   */
+  disableLinks?: boolean;
   maxVisibleProjects?: number;
+  /**
+   * When set, project chips become clickable buttons instead of project-details
+   * links. The callback receives the project that was clicked.
+   */
+  onProjectClick?: (project: AvatarProject) => void;
 };
 
-function DefaultCollapsedProjectsTooltip({
+function CollapsedProjectsTooltip({
   projects,
+  onProjectClick,
+  disableLinks,
 }: {
-  projects: Array<Project | {slug: string}>;
+  projects: AvatarProject[];
+  disableLinks?: boolean;
+  onProjectClick?: (project: AvatarProject) => void;
 }) {
   return (
-    <CollapsedProjects>
-      {projects.map(project => (
-        <ProjectBadge key={project.slug} project={project} avatarSize={16} />
-      ))}
-    </CollapsedProjects>
+    <Stack gap="xs" width="200px">
+      {projects.map(project =>
+        onProjectClick ? (
+          <SlugButton
+            key={project.slug}
+            type="button"
+            onClick={() => onProjectClick(project)}
+          >
+            <ProjectBadge project={project} avatarSize={16} disableLink />
+          </SlugButton>
+        ) : (
+          <ProjectBadge
+            key={project.slug}
+            project={project}
+            avatarSize={16}
+            disableLink={disableLinks}
+          />
+        )
+      )}
+    </Stack>
   );
 }
+
 export function ProjectList({
   projectSlugs,
   maxVisibleProjects = 2,
   collapsedProjectsTooltip,
+  onProjectClick,
   className,
+  disableLinks,
 }: ProjectListProps) {
   const {projects} = useProjects({slugs: projectSlugs});
 
@@ -51,17 +85,25 @@ export function ProjectList({
       {numCollapsedProjects > 0 && (
         <Tooltip
           skipWrapper
-          isHoverable
           disabled={collapsedProjectsTooltip === null}
           title={
             collapsedProjectsTooltip ? (
               collapsedProjectsTooltip(collapsedProjectAvatars)
             ) : (
-              <DefaultCollapsedProjectsTooltip projects={collapsedProjectAvatars} />
+              <CollapsedProjectsTooltip
+                projects={collapsedProjectAvatars}
+                onProjectClick={onProjectClick}
+                disableLinks={disableLinks}
+              />
             )
           }
         >
-          <CollapsedBadge size={20} fontSize={10} data-test-id="collapsed-projects-badge">
+          <CollapsedBadge
+            size={20}
+            fontSize={10}
+            data-test-id="collapsed-projects-badge"
+            $clickable={Boolean(onProjectClick)}
+          >
             +{numCollapsedProjects}
           </CollapsedBadge>
         </Tooltip>
@@ -73,6 +115,9 @@ export function ProjectList({
           project={project}
           avatarSize={16}
           avatarProps={{hasTooltip: true, tooltip: project.slug}}
+          disableLink={disableLinks || Boolean(onProjectClick)}
+          onClick={onProjectClick ? () => onProjectClick(project) : undefined}
+          $clickable={Boolean(onProjectClick)}
         />
       ))}
     </ProjectListWrapper>
@@ -87,41 +132,57 @@ const ProjectListWrapper = styled('div')`
   padding-right: 8px;
 `;
 
-const CollapsedProjects = styled('div')`
-  width: 200px;
-  display: flex;
-  flex-direction: column;
-  gap: ${space(0.5)};
-`;
-
-const AvatarStyle = (p: any) => css`
-  border: 2px solid ${p.theme.background};
+const AvatarStyle = (p: {theme: Theme; $clickable?: boolean}) => css`
+  /* oxlint-disable-next-line @sentry/scraps/use-semantic-token */
+  border: 2px solid ${p.theme.tokens.background.primary};
   margin-right: -8px;
-  cursor: default;
+  cursor: ${p.$clickable ? 'pointer' : 'default'};
 
   &:hover {
     z-index: 1;
   }
 `;
 
-const StyledProjectBadge = styled(ProjectBadge)`
+const StyledProjectBadge = styled(ProjectBadge, {
+  shouldForwardProp: prop => prop !== '$clickable',
+})<{$clickable?: boolean}>`
   overflow: hidden;
   z-index: 0;
   ${AvatarStyle}
+
+  ${p =>
+    p.$clickable &&
+    css`
+      img {
+        cursor: pointer;
+      }
+    `}
 `;
 
-const CollapsedBadge = styled('div')<{fontSize: number; size: number}>`
+const CollapsedBadge = styled('div')<{
+  fontSize: number;
+  size: number;
+  $clickable?: boolean;
+}>`
   display: flex;
   align-items: center;
   justify-content: center;
   position: relative;
   text-align: center;
-  font-weight: ${p => p.theme.fontWeightBold};
-  background-color: ${p => p.theme.gray200};
-  color: ${p => p.theme.subText};
+  font-weight: ${p => p.theme.font.weight.sans.medium};
+  background-color: ${p => p.theme.colors.gray200};
+  color: ${p => p.theme.tokens.content.secondary};
   font-size: ${p => p.fontSize}px;
   width: ${p => p.size}px;
   height: ${p => p.size}px;
-  border-radius: ${p => p.theme.borderRadius};
+  border-radius: ${p => p.theme.radius.md};
   ${AvatarStyle}
+`;
+
+const SlugButton = styled('button')`
+  all: unset;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  color: ${p => p.theme.tokens.content.accent};
 `;

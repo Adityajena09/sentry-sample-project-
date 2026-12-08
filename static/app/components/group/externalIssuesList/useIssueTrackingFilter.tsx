@@ -1,14 +1,13 @@
 import {useEffect} from 'react';
+import {useQueryState} from 'nuqs';
 
 import {useLocalStorageState} from 'sentry/utils/useLocalStorageState';
-import {useLocation} from 'sentry/utils/useLocation';
 
 const issueTrackingFilterKey = 'issueTrackingFilter';
 
-export default function useIssueTrackingFilter() {
-  const location = useLocation();
-  const issueTrackingQueryParam = location.query.issueTracking;
-  const [issueTracking, setIssueTracking] = useLocalStorageState<string>(
+export function useIssueTrackingFilter() {
+  const [issueTrackingQueryParam] = useQueryState('issueTracking');
+  const [issueTracking, setIssueTracking] = useLocalStorageState(
     issueTrackingFilterKey,
     'all'
   );
@@ -17,7 +16,7 @@ export default function useIssueTrackingFilter() {
     : issueTracking;
 
   useEffect(() => {
-    if (typeof issueTrackingQueryParam === 'string') {
+    if (issueTrackingQueryParam !== null) {
       setIssueTracking(issueTrackingQueryParam);
     }
   }, [issueTrackingQueryParam, setIssueTracking]);

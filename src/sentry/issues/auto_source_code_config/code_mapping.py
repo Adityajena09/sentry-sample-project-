@@ -5,22 +5,37 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
+from django.db import IntegrityError, router, transaction
+
 from sentry.integrations.models.repository_project_path_config import RepositoryProjectPathConfig
+from sentry.integrations.source_code_management.path import (
+    is_absolute_scm_path,
+    normalize_repository_source_root,
+    normalize_scm_path,
+)
 from sentry.integrations.source_code_management.repo_trees import (
     RepoAndBranch,
     RepoTree,
-    RepoTreesIntegration,
-    get_extension,
 )
 from sentry.models.organization import Organization
 from sentry.models.project import Project
+from sentry.models.projectrepository import ProjectRepository, ProjectRepositorySource
 from sentry.models.repository import Repository
 from sentry.utils import metrics
 from sentry.utils.event_frames import EventFrame, try_munge_frame_path
 
 from .constants import METRIC_PREFIX
+from .errors import (
+    DoesNotFollowJavaPackageNamingConvention,
+    MissingModuleOrAbsPath,
+    NeedsExtension,
+    UnexpectedPathException,
+    UnsupportedFrameInfo,
+)
+from .frame_info import FrameInfo, create_frame_info
 from .integration_utils import InstallationNotFoundError, get_installation
-from .utils import PlatformConfig
+from .utils.misc import get_straight_path_prefix_end_index
+from .utils.repository import get_repository_by_provider_identity
 
 logger = logging.getLogger(__name__)
 
@@ -34,127 +49,7 @@ class CodeMapping(NamedTuple):
 SLASH = "/"
 BACKSLASH = "\\"  # This is the Python representation of a single backslash
 
-# List of file paths prefixes that should become stack trace roots
-FILE_PATH_PREFIX_LENGTH = {
-    "app:///": 7,
-    "../": 3,
-    "./": 2,
-}
-
-
-class UnexpectedPathException(Exception):
-    pass
-
-
-class UnsupportedFrameInfo(Exception):
-    pass
-
-
-class NeedsExtension(Exception):
-    pass
-
-
-class MissingModuleOrAbsPath(Exception):
-    pass
-
-
-class DoesNotFollowJavaPackageNamingConvention(Exception):
-    pass
-
-
-def derive_code_mappings(
-    organization: Organization,
-    frame: Mapping[str, Any],
-    platform: str | None = None,
-) -> list[dict[str, str]]:
-    installation = get_installation(organization)
-    if not isinstance(installation, RepoTreesIntegration):
-        return []
-    trees = installation.get_trees_for_org()
-    trees_helper = CodeMappingTreesHelper(trees)
-    try:
-        frame_filename = FrameInfo(frame, platform)
-        return trees_helper.list_file_matches(frame_filename)
-    except NeedsExtension:
-        logger.warning("Needs extension: %s", frame.get("filename"))
-
-    return []
-
-
-# XXX: Look at sentry.interfaces.stacktrace and maybe use that
-class FrameInfo:
-    def __init__(self, frame: Mapping[str, Any], platform: str | None = None) -> None:
-        if platform:
-            platform_config = PlatformConfig(platform)
-            if platform_config.extracts_filename_from_module():
-                self.frame_info_from_module(frame)
-                return
-
-        frame_file_path = frame["filename"]
-        frame_file_path = self.transformations(frame_file_path)
-
-        # Using regexes would be better but this is easier to understand
-        if (
-            not frame_file_path
-            or frame_file_path[0] in ["[", "<"]
-            or frame_file_path.find(" ") > -1
-            or frame_file_path.find("/") == -1
-        ):
-            raise UnsupportedFrameInfo("This path is not supported.")
-
-        if not get_extension(frame_file_path):
-            raise NeedsExtension("It needs an extension.")
-
-        start_at_index = get_straight_path_prefix_end_index(frame_file_path)
-
-        # We normalize the path to be as close to what the path would
-        # look like in the source code repository, hence why we remove
-        # the straight path prefix and drive letter
-        self.normalized_path = frame_file_path[start_at_index:]
-        if start_at_index == 0:
-            self.stack_root = frame_file_path.split("/")[0]
-        else:
-            slash_index = frame_file_path.find("/", start_at_index)
-            self.stack_root = frame_file_path[0:slash_index]
-
-    def transformations(self, frame_file_path: str) -> str:
-        self.raw_path = frame_file_path
-
-        is_windows_path = False
-        if "\\" in frame_file_path:
-            is_windows_path = True
-            frame_file_path = frame_file_path.replace("\\", "/")
-
-        # Remove leading slash if it exists
-        if frame_file_path[0] == "/" or frame_file_path[0] == "\\":
-            frame_file_path = frame_file_path[1:]
-
-        # Remove drive letter if it exists
-        if is_windows_path and frame_file_path[1] == ":":
-            frame_file_path = frame_file_path[2:]
-            # windows drive letters can be like C:\ or C:
-            # so we need to remove the slash if it exists
-            if frame_file_path[0] == "/":
-                frame_file_path = frame_file_path[1:]
-
-        return frame_file_path
-
-    def frame_info_from_module(self, frame: Mapping[str, Any]) -> None:
-        if frame.get("module") and frame.get("abs_path"):
-            stack_root, filepath = get_path_from_module(frame["module"], frame["abs_path"])
-            self.stack_root = stack_root
-            self.raw_path = filepath
-            self.normalized_path = filepath
-        else:
-            raise MissingModuleOrAbsPath("Investigate why the data is missing.")
-
-    def __repr__(self) -> str:
-        return f"FrameInfo: {self.raw_path}"
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, FrameInfo):
-            return False
-        return self.raw_path == other.raw_path
+CodeMappingKey = tuple[str, str]
 
 
 # call generate_code_mappings() after you initialize CodeMappingTreesHelper
@@ -163,7 +58,8 @@ class CodeMappingTreesHelper:
 
     def __init__(self, trees: Mapping[str, RepoTree]):
         self.trees = trees
-        self.code_mappings: dict[str, CodeMapping] = {}
+        # Multiple source roots may legitimately share the same stack root in one monorepo.
+        self.code_mappings: dict[CodeMappingKey, CodeMapping] = {}
 
     def generate_code_mappings(
         self, frames: Sequence[Mapping[str, Any]], platform: str | None = None
@@ -190,7 +86,7 @@ class CodeMappingTreesHelper:
 
         return list(self.code_mappings.values())
 
-    def list_file_matches(self, frame_filename: FrameInfo) -> list[dict[str, str]]:
+    def get_file_and_repo_matches(self, frame_filename: FrameInfo) -> list[dict[str, str]]:
         """List all the files in a repo that match the frame_filename"""
         file_matches = []
         for repo_full_name in self.trees.keys():
@@ -207,7 +103,9 @@ class CodeMappingTreesHelper:
                 extra = {"stack_path": stack_path, "source_path": source_path}
 
                 try:
-                    stack_root, source_root = find_roots(frame_filename, source_path)
+                    stack_root, source_root = find_roots(
+                        frame_filename, source_path, repo_tree.files
+                    )
                 except UnexpectedPathException:
                     logger.warning("Unexpected format for stack_path or source_path", extra=extra)
                     continue
@@ -237,7 +135,7 @@ class CodeMappingTreesHelper:
         buckets: defaultdict[str, list[FrameInfo]] = defaultdict(list)
         for frame in frames:
             try:
-                frame_filename = FrameInfo(frame, self.platform)
+                frame_filename = create_frame_info(frame, self.platform)
                 # Any files without a top directory will be grouped together
                 buckets[frame_filename.stack_root].append(frame_filename)
             except UnsupportedFrameInfo:
@@ -256,19 +154,19 @@ class CodeMappingTreesHelper:
     def _process_stackframes(self, buckets: Mapping[str, Sequence[FrameInfo]]) -> bool:
         """This processes all stackframes and returns if a new code mapping has been generated"""
         reprocess = False
-        for stackframe_root, stackframes in buckets.items():
-            if not self.code_mappings.get(stackframe_root):
-                for frame_filename in stackframes:
-                    code_mapping = self._find_code_mapping(frame_filename)
-                    if code_mapping:
+        for stackframes in buckets.values():
+            for frame_filename in stackframes:
+                for code_mapping in self._find_code_mappings(frame_filename):
+                    mapping_key = (code_mapping.stacktrace_root, code_mapping.source_path)
+                    if mapping_key not in self.code_mappings:
                         # This allows processing some stack frames that
                         # were matching more than one file
                         reprocess = True
-                        self.code_mappings[stackframe_root] = code_mapping
+                        self.code_mappings[mapping_key] = code_mapping
         return reprocess
 
-    def _find_code_mapping(self, frame_filename: FrameInfo) -> CodeMapping | None:
-        """Look for the file path through all the trees and a generate code mapping for it if a match is found"""
+    def _find_code_mappings(self, frame_filename: FrameInfo) -> list[CodeMapping]:
+        """Look for the file path through all the trees and generate code mappings for it."""
         code_mappings: list[CodeMapping] = []
         # XXX: This will need optimization by changing the data structure of the trees
         for repo_full_name in self.trees.keys():
@@ -287,13 +185,17 @@ class CodeMappingTreesHelper:
 
         if len(code_mappings) == 0:
             logger.warning("No files matched for %s", frame_filename.raw_path)
-            return None
-        # This means that the file has been found in more than one repo
-        elif len(code_mappings) > 1:
-            logger.warning("More than one repo matched %s", frame_filename.raw_path)
-            return None
+            return []
 
-        return code_mappings[0]
+        unique_code_mappings = {
+            (code_mapping.stacktrace_root, code_mapping.source_path): code_mapping
+            for code_mapping in code_mappings
+        }
+        if len({code_mapping.repo.name for code_mapping in unique_code_mappings.values()}) > 1:
+            logger.warning("More than one repo matched %s", frame_filename.raw_path)
+            return []
+
+        return list(unique_code_mappings.values())
 
     def _generate_code_mapping_from_tree(
         self,
@@ -310,34 +212,44 @@ class CodeMappingTreesHelper:
             if self._is_potential_match(src_path, frame_filename)
         ]
 
-        if len(matched_files) != 1:
+        if len(matched_files) == 0:
             return []
 
-        stack_path = frame_filename.raw_path
-        source_path = matched_files[0]
-
-        extra = {"stack_path": stack_path, "source_path": source_path}
-        try:
-            stack_root, source_root = find_roots(frame_filename, source_path)
-        except UnexpectedPathException:
-            logger.warning("Unexpected format for stack_path or source_path", extra=extra)
+        if len(matched_files) > 1 and not all(
+            frame_filename.has_source_roots_override(source_path, repo_tree.files)
+            for source_path in matched_files
+        ):
             return []
 
-        extra.update({"stack_root": stack_root, "source_root": source_root})
-        if stack_path.replace(stack_root, source_root, 1).replace("\\", "/") != source_path:
-            logger.warning(
-                "Unexpected stack_path/source_path found. A code mapping was not generated.",
-                extra=extra,
-            )
-            return []
+        code_mappings: dict[tuple[str, str], CodeMapping] = {}
+        for source_path in matched_files:
+            stack_path = frame_filename.raw_path
+            extra = {"stack_path": stack_path, "source_path": source_path}
+            try:
+                stack_root, source_root = find_roots(frame_filename, source_path, repo_tree.files)
+            except UnexpectedPathException:
+                logger.warning("Unexpected format for stack_path or source_path", extra=extra)
+                continue
 
-        return [
-            CodeMapping(
+            extra.update({"stack_root": stack_root, "source_root": source_root})
+            if stack_path.replace(stack_root, source_root, 1).replace("\\", "/") != source_path:
+                logger.warning(
+                    "Unexpected stack_path/source_path found. A code mapping was not generated.",
+                    extra=extra,
+                )
+                continue
+
+            code_mapping = CodeMapping(
                 repo=repo_tree.repo,
                 stacktrace_root=stack_root,
                 source_path=source_root,
             )
-        ]
+            code_mappings[(code_mapping.stacktrace_root, code_mapping.source_path)] = code_mapping
+
+        if len(matched_files) > 1 and len(code_mappings) != len(matched_files):
+            return []
+
+        return list(code_mappings.values())
 
     def _is_potential_match(self, src_file: str, frame_filename: FrameInfo) -> bool:
         """
@@ -380,6 +292,52 @@ class CodeMappingTreesHelper:
             if src_file.startswith(f"{code_mapping.source_path}/")
         )
 
+    def __repr__(self) -> str:
+        return f"CodeMappingTreesHelper(trees={self.trees}, code_mappings={self.code_mappings})"
+
+
+def _path_relative_to_root(path: str, root: str) -> str | None:
+    if path == root:
+        return ""
+
+    root_prefix = f"{root.rstrip('/')}/"
+    if not path.startswith(root_prefix):
+        return None
+    return path[len(root_prefix) :]
+
+
+def _map_frame_path_to_source_path(
+    frame_path: str, stack_root: str, source_root: str
+) -> str | None:
+    if not frame_path.startswith(stack_root):
+        return None
+
+    is_directory_mapping = not stack_root or stack_root.endswith(("/", "\\"))
+    normalized_source_root = normalize_repository_source_root(source_root)
+    if normalized_source_root is None:
+        return None
+
+    mapped_path = frame_path.replace(stack_root, source_root, 1).replace("\\", "/").lstrip("/")
+
+    source_path = normalize_scm_path(mapped_path)
+    if (
+        source_path is None
+        or not source_path
+        or is_absolute_scm_path(source_path)
+        or source_path == ".."
+        or source_path.startswith("../")
+    ):
+        return None
+
+    if normalized_source_root:
+        if is_directory_mapping:
+            if _path_relative_to_root(source_path, normalized_source_root) is None:
+                return None
+        elif not source_path.startswith(normalized_source_root):
+            return None
+
+    return source_path
+
 
 def convert_stacktrace_frame_path_to_source_path(
     frame: EventFrame,
@@ -393,8 +351,6 @@ def convert_stacktrace_frame_path_to_source_path(
     If the code mapping does not apply to the frame, returns None.
     """
 
-    stack_root = code_mapping.stack_root
-
     # In most cases, code mappings get applied to frame.filename, but some platforms such as Java
     # contain folder info in other parts of the frame (e.g. frame.module="com.example.app.MainActivity"
     # gets transformed to "com/example/app/MainActivity.java"), so in those cases we use the
@@ -403,57 +359,70 @@ def convert_stacktrace_frame_path_to_source_path(
         try_munge_frame_path(frame=frame, platform=platform, sdk_name=sdk_name) or frame.filename
     )
 
-    if stacktrace_path and stacktrace_path.startswith(code_mapping.stack_root):
-        return (
-            stacktrace_path.replace(stack_root, code_mapping.source_root, 1)
-            .replace("\\", "/")
-            .lstrip("/")
+    candidate_paths = (
+        stacktrace_path,
+        frame.abs_path,
+    )
+    for candidate_path in candidate_paths:
+        if not candidate_path:
+            continue
+        source_path = _map_frame_path_to_source_path(
+            candidate_path,
+            code_mapping.stack_root,
+            code_mapping.source_root,
         )
-
-    # Some platforms only provide the file's name without folder paths, so we
-    # need to use the absolute path instead. If the code mapping has a non-empty
-    # stack_root value and it matches the absolute path, we do the mapping on it.
-    if frame.abs_path and frame.abs_path.startswith(code_mapping.stack_root):
-        return (
-            frame.abs_path.replace(stack_root, code_mapping.source_root, 1)
-            .replace("\\", "/")
-            .lstrip("/")
-        )
+        if source_path:
+            return source_path
 
     return None
 
 
 def create_code_mapping(
     organization: Organization,
+    code_mapping: CodeMapping,
     project: Project,
-    stacktrace_root: str,
-    source_path: str,
-    repo_name: str,
-    branch: str,
 ) -> RepositoryProjectPathConfig:
     installation = get_installation(organization)
     # It helps with typing since org_integration can be None
     if not installation.org_integration:
         raise InstallationNotFoundError
 
-    repository, _ = Repository.objects.get_or_create(
-        name=repo_name,
-        organization_id=organization.id,
-        defaults={"integration_id": installation.model.id},
-    )
-    new_code_mapping, _ = RepositoryProjectPathConfig.objects.update_or_create(
-        project=project,
-        stack_root=stacktrace_root,
-        defaults={
-            "repository": repository,
-            "organization_id": organization.id,
-            "integration_id": installation.model.id,
-            "organization_integration_id": installation.org_integration.id,
-            "source_root": source_path,
-            "default_branch": branch,
-            "automatically_generated": True,
-        },
-    )
+    provider = f"integrations:{installation.model.provider}"
+    try:
+        repository, _ = Repository.objects.get_or_create(
+            name=code_mapping.repo.name,
+            organization_id=organization.id,
+            defaults={
+                "integration_id": installation.model.id,
+                "external_id": code_mapping.repo.external_id,
+                "provider": provider,
+            },
+        )
+    except IntegrityError:
+        existing = get_repository_by_provider_identity(
+            organization.id, provider, code_mapping.repo.external_id
+        )
+        if existing is None:
+            raise
+        repository = existing
+    with transaction.atomic(using=router.db_for_write(RepositoryProjectPathConfig)):
+        project_repo, _ = ProjectRepository.objects.get_or_create_with_source(
+            project_id=project.id,
+            repository_id=repository.id,
+            source=ProjectRepositorySource.MANUAL,
+        )
+        new_code_mapping, _ = RepositoryProjectPathConfig.objects.update_or_create(
+            project_repository=project_repo,
+            stack_root=code_mapping.stacktrace_root,
+            source_root=code_mapping.source_path,
+            defaults={
+                "organization_id": organization.id,
+                "integration_id": installation.model.id,
+                "organization_integration_id": installation.org_integration.id,
+                "default_branch": code_mapping.repo.branch,
+                "automatically_generated": False,
+            },
+        )
 
     return new_code_mapping
 
@@ -473,8 +442,17 @@ def get_sorted_code_mapping_configs(project: Project) -> list[RepositoryProjectP
     # sure that we are still ordering by `id` because we want to make sure
     # the ordering is deterministic
     # codepath mappings must have an associated integration for stacktrace linking.
-    configs = RepositoryProjectPathConfig.objects.filter(
-        project=project, organization_integration_id__isnull=False
+    configs = (
+        RepositoryProjectPathConfig.objects.filter(
+            project_repository__project=project,
+            organization_integration_id__isnull=False,
+        )
+        .select_related(
+            "project_repository",
+            "project_repository__project",
+            "project_repository__repository",
+        )
+        .order_by("id")
     )
 
     sorted_configs: list[RepositoryProjectPathConfig] = []
@@ -510,25 +488,16 @@ def get_sorted_code_mapping_configs(project: Project) -> list[RepositoryProjectP
     return sorted_configs
 
 
-def get_straight_path_prefix_end_index(file_path: str) -> int:
-    """
-    Get the index where the straight path prefix ends in the file path.
-    This is  used for Node projects where the file path can start with
-    "app:///", "../", or "./"
-    """
-    index = 0
-    for prefix in FILE_PATH_PREFIX_LENGTH:
-        while file_path.startswith(prefix):
-            index += FILE_PATH_PREFIX_LENGTH[prefix]
-            file_path = file_path[FILE_PATH_PREFIX_LENGTH[prefix] :]
-    return index
-
-
-def find_roots(frame_filename: FrameInfo, source_path: str) -> tuple[str, str]:
+def find_roots(
+    frame_filename: FrameInfo, source_path: str, repo_files: Sequence[str] | None = None
+) -> tuple[str, str]:
     """
     Returns a tuple containing the stack_root, and the source_root.
     If there is no overlap, raise an exception since this should not happen
     """
+    if not source_path:
+        raise UnexpectedPathException("Source path is empty")
+
     stack_path = frame_filename.raw_path
     stack_root = ""
     if stack_path[0] == "/" or stack_path[0] == "\\":
@@ -536,13 +505,22 @@ def find_roots(frame_filename: FrameInfo, source_path: str) -> tuple[str, str]:
         stack_path = stack_path[1:]
 
     if stack_path == source_path:
+        # e.g. stack_path: foo/foo.py -> source_path: foo/foo.py
         return (stack_root, "")
-    elif source_path.endswith(stack_path):  # "Packaged" logic
-        source_prefix = source_path.rpartition(stack_path)[0]
-        return (
-            f"{stack_root}{frame_filename.stack_root}/".replace("//", "/"),
-            f"{source_prefix}{frame_filename.stack_root}/".replace("//", "/"),
-        )
+    elif source_path.endswith(stack_path):
+        if stack_path.find("/") == -1:
+            # Single-file path (e.g. stack_path: foo.py -> source_path: src/foo.py)
+            return ("", source_path.replace(stack_path, ""))
+        else:
+            # "Packaged" logic
+            # e.g. stack_path: some_package/src/foo.py -> source_path: src/foo.py
+            source_prefix = source_path.rpartition(stack_path)[0]
+            return frame_filename.resolve_source_roots(
+                source_path=source_path,
+                source_prefix=source_prefix,
+                stack_root_prefix=stack_root,
+                repo_files=repo_files,
+            )
     elif stack_path.endswith(source_path):
         stack_prefix = stack_path.rpartition(source_path)[0]
         return (f"{stack_root}{stack_prefix}", "")
@@ -575,35 +553,3 @@ def find_roots(frame_filename: FrameInfo, source_path: str) -> tuple[str, str]:
     # validate_source_url should have ensured the file names match
     # so if we get here something went wrong and there is a bug
     raise UnexpectedPathException("Could not find common root from paths")
-
-
-# Based on # https://github.com/getsentry/symbolicator/blob/450f1d6a8c346405454505ed9ca87e08a6ff34b7/crates/symbolicator-proguard/src/symbolication.rs#L450-L485
-def get_path_from_module(module: str, abs_path: str) -> tuple[str, str]:
-    """This attempts to generate a modified module and a real path from a Java module name and filename.
-    Returns a tuple of (stack_root, source_path).
-    """
-    # An `abs_path` is valid if it contains a `.` and doesn't contain a `$`.
-    if "$" in abs_path or "." not in abs_path:
-        # Split the module at the first '$' character and take the part before it
-        # If there's no '$', use the entire module
-        file_path = module.split("$", 1)[0] if "$" in module else module
-        stack_root = module.rsplit(".", 1)[0].replace(".", "/")
-        return stack_root, file_path.replace(".", "/")
-
-    if "." not in module:
-        raise DoesNotFollowJavaPackageNamingConvention
-
-    parts = module.split(".")
-
-    if len(parts) > 2:
-        # com.example.foo.bar.Baz$InnerClass, Baz.kt ->
-        #    stack_root: com/example/
-        #    file_path:  com/example/foo/bar/Baz.kt
-        stack_root = "/".join(parts[:2])
-        file_path = "/".join(parts[:-1]) + "/" + abs_path
-    else:
-        # a.Bar, Bar.kt -> stack_root: a/, file_path:  a/Bar.kt
-        stack_root = parts[0] + "/"
-        file_path = f"{stack_root}{abs_path}"
-
-    return stack_root, file_path

@@ -1,33 +1,51 @@
-import {Fragment, type HTMLAttributes, useContext, useEffect, useMemo} from 'react';
-import {createPortal} from 'react-dom';
-import {ClassNames, useTheme} from '@emotion/react';
-import styled from '@emotion/styled';
-
-import {Button} from 'sentry/components/core/button';
-import {ButtonBar} from 'sentry/components/core/button/buttonBar';
-import {Overlay, PositionWrapper} from 'sentry/components/overlay';
+import type {HTMLAttributes} from 'react';
 import {
+  Fragment,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from 'react';
+import {createPortal} from 'react-dom';
+import {ClassNames, ThemeProvider, useTheme} from '@emotion/react';
+import styled from '@emotion/styled';
+import {createFocusManager} from '@react-aria/focus';
+import {mergeProps} from '@react-aria/utils';
+import {VisuallyHidden} from '@react-aria/visually-hidden';
+import {IconClose} from '@sentry/icons/close';
+
+import {Button} from '@sentry/scraps/button';
+import {useHotkeys} from '@sentry/scraps/hotkey';
+import {Container, Flex, Grid, Stack} from '@sentry/scraps/layout';
+import {Overlay, PositionWrapper} from '@sentry/scraps/overlay';
+import {Text} from '@sentry/scraps/text';
+import {darkTheme} from '@sentry/scraps/theme';
+import {useOverlay, type UseOverlayProps} from '@sentry/scraps/useOverlay';
+
+import {t} from 'sentry/locale';
+import {trackAnalytics} from 'sentry/utils/analytics';
+import {defined} from 'sentry/utils/defined';
+import {useOrganization} from 'sentry/utils/useOrganization';
+
+import {
+  useTourReducer,
   type TourContextType,
   type TourEnumType,
+  type TourFocusScope,
   type TourState,
   type TourStep,
-  useTourReducer,
-} from 'sentry/components/tours/tourContext';
-import {useMutateAssistant} from 'sentry/components/tours/useAssistant';
-import {IconClose} from 'sentry/icons/iconClose';
-import {t} from 'sentry/locale';
-import ConfigStore from 'sentry/stores/configStore';
-import {useLegacyStore} from 'sentry/stores/useLegacyStore';
-import {space} from 'sentry/styles/space';
-import {defined} from 'sentry/utils';
-import {trackAnalytics} from 'sentry/utils/analytics';
-import {darkTheme, lightTheme} from 'sentry/utils/theme';
-import {useEffectAfterFirstRender} from 'sentry/utils/useEffectAfterFirstRender';
-import {useHotkeys} from 'sentry/utils/useHotkeys';
-import useOrganization from 'sentry/utils/useOrganization';
-import useOverlay, {type UseOverlayProps} from 'sentry/utils/useOverlay';
+  type TourVariant,
+} from './tourContext';
+import {useMutateAssistant} from './useAssistant';
 
 export interface TourContextProviderProps<T extends TourEnumType> {
+  /**
+   * The React context (from React.createContext) containing the provider for the tour.
+   */
+  TourContext: React.Context<TourContextType<T> | null>;
   /**
    * The children of the tour context provider.
    * All children of this component will be blurred when the tour is active.
@@ -43,14 +61,6 @@ export interface TourContextProviderProps<T extends TourEnumType> {
    */
   orderedStepIds: TourState<T>['orderedStepIds'];
   /**
-   * The React context (from React.createContext) containing the provider for the tour.
-   */
-  tourContext: React.Context<TourContextType<T> | null>;
-  /**
-   * Whether to omit the blurring window.
-   */
-  omitBlur?: boolean;
-  /**
    * Called when the tour is ended by the user, either by dismissing the tour or by completing the last step.
    */
   onEndTour?: () => void;
@@ -59,71 +69,95 @@ export interface TourContextProviderProps<T extends TourEnumType> {
    */
   onStartTour?: (stepId?: T) => void;
   /**
+   * Called when the tour step changes.
+   */
+  onStepChange?: (stepId: T) => void;
+  /**
+   * Whether to require all steps to be registered in the DOM before the tour can start.
+   */
+  requireAllStepsRegistered?: boolean;
+  /**
    * The assistant guide key of the tour. Should be declared in `src/sentry/assistant/guides.py`.
    */
   tourKey?: string;
+  /**
+   * How the tour presents itself. Use `subtle` for pages users already know.
+   * @default 'spotlight'
+   */
+  variant?: TourVariant;
 }
 
 export function TourContextProvider<T extends TourEnumType>({
   children,
   isCompleted,
   tourKey,
-  tourContext,
-  omitBlur,
+  TourContext,
   orderedStepIds,
+  variant = 'spotlight',
   onEndTour,
   onStartTour,
+  onStepChange,
+  requireAllStepsRegistered,
 }: TourContextProviderProps<T>) {
-  const organization = useOrganization();
+  const organization = useOrganization({allowNull: true});
   const {mutate} = useMutateAssistant();
+  const options = useMemo(
+    () => ({onStartTour, onEndTour, onStepChange, requireAllStepsRegistered}),
+    [onStartTour, onEndTour, onStepChange, requireAllStepsRegistered]
+  );
   const tourContextValue = useTourReducer<T>(
-    {
-      isCompleted,
-      isRegistered: false,
-      orderedStepIds,
-      currentStepId: null,
-      tourKey,
-    },
-    {
-      onStartTour,
-      onEndTour,
-    }
+    {isCompleted, isRegistered: false, orderedStepIds, currentStepId: null, tourKey},
+    options
   );
   const {endTour, previousStep, nextStep, currentStepId} = tourContextValue;
   const isTourActive = currentStepId !== null;
-
-  const tourHotkeys = useMemo(() => {
-    if (!isTourActive) {
-      return [];
-    }
-
-    return [
-      {
-        match: 'Escape',
-        callback: () => {
-          if (tourKey) {
-            mutate({guide: tourKey, status: 'dismissed'});
-          }
-          trackAnalytics('tour-guide.dismiss', {organization, id: `${currentStepId}`});
-          endTour();
-        },
-      },
-      {match: ['left', 'h'], callback: () => previousStep()},
-      {match: ['right', 'l'], callback: () => nextStep()},
-    ];
-  }, [
+  // Each run of the tour gets its own focus scope. It is state, not memoized,
+  // because the guides' effects need it to stay the same for the whole run.
+  const [focusScopeRun, setFocusScopeRun] = useState(() => ({
     isTourActive,
-    tourKey,
-    organization,
-    currentStepId,
-    endTour,
-    mutate,
-    previousStep,
-    nextStep,
-  ]);
+    focusScope: createTourFocusScope({isRunning: isTourActive}),
+  }));
+  if (focusScopeRun.isTourActive !== isTourActive) {
+    setFocusScopeRun({
+      isTourActive,
+      focusScope: createTourFocusScope({isRunning: isTourActive}),
+    });
+  }
+  const {focusScope} = focusScopeRun;
+  // A layout effect, so the scope ends before the last guide's effects clean up
+  // and return focus.
+  useLayoutEffect(() => focusScope.end, [focusScope]);
+  const variantTourContextValue = {...tourContextValue, variant, focusScope};
 
-  useHotkeys(tourHotkeys);
+  // Subtle tours leave the page usable, so their guides handle Escape only
+  // while focused instead.
+  useHotkeys(
+    isTourActive && variant === 'spotlight'
+      ? [
+          {
+            hotkey: 'Escape',
+            callback: () => {
+              if (tourKey) {
+                mutate({guide: tourKey, status: 'dismissed'});
+              }
+              trackAnalytics('tour-guide.dismiss', {
+                organization,
+                id: `${currentStepId}`,
+                step_count: orderedStepIds.indexOf(currentStepId) + 1,
+                tour_key: tourKey,
+              });
+              endTour();
+            },
+          },
+          {hotkey: 'ArrowLeft', callback: () => previousStep()},
+          {hotkey: 'H', callback: () => previousStep()},
+          {hotkey: 'ArrowRight', callback: () => nextStep()},
+          {hotkey: 'L', callback: () => nextStep()},
+        ]
+      : []
+  );
 
+  // A tour counts as seen once it is shown.
   useEffect(() => {
     if (isTourActive && tourKey) {
       mutate({guide: tourKey, status: 'viewed'});
@@ -131,19 +165,47 @@ export function TourContextProvider<T extends TourEnumType>({
   }, [isTourActive, mutate, tourKey]);
 
   return (
-    <tourContext.Provider value={tourContextValue}>
-      {isTourActive && !omitBlur && <BlurWindow data-test-id="tour-blur-window" />}
+    <TourContext value={variantTourContextValue}>
+      {isTourActive && variant === 'spotlight' && (
+        <BlurWindow data-test-id="tour-blur-window" />
+      )}
       {children}
-    </tourContext.Provider>
+    </TourContext>
   );
 }
 
-export interface TourElementProps<T extends TourEnumType>
-  extends Omit<HTMLAttributes<HTMLElement>, 'id' | 'title'> {
+interface TourRenderProps {
   /**
-   * The content being focused during the tour.
+   * Ref to attach to the element for positioning.
+   * Uses `any` to allow flexibility in spreading onto different element types.
    */
-  children: React.ReactNode;
+  ref: React.Ref<any>;
+  /**
+   * ARIA attribute indicating if the tour is active
+   */
+  'aria-expanded'?: boolean | undefined;
+  /**
+   * CSS class for tour highlight styling
+   */
+  className?: string;
+}
+
+export interface TourElementProps<T extends TourEnumType> extends Omit<
+  HTMLAttributes<HTMLElement>,
+  'id' | 'children' | 'title'
+> {
+  /**
+   * Render function that receives tour props to apply to the element.
+   * This allows the tour to work with any element without wrapping it in a div.
+   *
+   * Example:
+   * ```tsx
+   * <TourElement id="step1" title="Title" description="Description">
+   *   {(props) => <button {...props}>Click me</button>}
+   * </TourElement>
+   * ```
+   */
+  children: (props: TourRenderProps) => React.ReactNode;
   /**
    * The description of the tour step.
    * If null, a tooltip will not be displayed. This is useful if there are multiple
@@ -169,6 +231,10 @@ export interface TourElementProps<T extends TourEnumType>
    */
   actions?: React.ReactNode;
   /**
+   * A margin to create between the tour element and the border.
+   */
+  margin?: number;
+  /**
    * The position of the tour element.
    */
   position?: UseOverlayProps['position'];
@@ -181,8 +247,10 @@ export function TourElement<T extends TourEnumType>({
 }: TourElementProps<T>) {
   const tourContextValue = useContext(tourContext);
   if (!tourContextValue) {
-    return children;
+    // Tour is not active, render children with no-op props
+    return children({'aria-expanded': false, ref: () => {}});
   }
+
   return (
     <TourElementContent {...props} tourContextValue={tourContextValue}>
       {children}
@@ -190,12 +258,14 @@ export function TourElement<T extends TourEnumType>({
   );
 }
 
-interface TourElementContentProps<T extends TourEnumType>
-  extends Omit<TourElementProps<T>, 'tourContext'> {
+interface TourElementContentProps<T extends TourEnumType> extends Omit<
+  TourElementProps<T>,
+  'tourContext'
+> {
   tourContextValue: TourContextType<T>;
 }
 
-function TourElementContent<T extends TourEnumType>({
+export function TourElementContent<T extends TourEnumType>({
   children,
   id,
   title,
@@ -204,8 +274,9 @@ function TourElementContent<T extends TourEnumType>({
   position,
   className,
   actions,
+  margin,
 }: TourElementContentProps<T>) {
-  const organization = useOrganization();
+  const organization = useOrganization({allowNull: true});
   const {
     currentStepId,
     orderedStepIds,
@@ -214,6 +285,8 @@ function TourElementContent<T extends TourEnumType>({
     previousStep,
     nextStep,
     endTour,
+    variant,
+    focusScope,
   } = tourContextValue;
   const stepCount = currentStepId ? orderedStepIds.indexOf(id) + 1 : 0;
   const stepTotal = orderedStepIds.length;
@@ -234,48 +307,48 @@ function TourElementContent<T extends TourEnumType>({
     }
   }, [isOpen, id, organization, tourKey, stepCount]);
 
-  const defaultActions = useMemo(
-    () => (
-      <ButtonBar gap={1}>
-        {hasPreviousStep && (
-          <TextTourAction size="xs" onClick={() => previousStep()}>
-            {t('Previous')}
-          </TextTourAction>
-        )}
-        {hasNextStep ? (
-          <TourAction size="xs" onClick={() => nextStep()}>
-            {t('Next')}
-          </TourAction>
-        ) : (
-          <TourAction
-            size="xs"
-            onClick={() => {
-              endTour();
-              trackAnalytics('tour-guide.finish', {
-                organization,
-                id: id.toString(),
-                step_count: stepCount,
-                tour_key: tourKey,
-              });
-            }}
-          >
-            {t('Finish tour')}
-          </TourAction>
-        )}
-      </ButtonBar>
-    ),
-    [
-      hasPreviousStep,
-      hasNextStep,
-      previousStep,
-      nextStep,
-      endTour,
-      organization,
-      id,
-      stepCount,
-      tourKey,
-    ]
+  const defaultActions = (
+    <Grid flow="column" align="center" gap="md">
+      {hasPreviousStep && (
+        <TextTourAction size="xs" onClick={previousStep}>
+          {t('Previous')}
+        </TextTourAction>
+      )}
+      {hasNextStep ? (
+        <TourAction size="xs" onClick={nextStep}>
+          {t('Next')}
+        </TourAction>
+      ) : (
+        <TourAction
+          size="xs"
+          onClick={() => {
+            endTour();
+            trackAnalytics('tour-guide.finish', {
+              organization,
+              id: id.toString(),
+              step_count: stepCount,
+              tour_key: tourKey,
+            });
+          }}
+        >
+          {t('Done')}
+        </TourAction>
+      )}
+    </Grid>
   );
+
+  const dismiss = () => {
+    if (tourKey) {
+      mutate({guide: tourKey, status: 'dismissed'});
+      trackAnalytics('tour-guide.dismiss', {
+        organization,
+        id: id.toString(),
+        step_count: stepCount,
+        tour_key: tourKey,
+      });
+    }
+    endTour();
+  };
 
   return (
     <TourGuide
@@ -285,51 +358,97 @@ function TourElementContent<T extends TourEnumType>({
       className={className}
       isOpen={isOpen}
       position={position}
-      handleDismiss={() => {
-        if (tourKey) {
-          mutate({guide: tourKey, status: 'dismissed'});
-          trackAnalytics('tour-guide.dismiss', {
-            organization,
-            id: id.toString(),
-            step_count: stepCount,
-            tour_key: tourKey,
-          });
-        }
-        endTour();
-      }}
+      handleDismiss={dismiss}
+      // Spotlight tours blur the page, so only subtle tours can be clicked away.
+      onClickOutside={variant === 'subtle' ? dismiss : undefined}
+      focusScope={focusScope}
+      variant={variant}
       stepCount={stepCount}
       stepTotal={stepTotal}
       id={`${id}`}
+      margin={margin}
     >
       {children}
     </TourGuide>
   );
 }
 
-interface TourGuideProps extends Omit<HTMLAttributes<HTMLElement>, 'title' | 'id'> {
-  children: React.ReactNode;
+interface TourGuideProps extends Omit<
+  HTMLAttributes<HTMLElement>,
+  'title' | 'id' | 'children'
+> {
+  /**
+   * Render function that receives tour props to apply to the element.
+   */
+  children: (props: TourRenderProps) => React.ReactNode;
   description: React.ReactNode;
   isOpen: UseOverlayProps['isOpen'];
   /**
-   * The <TourGuide /> component is very opinionated on styles. It uses a black background on light
-   * mode and purple on dark mode. For best results, use `<TourAction />` and `<TourTextAction/>`
+   * The <TourGuide /> component is very opinionated on styles. It always uses the dark theme,
+   * whatever the user's theme is. For best results, use `<TourAction />` and `<TourTextAction/>`
    * instead of regular buttons, since it may cause readibility issues if we use the user's theme.
    */
   actions?: React.ReactNode;
-  handleDismiss?: (e: React.MouseEvent) => void;
+  /**
+   * Shared by a tour's guides, so focus returns once the tour ends rather than
+   * at each step. Without it, a subtle guide returns focus when it closes.
+   */
+  focusScope?: TourFocusScope;
+  /**
+   * Called by the close button, and by Escape while a subtle guide has focus.
+   */
+  handleDismiss?: (e: React.SyntheticEvent) => void;
   id?: string;
+  margin?: number;
   offset?: UseOverlayProps['offset'];
+  /**
+   * Called after a click outside the guide. The click still goes through.
+   */
+  onClickOutside?: () => void;
   position?: UseOverlayProps['position'];
   stepCount?: number;
   stepTotal?: number;
   title?: React.ReactNode;
-  wrapperComponent?: React.ComponentType<{
-    'aria-expanded': React.AriaAttributes['aria-expanded'];
-    children: React.ReactNode;
-    ref: React.RefAttributes<HTMLElement>['ref'];
-    prefersDarkMode?: boolean;
-  }>;
+  /**
+   * A subtle guide acts as a dialog: it takes focus as it opens, keeps Tab
+   * inside itself, closes on Escape, and returns focus to the page.
+   */
+  variant?: TourVariant;
 }
+
+function isEditable(element: Element | null) {
+  return (
+    element instanceof HTMLElement &&
+    (element.isContentEditable || element.matches('input, textarea, select'))
+  );
+}
+
+function createTourFocusScope({isRunning}: {isRunning: boolean}): TourFocusScope {
+  let returnTarget: HTMLElement | null = null;
+  let hasEntered = false;
+  return {
+    end: () => {
+      isRunning = false;
+    },
+    enter: previousFocus => {
+      if (!returnTarget && previousFocus instanceof HTMLElement) {
+        returnTarget = previousFocus;
+      }
+      const isFirst = !hasEntered;
+      hasEntered = true;
+      return isFirst;
+    },
+    exit: () => (isRunning ? null : returnTarget),
+  };
+}
+
+const zIndex = {blur: 10100, element: 10101, overlay: 10102};
+
+/**
+ * Keep the guide inside the viewport even when that means overlapping its
+ * highlighted element, such as one that is taller than the viewport.
+ */
+const keepGuideInViewport = {crossAxis: true, tether: false};
 
 export function TourGuide({
   children,
@@ -341,91 +460,267 @@ export function TourGuide({
   position,
   handleDismiss,
   stepCount,
-  wrapperComponent,
   stepTotal,
   offset,
+  margin,
+  onClickOutside,
+  focusScope,
+  variant,
 }: TourGuideProps) {
-  const config = useLegacyStore(ConfigStore);
-  const prefersDarkMode = config.theme === 'dark';
-
   const theme = useTheme();
+
   const isStepCountVisible = defined(stepCount) && defined(stepTotal) && stepTotal !== 1;
   const isDismissVisible = defined(handleDismiss);
   const isTopRowVisible = isStepCountVisible || isDismissVisible;
   const countText = isStepCountVisible ? `${stepCount}/${stepTotal}` : '';
-  const {triggerProps, overlayProps, arrowProps, update} = useOverlay({
+  const {triggerProps, triggerRef, overlayProps, overlayRef, arrowProps} = useOverlay({
     shouldApplyMinWidth: false,
     isOpen,
     position,
     offset,
+    strategy: 'fixed',
+    preventOverflowOptions: keepGuideInViewport,
+    // react-aria swallows the click that dismisses an overlay. Guides that handle
+    // outside clicks let the click through instead.
+    isDismissable: !onClickOutside,
   });
 
-  const Wrapper = wrapperComponent ?? TourTriggerWrapper;
-
-  // Update the overlay positioning when the content changes
-  useEffectAfterFirstRender(() => {
-    if (isOpen && update && defined(title) && defined(description)) {
-      update();
+  const handleClickOutside = useEffectEvent(() => onClickOutside?.());
+  const hasClickOutside = defined(onClickOutside);
+  useEffect(() => {
+    if (!isOpen || !hasClickOutside) {
+      return;
     }
-  }, [isOpen, update, title, description]);
+    const isOutside = (event: Event) =>
+      event.target instanceof Node && !overlayRef.current?.contains(event.target);
+    // Only a click whose press started outside while the guide was open counts,
+    // so the click that opened it, such as "Next" on the previous step, does not
+    // dismiss it. Keyboard clicks don't count, as in react-aria's
+    // useInteractOutside.
+    let isPressedOutside = false;
+    const handlePointerDown = (event: Event) => {
+      isPressedOutside = isOutside(event);
+    };
+    // Runs after the page handles the click, so the click still goes through.
+    const handleClick = (event: Event) => {
+      if (isPressedOutside && isOutside(event)) {
+        handleClickOutside();
+      }
+      isPressedOutside = false;
+    };
+    // Captured, since the page may stop the press from bubbling.
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('click', handleClick);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('click', handleClick);
+    };
+  }, [isOpen, hasClickOutside, overlayRef]);
+
+  // Scroll the highlighted element rather than the guide. The element may live in
+  // a nested scroll container (e.g. the issue details sidebar, which stacks below
+  // the content at narrow widths); the guide is portaled to the body and can't
+  // scroll that container.
+  useEffect(() => {
+    if (isOpen) {
+      triggerRef.current?.scrollIntoView?.({block: 'nearest', behavior: 'smooth'});
+    }
+  }, [isOpen, triggerRef]);
+
+  const isSubtle = variant === 'subtle';
+  const [isFocusRingVisible, setIsFocusRingVisible] = useState(false);
+  useEffect(() => {
+    const overlay = overlayRef.current;
+    // The guide's element attaches after it opens, and this runs again then.
+    if (!isOpen || !isSubtle || !overlay) {
+      return;
+    }
+    // A guide outside a tour is a scope of its own.
+    const scope = focusScope ?? createTourFocusScope({isRunning: false});
+    // Like a react-aria dialog, the guide takes focus as it opens. A tour can
+    // start on its own at any time, so it leaves focus with a field the user
+    // may be typing in.
+    if (
+      !overlay.contains(document.activeElement) &&
+      !isEditable(document.activeElement)
+    ) {
+      // Only the tour's first guide shows the focus ring, so the user notices
+      // the tour start; later steps take focus without it.
+      setIsFocusRingVisible(scope.enter(document.activeElement));
+      overlay.focus();
+    }
+    let hasFocus = overlay.contains(document.activeElement);
+    const handleFocusIn = () => {
+      hasFocus = true;
+    };
+    const handleFocusOut = (event: FocusEvent) => {
+      // A guide removed while focused can still blur; the cleanup handles it.
+      const focusTarget = event.relatedTarget;
+      const staysInGuide = focusTarget instanceof Node && overlay.contains(focusTarget);
+      if (overlay.isConnected && !staysInGuide) {
+        hasFocus = false;
+      }
+    };
+    overlay.addEventListener('focusin', handleFocusIn);
+    overlay.addEventListener('focusout', handleFocusOut);
+    return () => {
+      overlay.removeEventListener('focusin', handleFocusIn);
+      overlay.removeEventListener('focusout', handleFocusOut);
+      // Leave focus alone while the tour moves on to its next guide, or when
+      // something else, like a modal, has already moved it.
+      const isFocusLost =
+        !document.activeElement || document.activeElement === document.body;
+      const returnTarget = scope.exit();
+      if (hasFocus && isFocusLost && returnTarget?.isConnected) {
+        // Focus goes back to where it was. When nothing had focus, nothing gets
+        // it, so the next Tab starts from the page again.
+        returnTarget.focus();
+      }
+    };
+  }, [isOpen, isSubtle, overlayRef, focusScope]);
+
+  const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === 'Escape' && handleDismiss) {
+      event.stopPropagation();
+      handleDismiss(event);
+    }
+    // Tab cycles through the guide, like a react-aria FocusScope with `contain`.
+    // Unlike `contain`, other focus moves are left alone: a click on the page
+    // closes the guide and focuses what was clicked, and a modal can take over.
+    if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      const focusManager = createFocusManager(
+        {current: event.currentTarget},
+        {tabbable: true, wrap: true}
+      );
+      if (event.shiftKey) {
+        focusManager.focusPrevious();
+      } else {
+        focusManager.focusNext();
+      }
+    }
+  };
+  const titleId = useId();
+  const descriptionId = useId();
+  const dialogProps: HTMLAttributes<HTMLElement> & {'data-focus-ring'?: boolean} =
+    isSubtle
+      ? {
+          role: 'dialog',
+          tabIndex: -1,
+          onKeyDown: handleKeyDown,
+          'data-focus-ring': isFocusRingVisible || undefined,
+          'aria-labelledby': title ? titleId : undefined,
+          'aria-describedby': description ? descriptionId : undefined,
+        }
+      : {};
 
   return (
     <Fragment>
-      <Wrapper
-        className={className}
-        ref={triggerProps.ref}
-        aria-expanded={triggerProps['aria-expanded']}
-        prefersDarkMode={prefersDarkMode}
-      >
-        {children}
-      </Wrapper>
+      <ClassNames>
+        {({css, cx}) => {
+          const tourStyles = getTourElementStyles(theme, !!isOpen, margin, variant);
+          const tourClassName = tourStyles ? css(tourStyles) : undefined;
+
+          return children({
+            'aria-expanded': Boolean(triggerProps['aria-expanded']),
+            ref: triggerProps.ref,
+            className: cx(className, tourClassName),
+          });
+        }}
+      </ClassNames>
       {isOpen && defined(title) && defined(description)
         ? createPortal(
-            <PositionWrapper zIndex={theme.zIndex.tour.overlay} {...overlayProps}>
-              <ClassNames>
-                {({css}) => (
-                  <TourOverlay
-                    animated
-                    arrowProps={{
-                      ...arrowProps,
-                      strokeWidth: 0,
-                      className: css`
-                        path.fill {
-                          fill: ${prefersDarkMode
-                            ? darkTheme.purple300
-                            : darkTheme.surface400};
-                        }
-                        path.stroke {
-                          stroke: transparent;
-                        }
-                      `,
-                    }}
-                  >
-                    <TourBody ref={scrollToElement} prefersDarkMode={prefersDarkMode}>
-                      {isTopRowVisible && (
-                        <TopRow>
-                          <div>{countText}</div>
-                          {isDismissVisible && (
-                            <TourCloseButton
-                              onClick={e => {
-                                handleDismiss(e);
-                              }}
-                              icon={<IconClose style={{color: darkTheme.textColor}} />}
-                              aria-label={t('Close')}
-                              borderless
-                              size="sm"
-                            />
-                          )}
-                        </TopRow>
-                      )}
-                      {title && <TitleRow>{title}</TitleRow>}
-                      {description && <DescriptionRow>{description}</DescriptionRow>}
-                      {actions && <ActionRow>{actions}</ActionRow>}
-                    </TourBody>
-                  </TourOverlay>
-                )}
-              </ClassNames>
-            </PositionWrapper>,
+            <GuidePositionWrapper
+              zIndex={zIndex.overlay}
+              {...mergeProps(overlayProps, dialogProps)}
+            >
+              <ThemeProvider theme={darkTheme}>
+                <ClassNames>
+                  {({css, theme: currentTheme}) => (
+                    <Overlay
+                      animated
+                      arrowProps={{
+                        ...arrowProps,
+                        strokeWidth: 0,
+                        className: css`
+                          path.fill {
+                            fill: ${currentTheme.tokens.background.primary};
+                          }
+                          path.stroke {
+                            stroke: transparent;
+                          }
+                        `,
+                      }}
+                    >
+                      <Stack
+                        background="primary"
+                        radius="md"
+                        width="395px"
+                        maxWidth={TOUR_GUIDE_MAX_WIDTH}
+                        padding="md xl"
+                      >
+                        {isTopRowVisible && (
+                          <Flex
+                            justify="between"
+                            align="center"
+                            minHeight={theme.form.sm.height}
+                          >
+                            <Text size="sm" variant="muted" bold aria-hidden>
+                              {countText}
+                            </Text>
+                            {isDismissVisible && (
+                              <Button
+                                variant="transparent"
+                                onClick={handleDismiss}
+                                icon={<IconClose />}
+                                aria-label={t('Close')}
+                                size="zero"
+                              />
+                            )}
+                          </Flex>
+                        )}
+                        {title && (
+                          <Container padding="xs 0">
+                            <Text
+                              as="div"
+                              id={titleId}
+                              size="xl"
+                              bold
+                              density="comfortable"
+                            >
+                              {title}
+                            </Text>
+                          </Container>
+                        )}
+                        {description && (
+                          <Container padding="xs 0">
+                            <Text
+                              as="div"
+                              id={descriptionId}
+                              size="md"
+                              density="comfortable"
+                            >
+                              {/* Screen readers hear the step here instead of the visible "1/2". */}
+                              {isStepCountVisible && (
+                                <VisuallyHidden>
+                                  {t('Step %s of %s.', stepCount, stepTotal)}{' '}
+                                </VisuallyHidden>
+                              )}
+                              {description}
+                            </Text>
+                          </Container>
+                        )}
+                        {actions && (
+                          <Flex justify="end" padding="md 0">
+                            {actions}
+                          </Flex>
+                        )}
+                      </Stack>
+                    </Overlay>
+                  )}
+                </ClassNames>
+              </ThemeProvider>
+            </GuidePositionWrapper>,
             document.body
           )
         : null}
@@ -433,91 +728,25 @@ export function TourGuide({
   );
 }
 
-function scrollToElement(element: HTMLDivElement | null) {
-  element?.scrollIntoView?.({block: 'center', behavior: 'smooth'});
+// useOverlay keeps 16px between the guide and each edge of the viewport.
+const TOUR_GUIDE_MAX_WIDTH = 'calc(100vw - 32px)';
+
+export function TourAction(props: React.ComponentProps<typeof Button>) {
+  return <Button {...props} variant="primary" size="sm" />;
+}
+export function TextTourAction(props: React.ComponentProps<typeof Button>) {
+  return <Button {...props} variant="transparent" size="sm" />;
 }
 
-/* XXX: For compatibility with Guides, we need to style 'a' tags which are often docs links */
-const TourBody = styled('div')<{prefersDarkMode: boolean}>`
-  display: flex;
-  flex-direction: column;
-  background: ${p => (p.prefersDarkMode ? darkTheme.purple300 : darkTheme.surface400)};
-  padding: ${space(1.5)} ${space(2)};
-  color: ${darkTheme.textColor};
-  border-radius: ${p => p.theme.borderRadius};
-  width: 360px;
-  a {
-    color: ${darkTheme.textColor};
-    text-decoration: underline;
-  }
-`;
+/**
+ * The tour's first guide shows the focus ring on its visible box, rather than
+ * the browser's outline around the wrapper that positions it.
+ */
+const GuidePositionWrapper = styled(PositionWrapper)`
+  outline: none;
 
-const TourCloseButton = styled(Button)`
-  display: block;
-  padding: 0;
-  height: 14px;
-  min-height: 14px;
-`;
-
-const TourOverlay = styled(Overlay)`
-  width: 360px;
-  box-shadow: none;
-`;
-
-const TopRow = styled('div')`
-  display: grid;
-  grid-template-columns: 1fr 15px;
-  align-items: start;
-  height: 18px;
-  color: ${lightTheme.white};
-  font-size: ${p => p.theme.fontSizeSmall};
-  font-weight: ${p => p.theme.fontWeightBold};
-  opacity: 0.6;
-`;
-
-const TitleRow = styled('div')`
-  color: ${darkTheme.headingColor};
-  font-size: ${p => p.theme.fontSizeExtraLarge};
-  font-weight: ${p => p.theme.fontWeightBold};
-  line-height: 1.4;
-  white-space: wrap;
-`;
-
-const DescriptionRow = styled('div')`
-  color: ${darkTheme.textColor};
-  font-size: ${p => p.theme.fontSizeMedium};
-  font-weight: ${p => p.theme.fontWeightNormal};
-  line-height: 1.4;
-  white-space: wrap;
-  opacity: 0.9;
-`;
-
-const ActionRow = styled('div')`
-  display: flex;
-  justify-content: flex-end;
-  margin-top: ${space(1)};
-`;
-
-export const TourAction = styled(Button)`
-  border: 0;
-  background: ${lightTheme.white};
-  color: ${lightTheme.headingColor};
-  &:hover,
-  &:active,
-  &:focus {
-    color: ${lightTheme.headingColor};
-  }
-`;
-
-export const TextTourAction = styled(Button)`
-  border: 0;
-  box-shadow: none;
-  background: transparent;
-  color: ${lightTheme.white};
-  &:hover,
-  &:active,
-  &:focus {
-    color: ${lightTheme.white};
+  &[data-focus-ring]:focus-visible > [data-overlay] {
+    ${p => p.theme.focusRing()};
   }
 `;
 
@@ -525,27 +754,43 @@ const BlurWindow = styled('div')`
   content: '';
   position: absolute;
   inset: 0;
-  z-index: ${p => p.theme.zIndex.tour.blur};
+  z-index: ${zIndex.blur};
   user-select: none;
-  pointer-events: none;
   backdrop-filter: blur(3px);
 `;
 
-const TourTriggerWrapper = styled('div')<{prefersDarkMode: boolean}>`
-  &[aria-expanded='true'] {
+/**
+ * Generates CSS class for tour element highlighting.
+ * This is applied via the render prop pattern to avoid wrapping elements in divs.
+ */
+function getTourElementStyles(
+  theme: ReturnType<typeof useTheme>,
+  isOpen: boolean,
+  margin?: number,
+  variant?: TourVariant
+) {
+  // Return no styles, which leaves the element as it is, when the step is closed.
+  // A subtle tour also leaves it alone: it has no outline, is not raised above the
+  // page and stays clickable, because the guide's arrow is the only thing that
+  // points at it.
+  if (!isOpen || variant === 'subtle') {
+    return;
+  }
+
+  return `
     position: relative;
-    z-index: ${p => p.theme.zIndex.tour.element};
+    z-index: ${zIndex.element};
     user-select: none;
     pointer-events: none;
+
     &:after {
       content: '';
-      opacity: 0.5;
       position: absolute;
-      z-index: ${p => p.theme.zIndex.tour.element + 1};
+      z-index: ${zIndex.element + 1};
       inset: 0;
-      border-radius: ${p => p.theme.borderRadius};
-      box-shadow: inset 0 0 0 3px
-        ${p => (p.prefersDarkMode ? darkTheme.purple300 : darkTheme.surface400)};
+      border-radius: ${theme.radius.md};
+      box-shadow: inset 0 0 0 3px ${theme.tokens.border.accent.vibrant};
+      ${defined(margin) ? `margin: ${margin}px;` : ''}
     }
-  }
-`;
+  `;
+}

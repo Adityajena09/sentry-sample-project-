@@ -1,28 +1,29 @@
 import {useEffect, useState} from 'react';
+import {useQueryClient} from '@tanstack/react-query';
 import type {Location} from 'history';
 import pick from 'lodash/pick';
 
-import {doSessionsRequest} from 'sentry/actionCreators/sessions';
+import {LinkButton} from '@sentry/scraps/button';
+
+import {sessionsApiOptions} from 'sentry/actionCreators/sessions';
 import {shouldFetchPreviousPeriod} from 'sentry/components/charts/utils';
-import {LinkButton} from 'sentry/components/core/button';
-import {normalizeDateTimeParams} from 'sentry/components/organizations/pageFilters/parse';
-import {parseStatsPeriod} from 'sentry/components/timeRangeSelector/utils';
-import {URL_PARAM} from 'sentry/constants/pageFilters';
+import {URL_PARAM} from 'sentry/components/pageFilters/constants';
+import {normalizeDateTimeParams} from 'sentry/components/pageFilters/parse';
+import {DEFAULT_STATS_PERIOD} from 'sentry/constants';
 import {t} from 'sentry/locale';
 import type {PageFilters} from 'sentry/types/core';
 import type {Organization, SessionApiResponse} from 'sentry/types/organization';
-import type {PlatformKey} from 'sentry/types/project';
-import {defined} from 'sentry/utils';
+import type {PlatformKey} from 'sentry/types/platform';
 import {trackAnalytics} from 'sentry/utils/analytics';
+import {defined} from 'sentry/utils/defined';
 import {getPeriod} from 'sentry/utils/duration/getPeriod';
-import useApi from 'sentry/utils/useApi';
 import {BigNumberWidgetVisualization} from 'sentry/views/dashboards/widgets/bigNumberWidget/bigNumberWidgetVisualization';
 import {Widget} from 'sentry/views/dashboards/widgets/widget/widget';
-import {getANRIssueQueryText, getANRRateText} from 'sentry/views/projectDetail/utils';
 import {
   getSessionTermDescription,
   SessionTerm,
-} from 'sentry/views/releases/utils/sessionTerm';
+} from 'sentry/views/explore/releases/utils/sessionTerm';
+import {getANRIssueQueryText, getANRRateText} from 'sentry/views/projectDetail/utils';
 
 type Props = {
   isProjectStabilized: boolean;
@@ -44,7 +45,12 @@ export function ProjectAnrScoreCard({
   const {environments, projects, datetime} = selection;
   const {start, end, period} = datetime;
 
-  const api = useApi();
+  const doubledPeriod = getPeriod(
+    {period, start: undefined, end: undefined},
+    {shouldDoublePeriod: true}
+  ).statsPeriod;
+
+  const queryClient = useQueryClient();
 
   const [sessionsData, setSessionsData] = useState<SessionApiResponse | null>(null);
   const [previousSessionData, setPreviousSessionsData] =
@@ -62,30 +68,26 @@ export function ProjectAnrScoreCard({
       includeSeries: false,
     };
 
-    doSessionsRequest(api, {
-      ...requestData,
-      ...normalizeDateTimeParams(datetime),
-    }).then(([response]) => {
-      if (unmounted) {
-        return;
-      }
+    queryClient
+      .fetchQuery(
+        sessionsApiOptions({...requestData, ...normalizeDateTimeParams(datetime)})
+      )
+      .then(response => {
+        if (unmounted) {
+          return;
+        }
 
-      setSessionsData(response);
-    });
+        setSessionsData(response.json);
+      });
+
     return () => {
       unmounted = true;
     };
-  }, [api, datetime, environments, organization.slug, projects, query]);
+  }, [queryClient, datetime, environments, organization.slug, projects, query]);
 
   useEffect(() => {
     let unmounted = false;
-    if (
-      shouldFetchPreviousPeriod({
-        start,
-        end,
-        period,
-      })
-    ) {
+    if (shouldFetchPreviousPeriod({start, end, period})) {
       const requestData = {
         orgSlug: organization.slug,
         field: ['anr_rate()'],
@@ -95,34 +97,39 @@ export function ProjectAnrScoreCard({
         includeSeries: false,
       };
 
-      const {start: previousStart} = parseStatsPeriod(
-        getPeriod({period, start: undefined, end: undefined}, {shouldDoublePeriod: true})
-          .statsPeriod!
-      );
+      queryClient
+        .fetchQuery(
+          sessionsApiOptions({
+            ...requestData,
+            statsPeriodStart: doubledPeriod,
+            statsPeriodEnd: period ?? DEFAULT_STATS_PERIOD,
+          })
+        )
+        .then(response => {
+          if (unmounted) {
+            return;
+          }
 
-      const {start: previousEnd} = parseStatsPeriod(
-        getPeriod({period, start: undefined, end: undefined}, {shouldDoublePeriod: false})
-          .statsPeriod!
-      );
-
-      doSessionsRequest(api, {
-        ...requestData,
-        start: previousStart,
-        end: previousEnd,
-      }).then(([response]) => {
-        if (unmounted) {
-          return;
-        }
-
-        setPreviousSessionsData(response);
-      });
+          setPreviousSessionsData(response.json);
+        });
     } else {
+      // oxlint-disable-next-line react/set-state-in-effect
       setPreviousSessionsData(null);
     }
     return () => {
       unmounted = true;
     };
-  }, [start, end, period, api, organization.slug, environments, projects, query]);
+  }, [
+    start,
+    end,
+    period,
+    doubledPeriod,
+    queryClient,
+    organization.slug,
+    environments,
+    projects,
+    query,
+  ]);
 
   const value = sessionsData?.groups?.[0]?.totals['anr_rate()'] ?? null;
   const previousValue = previousSessionData?.groups?.[0]?.totals['anr_rate()'] ?? null;
@@ -141,10 +148,7 @@ export function ProjectAnrScoreCard({
     sort: 'freq',
   };
 
-  const issueSearch = {
-    pathname: endpointPath,
-    query: queryParams,
-  };
+  const issueSearch = {pathname: endpointPath, query: queryParams};
 
   const cardTitle = getANRRateText(platform);
   const cardHelp = getSessionTermDescription(SessionTerm.ANR_RATE, platform || null);
@@ -169,9 +173,7 @@ export function ProjectAnrScoreCard({
             size="xs"
             to={issueSearch}
             onClick={() => {
-              trackAnalytics('project_detail.open_anr_issues', {
-                organization,
-              });
+              trackAnalytics('project_detail.open_anr_issues', {organization});
             }}
           >
             {t('View Issues')}

@@ -1,59 +1,62 @@
+import {useQuery} from '@tanstack/react-query';
 import moment from 'moment-timezone';
 
-import {addErrorMessage, addSuccessMessage} from 'sentry/actionCreators/indicator';
-import ExternalLink from 'sentry/components/links/externalLink';
-import Link from 'sentry/components/links/link';
-import List from 'sentry/components/list';
-import ListItem from 'sentry/components/list/listItem';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import ConfigStore from 'sentry/stores/configStore';
+import {DescriptionList} from '@sentry/scraps/descriptionList';
+import {ExternalLink, Link} from '@sentry/scraps/link';
+import {toast} from '@sentry/scraps/toast';
+
+import {List} from 'sentry/components/list';
+import {ListItem} from 'sentry/components/list/listItem';
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {ConfigStore} from 'sentry/stores/configStore';
+import {DataCategoryExact} from 'sentry/types/core';
+import type {Organization} from 'sentry/types/organization';
 import type {Project} from 'sentry/types/project';
-import {useApiQuery} from 'sentry/utils/queryClient';
-import useApi from 'sentry/utils/useApi';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {useApi} from 'sentry/utils/useApi';
 import {useLocation} from 'sentry/utils/useLocation';
 import {useNavigate} from 'sentry/utils/useNavigate';
 import {useParams} from 'sentry/utils/useParams';
 
 import {CustomerStats} from 'admin/components/customers/customerStats';
-import {
-  CustomerStatsFilters,
-  DataType,
-} from 'admin/components/customers/customerStatsFilters';
-import DetailLabel from 'admin/components/detailLabel';
-import DetailList from 'admin/components/detailList';
-import DetailsContainer from 'admin/components/detailsContainer';
-import DetailsPage from 'admin/components/detailsPage';
-import EventUsers from 'admin/components/eventUsers';
+import {CustomerStatsFilters} from 'admin/components/customers/customerStatsFilters';
+import {DetailLabel} from 'admin/components/detailLabel';
+import {DetailsContainer} from 'admin/components/detailsContainer';
+import {DetailsPage} from 'admin/components/detailsPage';
+import {EventUsers} from 'admin/components/eventUsers';
+import {ManualPausesTable} from 'admin/components/manualPausesTable';
 import {getLogQuery} from 'admin/utils';
 
 import {DynamicSamplingPanel} from './dynamicSamplingPanel';
 
-function ProjectDetails() {
-  const {projectId, orgId} = useParams<{
-    orgId: string;
-    projectId: string;
-  }>();
-  const {data, isPending, isError} = useApiQuery<Project>(
-    [`/projects/${orgId}/${projectId}/`],
-    {staleTime: 0}
+export function ProjectDetails() {
+  const {projectId, orgId} = useParams<{orgId: string; projectId: string}>();
+  // This admin view fetches project details without `collapse=organization`,
+  // so the backend returns a full Organization rather than the minimal
+  // {id, slug} shape used elsewhere.
+  const {data, isPending, isError} = useQuery(
+    apiOptions.as<Omit<Project, 'organization'> & {organization: Organization}>()(
+      '/projects/$organizationIdOrSlug/$projectIdOrSlug/',
+      {
+        path: {organizationIdOrSlug: orgId, projectIdOrSlug: projectId},
+        staleTime: Infinity,
+      }
+    )
   );
   const api = useApi();
   const location = useLocation();
   const navigate = useNavigate();
 
-  const handleRemoveEmail = (userHash: string) => {
+  const handleRemoveEmail = async (userHash: string) => {
     const endpoint = `/projects/${orgId}/${projectId}/users/${userHash}/`;
 
-    api.request(endpoint, {
-      method: 'DELETE',
-      success: () => {
-        addSuccessMessage('User email has been removed.');
-      },
-      error: () => {
-        addErrorMessage('Failed to remove email.');
-      },
-    });
+    try {
+      await api.requestPromise(endpoint, {method: 'DELETE'});
+      toast.success('User email has been removed.');
+    } catch {
+      toast.error('Failed to remove email.');
+    }
   };
 
   if (isPending) {
@@ -63,19 +66,12 @@ function ProjectDetails() {
     return <LoadingError />;
   }
 
-  const activeDataType = (): DataType => {
-    if (Object.values(DataType).includes(location.query.dataType as DataType)) {
-      return location.query.dataType as DataType;
-    }
-
-    return DataType.ERRORS;
+  const activeDataType = (): DataCategoryExact => {
+    return (location.query.dataType as DataCategoryExact) ?? DataCategoryExact.ERROR;
   };
 
-  const handleStatsTypeChange = (dataType: DataType) => {
-    navigate({
-      pathname: location.pathname,
-      query: {...location.query, dataType},
-    });
+  const handleStatsTypeChange = (dataType: DataCategoryExact) => {
+    navigate({pathname: location.pathname, query: {...location.query, dataType}});
   };
 
   const organization = data.organization;
@@ -90,8 +86,8 @@ function ProjectDetails() {
 
   const overview = (
     <DetailsContainer>
-      <DetailList>
-        <DetailLabel title={'Customer'}>
+      <DescriptionList gap="md">
+        <DetailLabel title="Customer">
           {organization.name}
           {' ('}
           <Link to={`/_admin/customers/${organization.slug}/`}>{'Admin'}</Link>
@@ -99,18 +95,15 @@ function ProjectDetails() {
           <Link to={orgUrl}>{'Sentry'}</Link>
           {')'}
         </DetailLabel>
-        <DetailLabel title={'Short name'}>
+        <DetailLabel title="Short name">
           <ExternalLink href={projectUrl}>{data.slug}</ExternalLink>
         </DetailLabel>
-        <DetailLabel title={'Internal ID'}>{data.id}</DetailLabel>
-        <DetailLabel title={'Status'}>{(data as any).status}</DetailLabel>
-        <DetailLabel title={'Created'}>{moment(data.dateCreated).fromNow()}</DetailLabel>
-        <DetailLabel title={'Logs'}>
+        <DetailLabel title="Internal ID">{data.id}</DetailLabel>
+        <DetailLabel title="Status">{(data as any).status}</DetailLabel>
+        <DetailLabel title="Created">{moment(data.dateCreated).fromNow()}</DetailLabel>
+        <DetailLabel title="Logs">
           <ExternalLink
-            href={getLogQuery('project', {
-              organizationId: orgId,
-              projectId: data.slug,
-            })}
+            href={getLogQuery('project', {organizationId: orgId, projectId: data.slug})}
           >
             {'Project'}
           </ExternalLink>
@@ -125,24 +118,21 @@ function ProjectDetails() {
           </ExternalLink>
           ,{' '}
           <ExternalLink
-            href={getLogQuery('audit', {
-              organizationId: orgId,
-              projectId: data.slug,
-            })}
+            href={getLogQuery('audit', {organizationId: orgId, projectId: data.slug})}
           >
             {'Audit'}
           </ExternalLink>
         </DetailLabel>
-      </DetailList>
-      <DetailList>
-        <DetailLabel title={'Features'}>
+      </DescriptionList>
+      <DescriptionList gap="md">
+        <DetailLabel title="Features">
           <List>
             {data.features.map(item => (
               <ListItem key={item}>{item}</ListItem>
             ))}
           </List>
         </DetailLabel>
-      </DetailList>
+      </DescriptionList>
     </DetailsContainer>
   );
 
@@ -153,12 +143,10 @@ function ProjectDetails() {
   return (
     <div>
       <DetailsPage
-        rootName={'Projects'}
+        rootName="Projects"
         name={`${data.slug} (${organization.name})`}
         sections={[
-          {
-            content: overview,
-          },
+          {content: overview},
           {
             noPanel: true,
             content: (
@@ -181,8 +169,9 @@ function ProjectDetails() {
           },
           {
             noPanel: true,
-            content: eventUsers,
+            content: <ManualPausesTable orgId={orgId} projectId={data.id} />,
           },
+          {noPanel: true, content: eventUsers},
           {
             noPanel: true,
             content: (
@@ -194,5 +183,3 @@ function ProjectDetails() {
     </div>
   );
 }
-
-export default ProjectDetails;

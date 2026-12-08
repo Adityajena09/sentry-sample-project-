@@ -1,33 +1,41 @@
-import {Fragment, useEffect} from 'react';
+import {useEffect} from 'react';
 
-import ExternalLink from 'sentry/components/links/externalLink';
-import Link from 'sentry/components/links/link';
-import NoProjectMessage from 'sentry/components/noProjectMessage';
-import SentryDocumentTitle from 'sentry/components/sentryDocumentTitle';
+import {ExternalLink, Link} from '@sentry/scraps/link';
+
+import {NoProjectMessage} from 'sentry/components/noProjectMessage';
+import {SentryDocumentTitle} from 'sentry/components/sentryDocumentTitle';
 import {t, tct} from 'sentry/locale';
-import type {Organization} from 'sentry/types/organization';
-import withOrganization from 'sentry/utils/withOrganization';
-import SettingsPageHeader from 'sentry/views/settings/components/settingsPageHeader';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {SettingsPageHeader} from 'sentry/views/settings/components/settingsPageHeader';
 import {ProjectPermissionAlert} from 'sentry/views/settings/project/projectPermissionAlert';
 
-import withSubscription from 'getsentry/components/withSubscription';
-import type {Subscription} from 'getsentry/types';
-import trackSpendVisibilityAnaltyics, {
+import {SubscriptionLoadingFallback} from 'getsentry/components/subscriptionLoadingFallback';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
+import {
   SpendVisibilityEvents,
+  trackSpendVisibilityAnaltyics,
 } from 'getsentry/utils/trackSpendVisibilityAnalytics';
 import {SPIKE_PROTECTION_DOCS_LINK} from 'getsentry/views/spikeProtection/constants';
-import SpikeProtectionProjects from 'getsentry/views/spikeProtection/spikeProtectionProjects';
+import {SpikeProtectionProjects} from 'getsentry/views/spikeProtection/spikeProtectionProjects';
+import {SubscriptionPageContainer} from 'getsentry/views/subscriptionPage/components/subscriptionPageContainer';
 
-type Props = {organization: Organization; subscription: Subscription};
-
-function SpikeProtectionRoot({organization, subscription}: Props) {
+export default function SpikeProtectionRoot() {
+  const organization = useOrganization();
+  const subscription = useSubscription();
   useEffect(() => {
+    if (!subscription) {
+      return;
+    }
     trackSpendVisibilityAnaltyics(SpendVisibilityEvents.SP_SETTINGS_VIEWED, {
       organization,
       subscription,
       view: 'spike_protection_settings',
     });
   }, [organization, subscription]);
+
+  if (!subscription) {
+    return <SubscriptionLoadingFallback />;
+  }
 
   const docsLink = (
     <ExternalLink
@@ -47,7 +55,7 @@ function SpikeProtectionRoot({organization, subscription}: Props) {
   );
 
   return (
-    <Fragment>
+    <SubscriptionPageContainer>
       <SentryDocumentTitle
         title={t('Spike Protection Settings')}
         orgSlug={organization.slug}
@@ -55,17 +63,15 @@ function SpikeProtectionRoot({organization, subscription}: Props) {
       <SettingsPageHeader
         title={t('Spike Protection')}
         subtitle={tct(
-          'Spike Protection establishes a spike threshold based on a project’s historical event volume. Once that threshold is reached, events from the project will be dropped and you will receive a notification. Configure personal notifications for spike protection [personalNotifsLink: here]. [docsLink: Learn more].',
+          'Spike Protection establishes a spike threshold based on a project’s historical event volume. Once that threshold is reached, events from the project will be dropped. You can set an action to send notifications in the project settings below. Configure personal notifications for spike protection [personalNotifsLink: here]. [docsLink: Learn more].',
           {docsLink, personalNotifsLink}
         )}
       />
       <ProjectPermissionAlert />
 
       <NoProjectMessage organization={organization}>
-        <SpikeProtectionProjects />
+        <SpikeProtectionProjects subscription={subscription} />
       </NoProjectMessage>
-    </Fragment>
+    </SubscriptionPageContainer>
   );
 }
-
-export default withOrganization(withSubscription(SpikeProtectionRoot));

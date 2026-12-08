@@ -1,51 +1,43 @@
-import {openModal} from 'sentry/actionCreators/modal';
-import {Button} from 'sentry/components/core/button';
-import UserBadge from 'sentry/components/idBadge/userBadge';
-import Link from 'sentry/components/links/link';
-import Truncate from 'sentry/components/truncate';
-import {IconEdit} from 'sentry/icons';
-import ConfigStore from 'sentry/stores/configStore';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
+import {IconEdit} from '@sentry/icons/edit';
 
-import PageHeader from 'admin/components/pageHeader';
-import ResultGrid from 'admin/components/resultGrid';
-import UserPermissionsModal from 'admin/components/users/userPermissionsModal';
+import {Button} from '@sentry/scraps/button';
+import {Link} from '@sentry/scraps/link';
+import {useModal} from '@sentry/scraps/modal';
+import {Table} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
 
-type Props = RouteComponentProps<unknown, unknown>;
+import {UserBadge} from 'sentry/components/idBadge/userBadge';
+import {ResultGrid, type ResultGridColumn} from 'sentry/components/resultGrid';
+import {Truncate} from 'sentry/components/truncate';
+import {ConfigStore} from 'sentry/stores/configStore';
 
-function SentryEmployees(props: Props) {
-  const gridColumns = [
-    <th key="user">User</th>,
-    <th key="email" style={{width: 100, textAlign: 'center'}}>
-      Email
-    </th>,
-    <th key="isActive" style={{width: 100, textAlign: 'center'}}>
-      Active
-    </th>,
-    <th key="isStaff" style={{width: 100, textAlign: 'center'}}>
-      Staff
-    </th>,
-    <th key="isSuperuserRead" style={{width: 100, textAlign: 'center'}}>
-      Superuser Read
-    </th>,
-    <th key="isSuperuserWrite" style={{width: 100, textAlign: 'center'}}>
-      Superuser Write
-    </th>,
-    <th key="permissions" style={{width: 200, textAlign: 'center'}}>
-      Permissions
-    </th>,
+import {PageHeader} from 'admin/components/pageHeader';
+import {UserPermissionsModal} from 'admin/components/users/userPermissionsModal';
+
+export function SentryEmployees() {
+  const {openModal} = useModal();
+
+  const gridColumns: ResultGridColumn[] = [
+    {key: 'user', label: 'User'},
+    {key: 'email', label: 'Email', width: 100, align: 'center'},
+    {key: 'isActive', label: 'Active', width: 100, align: 'center'},
+    {key: 'isStaff', label: 'Staff', width: 100, align: 'center'},
+    {key: 'isSuperuserRead', label: 'Superuser Read', width: 100, align: 'center'},
+    {key: 'isSuperuserWrite', label: 'Superuser Write', width: 100, align: 'center'},
+    {key: 'permissions', label: 'Permissions', width: 200, align: 'center'},
   ];
   if (ConfigStore.get('user').permissions.has('users.admin')) {
-    gridColumns.push(
-      <th key="assignPermissions" style={{width: 100, textAlign: 'center'}}>
-        Edit Permissions
-      </th>
-    );
+    gridColumns.push({
+      key: 'assignPermissions',
+      label: 'Edit Permissions',
+      width: 100,
+      align: 'center',
+    });
   }
 
   const getRow = (row: any) => {
     const userRow = [
-      <td key="user">
+      <Table.RowCell key="user" overflow="visible">
         <Link to={`/_admin/users/${row.id}/`}>
           <UserBadge
             hideEmail
@@ -53,34 +45,36 @@ function SentryEmployees(props: Props) {
             displayName={<Truncate maxLength={40} value={row.name} />}
           />
         </Link>
-      </td>,
-      <td key="email" style={{textAlign: 'center'}}>
+      </Table.RowCell>,
+      <Table.RowCell key="email" justify="center">
         {row.email}
-      </td>,
-      <td key="isActive" style={{textAlign: 'center'}}>
+      </Table.RowCell>,
+      <Table.RowCell key="isActive" justify="center">
         {row.isActive ? 'True' : 'False'}
-      </td>,
-      <td key="isStaff" style={{textAlign: 'center'}}>
+      </Table.RowCell>,
+      <Table.RowCell key="isStaff" justify="center">
         {row.isStaff ? 'True' : 'False'}
-      </td>,
-      <td key="isSuperuserRead" style={{textAlign: 'center'}}>
+      </Table.RowCell>,
+      <Table.RowCell key="isSuperuserRead" justify="center">
         {row.isSuperuser ? 'True' : 'False'}
-      </td>,
-      <td key="isSuperuserWrite" style={{textAlign: 'center'}}>
+      </Table.RowCell>,
+      <Table.RowCell key="isSuperuserWrite" justify="center">
         {row.permissions.includes('superuser.write') ? 'True' : 'False'}
-      </td>,
-      <td key="permissions" style={{textAlign: 'center'}}>
-        {row.permissions.map((perm: any, i: any) => {
-          if (row.permissions.length > 1 && i < row.permissions.length - 1) {
-            return perm + ', ';
-          }
-          return perm;
-        })}
-      </td>,
+      </Table.RowCell>,
+      <Table.RowCell key="permissions" justify="center">
+        <Text align="center">
+          {row.permissions.map((perm: any, i: any) => {
+            if (row.permissions.length > 1 && i < row.permissions.length - 1) {
+              return perm + ', ';
+            }
+            return perm;
+          })}
+        </Text>
+      </Table.RowCell>,
     ];
     if (ConfigStore.get('user').permissions.has('users.admin')) {
       userRow.push(
-        <td key="assignPermissions" style={{textAlign: 'center'}}>
+        <Table.RowCell key="assignPermissions" justify="center">
           <Button
             aria-label="Edit Permissions"
             onClick={() => {
@@ -98,7 +92,7 @@ function SentryEmployees(props: Props) {
             size="sm"
             icon={<IconEdit size="xs" />}
           />
-        </td>
+        </Table.RowCell>
       );
     }
     return userRow;
@@ -111,14 +105,19 @@ function SentryEmployees(props: Props) {
         inPanel
         path="/_admin/employees/"
         endpoint="/employees/"
-        method="GET"
         columns={gridColumns}
         columnsForRow={getRow}
         hasSearch
-        hasPagination
         filters={{
           active: {
             name: 'Active',
+            options: [
+              ['true', 'True'],
+              ['false', 'False'],
+            ],
+          },
+          isEmployee: {
+            name: 'Employee',
             options: [
               ['true', 'True'],
               ['false', 'False'],
@@ -190,10 +189,7 @@ function SentryEmployees(props: Props) {
         }}
         sortOptions={[['name', 'Name']]}
         defaultSort="user"
-        {...props}
       />
     </div>
   );
 }
-
-export default SentryEmployees;

@@ -17,117 +17,80 @@ import {PlanFixture} from 'getsentry/__fixtures__/plan';
 import {PreviewDataFixture} from 'getsentry/__fixtures__/previewData';
 import {ProductUnavailableCTA} from 'getsentry/components/productUnavailableCTA';
 import type {Reservations} from 'getsentry/components/upgradeNowModal/types';
-import usePreviewData from 'getsentry/components/upgradeNowModal/usePreviewData';
-import SubscriptionStore from 'getsentry/stores/subscriptionStore';
-import {PlanTier} from 'getsentry/types';
+import {usePreviewData} from 'getsentry/components/upgradeNowModal/usePreviewData';
+import {SubscriptionStore} from 'getsentry/stores/subscriptionStore';
 
 jest.mock('getsentry/components/upgradeNowModal/usePreviewData');
 
 function renderMockRequests({
-  planTier,
+  isAncientPlan,
   organization,
   canSelfServe,
 }: {
   organization: Organization;
-  planTier: PlanTier;
   canSelfServe?: boolean;
+  isAncientPlan?: boolean;
 }) {
   const subscription = SubscriptionFixture({
     organization,
-    planTier,
+    // m1 is a legacy plan with no performance/tracing categories; am1_f has them.
+    plan: isAncientPlan ? 'm1' : 'am1_f',
     canSelfServe,
   });
 
   act(() => SubscriptionStore.set(organization.slug, subscription));
 
-  MockApiClient.addMockResponse({
-    url: `/subscriptions/${organization.slug}/`,
-    body: {
-      planTier,
-    },
-  });
+  MockApiClient.addMockResponse({url: `/customers/${organization.slug}/`, body: {}});
 
-  const isAncientPlan = [PlanTier.MM1, PlanTier.MM2].includes(planTier);
-
-  if (isAncientPlan) {
-    const requestUpdatePlan = MockApiClient.addMockResponse({
-      url: `/organizations/${organization.slug}/plan-upgrade-request/`,
-      method: 'POST',
-    });
-
-    return {requestUpdatePlan};
-  }
-
-  const requestUpdatePlanDueToReplay = MockApiClient.addMockResponse({
-    url: `/organizations/${organization.slug}/replay-onboard-request/`,
+  const requestUpdatePlan = MockApiClient.addMockResponse({
+    url: `/organizations/${organization.slug}/plan-upgrade-request/`,
     method: 'POST',
   });
 
-  return {requestUpdatePlanDueToReplay};
+  return {requestUpdatePlan};
 }
 
-describe('ProductUnavailableCTA', function () {
-  describe('with no billing access', function () {
-    it('renders no alert', function () {
-      const organization = OrganizationFixture({
-        features: ['performance-view', 'session-replay'],
-      });
+describe('ProductUnavailableCTA', () => {
+  describe('with no billing access', () => {
+    it('renders no alert', () => {
+      const organization = OrganizationFixture({features: ['session-replay']});
 
-      renderMockRequests({
-        planTier: PlanTier.AM2,
-        organization,
-      });
+      renderMockRequests({organization});
 
       const {container} = render(<ProductUnavailableCTA organization={organization} />);
 
       expect(container).toBeEmptyDOMElement();
     });
 
-    it('without performance and session replay', async function () {
-      const {organization, router} = initializeOrg();
+    it('without session replay on an ancient plan', async () => {
+      const {organization} = initializeOrg();
 
-      const mockRequests = renderMockRequests({
-        planTier: PlanTier.MM1,
-        organization,
-      });
+      const mockRequests = renderMockRequests({isAncientPlan: true, organization});
 
-      render(<ProductUnavailableCTA organization={organization} />, {
-        router,
-      });
+      render(<ProductUnavailableCTA organization={organization} />);
 
       expect(
         await screen.findByText(/request an owner in your organization to update/i)
       ).toBeInTheDocument();
 
-      expect(screen.getByText(/use performance and session replay/i)).toBeInTheDocument();
+      expect(screen.getByText(/use session replay/i)).toBeInTheDocument();
 
       await userEvent.click(screen.getByRole('button', {name: /request update/i}));
 
       await waitFor(() => {
-        expect(mockRequests?.requestUpdatePlan).toHaveBeenCalledWith(
-          `/organizations/org-slug/plan-upgrade-request/`,
-          expect.objectContaining({
-            method: 'POST',
-          })
+        expect(mockRequests.requestUpdatePlan).toHaveBeenCalledWith(
+          '/organizations/org-slug/plan-upgrade-request/',
+          expect.objectContaining({method: 'POST'})
         );
       });
     });
 
-    it('without session replay', async function () {
-      const {organization, router} = initializeOrg({
-        organization: {
-          features: ['performance-view'],
-        },
-      });
+    it('without session replay', async () => {
+      const {organization} = initializeOrg({organization: {}});
 
-      const mockRequests = renderMockRequests({
-        planTier: PlanTier.AM1,
-        organization,
-      });
+      const mockRequests = renderMockRequests({organization});
 
-      render(<ProductUnavailableCTA organization={organization} />, {
-        router,
-      });
+      render(<ProductUnavailableCTA organization={organization} />);
 
       expect(
         await screen.findByText(/request an owner in your organization to update/i)
@@ -137,54 +100,41 @@ describe('ProductUnavailableCTA', function () {
       await userEvent.click(screen.getByRole('button', {name: /request update/i}));
 
       await waitFor(() => {
-        expect(mockRequests.requestUpdatePlanDueToReplay).toHaveBeenCalledWith(
-          `/organizations/${organization.slug}/replay-onboard-request/`,
-          expect.objectContaining({
-            method: 'POST',
-            data: {
-              name: 'am1-non-beta',
-            },
-          })
+        expect(mockRequests.requestUpdatePlan).toHaveBeenCalledWith(
+          `/organizations/${organization.slug}/plan-upgrade-request/`,
+          expect.objectContaining({method: 'POST'})
         );
       });
     });
   });
 
-  describe('with billing access', function () {
-    it('renders no alert', function () {
+  describe('with billing access', () => {
+    it('renders no alert', () => {
       const organization = OrganizationFixture({
         access: ['org:billing'],
-        features: ['performance-view', 'session-replay'],
+        features: ['session-replay'],
       });
 
-      renderMockRequests({
-        planTier: PlanTier.AM2,
-        organization,
-      });
+      renderMockRequests({organization});
 
       const {container} = render(<ProductUnavailableCTA organization={organization} />);
 
       expect(container).toBeEmptyDOMElement();
     });
 
-    it('without performance and session replay', async function () {
-      const {router, organization} = initializeOrg({
+    it('without session replay on an ancient plan', async () => {
+      const {organization} = initializeOrg({
         organization: {
           access: ['org:billing'] as any, // TODO(ts): Fix this type for organizations on a plan
         },
       });
 
-      renderMockRequests({
-        planTier: PlanTier.MM1,
-        organization,
-      });
+      renderMockRequests({isAncientPlan: true, organization});
 
-      render(<ProductUnavailableCTA organization={organization} />, {
-        router,
-      });
+      render(<ProductUnavailableCTA organization={organization} />);
 
       expect(await screen.findByText(/update your organization/i)).toBeInTheDocument();
-      expect(screen.getByText(/use performance and session replay/i)).toBeInTheDocument();
+      expect(screen.getByText(/use session replay/i)).toBeInTheDocument();
 
       expect(screen.getByRole('button', {name: /manage subscription/i})).toHaveAttribute(
         'href',
@@ -192,24 +142,17 @@ describe('ProductUnavailableCTA', function () {
       );
     });
 
-    it('without session replay', async function () {
-      const {organization, router} = initializeOrg({
+    it('without session replay', async () => {
+      const {organization} = initializeOrg({
         organization: {
           access: ['org:billing'] as any, // TODO(ts): Fix this type for organizations on a plan
-          features: ['performance-view'],
         },
       });
 
       // can self-serve
-      renderMockRequests({
-        planTier: PlanTier.AM1,
-        organization,
-        canSelfServe: true,
-      });
+      renderMockRequests({organization, canSelfServe: true});
 
-      const MockUsePreviewData = usePreviewData as jest.MockedFunction<
-        typeof usePreviewData
-      >;
+      const MockUsePreviewData = jest.mocked(usePreviewData);
       const mockReservations: Reservations = {
         reservedErrors: 50000,
         reservedTransactions: 0,
@@ -219,6 +162,13 @@ describe('ProductUnavailableCTA', function () {
         reservedUptime: 0,
         reservedProfileDuration: 0,
         reservedProfileDurationUI: 0,
+        reservedLogBytes: 0,
+        reservedSpans: undefined,
+        reservedSeerAutofix: undefined,
+        reservedSeerScanner: undefined,
+        reservedSeerUsers: undefined,
+        reservedSizeAnalyses: undefined,
+        reservedTraceMetricBytes: undefined,
       };
       const mockPlan = PlanFixture({});
       const mockPreview = PreviewDataFixture({});
@@ -231,9 +181,7 @@ describe('ProductUnavailableCTA', function () {
         reservations: mockReservations,
       });
 
-      const {rerender} = render(<ProductUnavailableCTA organization={organization} />, {
-        router,
-      });
+      const {rerender} = render(<ProductUnavailableCTA organization={organization} />);
 
       expect(await screen.findByText(/update your organization/i)).toBeInTheDocument();
       expect(screen.getByText(/use session replay/i)).toBeInTheDocument();
@@ -247,11 +195,7 @@ describe('ProductUnavailableCTA', function () {
       ).toBeInTheDocument();
 
       // can not self-serve
-      renderMockRequests({
-        planTier: PlanTier.AM1,
-        organization,
-        canSelfServe: false,
-      });
+      renderMockRequests({organization, canSelfServe: false});
       rerender(<ProductUnavailableCTA organization={organization} />);
       expect(
         await screen.findByRole('button', {name: /manage subscription/i})

@@ -1,41 +1,92 @@
-import {initializeOrg} from 'sentry-test/initializeOrg';
-import {act, renderGlobalModal} from 'sentry-test/reactTestingLibrary';
+import {act, cleanup, renderGlobalModal, screen} from 'sentry-test/reactTestingLibrary';
 
-import {openModal} from 'sentry/actionCreators/modal';
-import {RedirectToProjectModal} from 'sentry/components/modals/redirectToProject';
+import {openModal} from '@sentry/scraps/modal';
 
-jest.unmock('sentry/utils/recreateRoute');
+import {redirectToProject} from 'sentry/actionCreators/redirectToProject';
+import {translateSentryRoute} from 'sentry/router/translateSentryRoute';
+import {testableWindowLocation} from 'sentry/utils/testableWindowLocation';
 
-describe('RedirectToProjectModal', function () {
-  jest.useFakeTimers();
+import {RedirectToProjectModal} from './redirectToProject';
 
-  it('has timer to redirect to new slug after mounting', function () {
-    const {routerProps} = initializeOrg({
-      router: {
-        routes: [
-          {path: '/', childRoutes: []},
-          {name: 'Organizations', path: ':orgId/', childRoutes: []},
-          {name: 'Projects', path: ':projectId/', childRoutes: []},
+describe('RedirectToProjectModal', () => {
+  describe('countdown', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(async () => {
+      try {
+        cleanup();
+        await act(() => jest.runOnlyPendingTimersAsync());
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('assigns the updated project URL after five seconds', () => {
+      renderGlobalModal({
+        initialRouterConfig: {
+          location: {
+            pathname:
+              '/organizations/old-slug/projects/old-slug/events/a%2Fb/?q=old-slug#old-slug',
+          },
+          route: '/',
+          children: [
+            translateSentryRoute({
+              path: '/projects/',
+              withOrgPath: true,
+              children: [{path: ':projectId/events/:eventId/'}],
+            }),
+          ],
+        },
+      });
+
+      act(() =>
+        openModal(modalProps => (
+          <RedirectToProjectModal {...modalProps} slug="new-slug" />
+        ))
+      );
+
+      const destination =
+        '/organizations/old-slug/projects/new-slug/events/a%2Fb/?q=old-slug#old-slug';
+      expect(screen.getByRole('button', {name: 'Continue to new-slug'})).toHaveAttribute(
+        'href',
+        destination
+      );
+
+      act(() => jest.advanceTimersByTime(4999));
+      expect(screen.getByText(/in 1 seconds/)).toBeInTheDocument();
+      expect(testableWindowLocation.assign).not.toHaveBeenCalled();
+
+      act(() => jest.advanceTimersByTime(1));
+      expect(testableWindowLocation.assign).toHaveBeenCalledTimes(1);
+      expect(testableWindowLocation.assign).toHaveBeenCalledWith(destination);
+    });
+  });
+
+  it('keeps an encoded project subpath when redirecting to a renamed project', async () => {
+    renderGlobalModal({
+      initialRouterConfig: {
+        location: {
+          pathname: '/projects/old-slug/docs/foo%3Fbar/baz%23qux/?q=old-slug#install',
+        },
+        route: '/',
+        children: [
+          translateSentryRoute({
+            path: 'projects/:projectId/',
+            children: [{path: 'docs/*'}],
+          }),
         ],
-        params: {orgId: 'org-slug', projectId: 'project-slug'},
       },
     });
 
-    jest.spyOn(window.location, 'assign').mockImplementation(() => {});
+    await act(() => redirectToProject('new-slug'));
 
-    renderGlobalModal();
-
-    act(() =>
-      openModal(modalProps => (
-        <RedirectToProjectModal {...modalProps} {...routerProps} slug="new-slug" />
-      ))
+    expect(
+      await screen.findByRole('button', {name: 'Continue to new-slug'})
+    ).toHaveAttribute(
+      'href',
+      '/projects/new-slug/docs/foo%3Fbar/baz%23qux/?q=old-slug#install'
     );
-
-    act(() => jest.advanceTimersByTime(4900));
-    expect(window.location.assign).not.toHaveBeenCalled();
-
-    act(() => jest.advanceTimersByTime(200));
-    expect(window.location.assign).toHaveBeenCalledTimes(1);
-    expect(window.location.assign).toHaveBeenCalledWith('/org-slug/new-slug/');
   });
 });

@@ -1,28 +1,29 @@
 import styled from '@emotion/styled';
+import {useQuery} from '@tanstack/react-query';
 
-import {Alert} from 'sentry/components/core/alert';
-import {t, tct, tn} from 'sentry/locale';
+import {Alert} from '@sentry/scraps/alert';
+
+import {tct, tn} from 'sentry/locale';
 import type {Organization} from 'sentry/types/organization';
-import getDaysSinceDate from 'sentry/utils/getDaysSinceDate';
-import {useApiQuery} from 'sentry/utils/queryClient';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {getDaysSinceDate} from 'sentry/utils/getDaysSinceDate';
 
 import {
   CronsBannerOnDemandCTA,
   CronsBannerUpgradeCTA,
 } from 'getsentry/components/crons/cronsBannerUpgradeCTA';
-import withSubscription from 'getsentry/components/withSubscription';
 import {useBillingConfig} from 'getsentry/hooks/useBillingConfig';
-import {
-  type BillingConfig,
-  type MonitorCountResponse,
-  PlanTier,
-  type Subscription,
+import {useSubscription} from 'getsentry/hooks/useSubscription';
+import type {
+  BillingConfig,
+  MonitorCountResponse,
+  Plan,
+  Subscription,
 } from 'getsentry/types';
-import {getTrialDaysLeft} from 'getsentry/utils/billing';
+import {displayBudgetName, getTrialDaysLeft, isTrial} from 'getsentry/utils/billing';
 
 interface Props {
   organization: Organization;
-  subscription: Subscription;
 }
 
 interface CronsPricingInfo {
@@ -34,31 +35,38 @@ function getCronsPricingInfo(config?: BillingConfig): CronsPricingInfo {
   const bucket = config?.planList.find(plan => plan.id === 'am2_business')?.planCategories
     .monitorSeats?.[0];
 
-  return {
-    onDemandPrice: bucket?.onDemandPrice,
-    reserved: bucket?.events,
-  };
+  return {onDemandPrice: bucket?.onDemandPrice, reserved: bucket?.events};
 }
 
-/** @internal exported for tests only */
-export function CronsBillingBanner({organization, subscription}: Props) {
+export function CronsBillingBanner({organization}: Props) {
+  const subscription = useSubscription({organization});
   const hasBillingAccess = organization.access.includes('org:billing');
-  const trialDaysLeft = getTrialDaysLeft(subscription);
-  const daysSinceTrial = getDaysSinceDate(subscription.lastTrialEnd ?? '');
 
-  const {data: billingConfig} = useBillingConfig({organization, subscription});
+  const {data: billingConfig} = useBillingConfig({organization});
   const {onDemandPrice, reserved} = getCronsPricingInfo(billingConfig);
 
-  const queryKey = [`/organizations/${organization.slug}/monitor-count/`] as const;
-  const {data, isPending} = useApiQuery<MonitorCountResponse>(queryKey, {
-    staleTime: 0,
-  });
+  const {data, isPending} = useQuery(
+    apiOptions.as<MonitorCountResponse>()(
+      '/organizations/$organizationIdOrSlug/monitor-count/',
+      {path: {organizationIdOrSlug: organization.slug}, staleTime: 0}
+    )
+  );
 
-  if (!data || isPending || !subscription.canSelfServe || !onDemandPrice || !reserved) {
+  if (
+    !subscription ||
+    !data ||
+    isPending ||
+    !subscription.canSelfServe ||
+    !onDemandPrice ||
+    !reserved
+  ) {
     return null;
   }
 
-  // Show alert for when we have disabled all monitors due to insufficient on-demand
+  const trialDaysLeft = getTrialDaysLeft(subscription);
+  const daysSinceTrial = getDaysSinceDate(subscription.lastTrialEnd ?? '');
+
+  // Show alert for when we have disabled all monitors due to insufficient PAYG
   if (
     data.enabledMonitorCount === 0 &&
     data.overQuotaMonitorCount > 0 &&
@@ -78,7 +86,7 @@ export function CronsBillingBanner({organization, subscription}: Props) {
     return null;
   }
 
-  if (trialDaysLeft <= 7 && subscription.isTrial) {
+  if (trialDaysLeft <= 7 && isTrial(subscription)) {
     return (
       <TrialEndingBanner
         hasBillingAccess={hasBillingAccess}
@@ -89,13 +97,18 @@ export function CronsBillingBanner({organization, subscription}: Props) {
     );
   }
 
-  // If the user's trial has ended and they aren't on a plan with on-demand
+  // If the user's trial has ended and they aren't on a plan with PAYG
   if (
     daysSinceTrial >= 0 &&
     daysSinceTrial <= 7 &&
     !subscription.planDetails.allowOnDemand
   ) {
-    return <TrialEndedBanner hasBillingAccess={hasBillingAccess} />;
+    return (
+      <TrialEndedBanner
+        hasBillingAccess={hasBillingAccess}
+        plan={subscription.planDetails}
+      />
+    );
   }
 
   return null;
@@ -116,8 +129,7 @@ function TrialEndingBanner({
   trialDaysLeft,
   subscription,
 }: TrialEndingBannerProps & {subscription: Subscription}) {
-  const budgetType =
-    subscription.planTier === PlanTier.AM3 ? 'pay-as-you-go' : 'on-demand';
+  const budgetType = subscription.planDetails.budgetTerm;
   return (
     <TrialBanner hasBillingAccess={hasBillingAccess}>
       {hasBillingAccess
@@ -137,15 +149,17 @@ function TrialEndingBanner({
   );
 }
 
-function TrialEndedBanner({hasBillingAccess}: BannerProps) {
+function TrialEndedBanner({hasBillingAccess, plan}: BannerProps & {plan: Plan}) {
   return (
     <TrialBanner hasBillingAccess={hasBillingAccess}>
       {hasBillingAccess
-        ? t(
-            'Your free business trial has ended. One cron job monitor is included in your current plan. If you want to monitor more than one cron job, please increase your on-demand budget.'
+        ? tct(
+            'Your free business trial has ended. One cron job monitor is included in your current plan. If you want to monitor more than one cron job, please increase your [budgetTerm].',
+            {budgetTerm: displayBudgetName(plan, {withBudget: true})}
           )
-        : t(
-            "Your free business trial has ended. One cron job monitor is included in your current plan. If you want to monitor more than one cron job, please ask your organization's owner or billing manager to set up an on-demand budget for cron monitoring."
+        : tct(
+            "Your free business trial has ended. One cron job monitor is included in your current plan. If you want to monitor more than one cron job, please ask your organization's owner or billing manager to set up [budgetTerm] for cron monitoring.",
+            {budgetTerm: displayBudgetName(plan)}
           )}
     </TrialBanner>
   );
@@ -158,8 +172,7 @@ function TrialBanner({
   return (
     <Alert.Container>
       <NoBorderRadiusAlert
-        type="warning"
-        showIcon
+        variant="warning"
         trailingItems={<CronsBannerUpgradeCTA hasBillingAccess={hasBillingAccess} />}
       >
         {children}
@@ -172,13 +185,11 @@ function InsufficentOnDemandMonitorsDisabledBanner({
   hasBillingAccess,
   subscription,
 }: BannerProps & {subscription: Subscription}) {
-  const budgetType =
-    subscription.planTier === PlanTier.AM3 ? 'pay-as-you-go' : 'on-demand';
+  const budgetType = subscription.planDetails.budgetTerm;
   return (
     <Alert.Container>
       <NoBorderRadiusAlert
-        type="warning"
-        showIcon
+        variant="warning"
         trailingItems={
           <CronsBannerOnDemandCTA
             hasBillingAccess={hasBillingAccess}
@@ -199,10 +210,6 @@ function InsufficentOnDemandMonitorsDisabledBanner({
     </Alert.Container>
   );
 }
-
-export default withSubscription(CronsBillingBanner, {
-  noLoader: true,
-});
 
 const NoBorderRadiusAlert = styled(Alert)`
   border-radius: 0;

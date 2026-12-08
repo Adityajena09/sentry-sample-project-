@@ -1,16 +1,17 @@
-import {Alert} from 'sentry/components/core/alert';
-import Link from 'sentry/components/links/link';
+import {Alert} from '@sentry/scraps/alert';
+import {Link} from '@sentry/scraps/link';
+
 import {tct} from 'sentry/locale';
 import {useLocation} from 'sentry/utils/useLocation';
 import {EventAttachmentFilter} from 'sentry/views/issueDetails/groupEventAttachments/groupEventAttachmentsFilter';
 
-type Props = {
-  groupId: string;
-  orgSlug: string;
-  projectSlug: string;
-};
+type Props = {groupId: string; orgSlug: string; projectSlug: string};
 
-function EventAttachmentsCrashReportsNotice({orgSlug, projectSlug, groupId}: Props) {
+export function EventAttachmentsCrashReportsNotice({
+  orgSlug,
+  projectSlug,
+  groupId,
+}: Props) {
   const location = useLocation();
   const settingsUrl = `/settings/${orgSlug}/projects/${projectSlug}/security-and-privacy/`;
   const attachmentsUrl = {
@@ -20,7 +21,7 @@ function EventAttachmentsCrashReportsNotice({orgSlug, projectSlug, groupId}: Pro
 
   return (
     <Alert.Container>
-      <Alert type="info" showIcon>
+      <Alert variant="info">
         {tct(
           'Your limit of stored crash reports has been reached for this issue. [attachmentsLink: View crashes] or [settingsLink: configure limit].',
           {
@@ -32,5 +33,3 @@ function EventAttachmentsCrashReportsNotice({orgSlug, projectSlug, groupId}: Pro
     </Alert.Container>
   );
 }
-
-export default EventAttachmentsCrashReportsNotice;

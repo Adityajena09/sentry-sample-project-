@@ -1,66 +1,56 @@
+import {useMutation, useQueryClient, useQuery} from '@tanstack/react-query';
 import moment from 'moment-timezone';
 
-import {
-  addErrorMessage,
-  addLoadingMessage,
-  addSuccessMessage,
-  clearIndicators,
-} from 'sentry/actionCreators/indicator';
-import {openModal} from 'sentry/actionCreators/modal';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import {
-  setApiQueryData,
-  useApiQuery,
-  useMutation,
-  useQueryClient,
-} from 'sentry/utils/queryClient';
-import useApi from 'sentry/utils/useApi';
+import {DescriptionList} from '@sentry/scraps/descriptionList';
+import {useModal} from '@sentry/scraps/modal';
+import {toast} from '@sentry/scraps/toast';
+
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
+import {getApiUrl} from 'sentry/utils/api/getApiUrl';
+import {useApi} from 'sentry/utils/useApi';
 import {useParams} from 'sentry/utils/useParams';
 
-import DetailLabel from 'admin/components/detailLabel';
-import DetailList from 'admin/components/detailList';
-import DetailsContainer from 'admin/components/detailsContainer';
-import DetailsPage from 'admin/components/detailsPage';
-import PromoCodeClaimants from 'admin/components/promoCodes/promoCodeClaimants';
-import PromoCodeModal from 'admin/components/promoCodes/promoCodeModal';
+import {DetailLabel} from 'admin/components/detailLabel';
+import {DetailsContainer} from 'admin/components/detailsContainer';
+import {DetailsPage} from 'admin/components/detailsPage';
+import {PromoCodeClaimants} from 'admin/components/promoCodes/promoCodeClaimants';
+import {AddPromoCodeModal as PromoCodeModal} from 'admin/components/promoCodes/promoCodeModal';
 import type {PromoCode} from 'admin/types';
-import titleCase from 'getsentry/utils/titleCase';
+import {titleCase} from 'getsentry/utils/titleCase';
 
-function PromoCodeDetails() {
+export function PromoCodeDetails() {
+  const {openModal} = useModal();
+
   const {codeId} = useParams<{codeId: string}>();
   const api = useApi({persistInFlight: true});
   const queryClient = useQueryClient();
-  const ENDPOINT = `/promocodes/${codeId}/`;
+  const ENDPOINT = getApiUrl('/promocodes/$code/', {path: {code: codeId}});
 
-  const {
-    data: promoCode,
-    isPending,
-    isError,
-    refetch,
-  } = useApiQuery<PromoCode>([ENDPOINT], {
+  const queryOptions = apiOptions.as<PromoCode>()('/promocodes/$code/', {
+    path: {code: codeId},
     staleTime: 0,
   });
 
+  const {data: promoCode, isPending, isError, refetch} = useQuery(queryOptions);
+
   const onUpdateMutation = useMutation({
     mutationFn: (updatedData: Record<string, any>) => {
-      return api.requestPromise(ENDPOINT, {
-        method: 'PUT',
-        data: updatedData,
-      });
+      return api.requestPromise(ENDPOINT, {method: 'PUT', data: updatedData});
     },
     onMutate: () => {
-      addLoadingMessage('Saving Changes...');
+      toast.loading('Saving Changes...');
     },
     onSuccess: data => {
-      addSuccessMessage(`Promo code has been updated with ${JSON.stringify(data)}.`);
-      setApiQueryData<PromoCode>(queryClient, [ENDPOINT], oldData => {
-        return oldData ? {...oldData, data} : undefined;
+      toast.success(`Promo code has been updated with ${JSON.stringify(data)}.`);
+      queryClient.setQueryData(queryOptions.queryKey, previous => {
+        return previous ? {...previous, json: {...previous.json, data}} : previous;
       });
     },
     onError: () => {
-      addErrorMessage('There was an internal error with updating the promo code.');
-      clearIndicators();
+      toast.error('There was an internal error with updating the promo code.');
+      toast.dismiss();
     },
   });
 
@@ -76,7 +66,7 @@ function PromoCodeDetails() {
 
   const overviewPanel = (
     <DetailsContainer>
-      <DetailList>
+      <DescriptionList gap="md">
         <DetailLabel title="Code">
           <code>{promoCode.code}</code>
         </DetailLabel>
@@ -87,8 +77,8 @@ function PromoCodeDetails() {
           {promoCode.maxClaims ? ` / ${promoCode.maxClaims}` : null}
         </DetailLabel>
         <DetailLabel title="New Only">{promoCode.newOnly ? 'Yes' : 'No'}</DetailLabel>
-      </DetailList>
-      <DetailList>
+      </DescriptionList>
+      <DescriptionList gap="md">
         <DetailLabel title="Status">{titleCase(promoCode.status)}</DetailLabel>
         <DetailLabel title="Duration">{promoCode.duration}</DetailLabel>
         <DetailLabel title="Created">
@@ -100,7 +90,7 @@ function PromoCodeDetails() {
         <DetailLabel title="Trial Duration">
           {promoCode.trialDays ? promoCode.trialDays + ' days' : 'N/A'}
         </DetailLabel>
-      </DetailList>
+      </DescriptionList>
     </DetailsContainer>
   );
 
@@ -109,10 +99,7 @@ function PromoCodeDetails() {
       rootName="Promo Codes"
       name={promoCode.code}
       badges={[
-        {
-          name: isActive ? 'Active' : 'Inactive',
-          level: isActive ? 'success' : 'error',
-        },
+        {name: isActive ? 'Active' : 'Inactive', level: isActive ? 'success' : 'danger'},
       ]}
       actions={[
         {
@@ -122,9 +109,7 @@ function PromoCodeDetails() {
             ? 'Disable this promo, preventing future claims'
             : 'Restore this promo, allowing it to be claimed',
           onAction: () =>
-            onUpdateMutation.mutate({
-              status: isActive ? 'inactive' : 'active',
-            }),
+            onUpdateMutation.mutate({status: isActive ? 'inactive' : 'active'}),
         },
         {
           key: 'edit-code',
@@ -136,7 +121,11 @@ function PromoCodeDetails() {
                 {...deps}
                 promoCode={promoCode}
                 onSubmit={(newCode: PromoCode) => {
-                  setApiQueryData<PromoCode>(queryClient, [ENDPOINT], newCode);
+                  queryClient.setQueryData(queryOptions.queryKey, previous => ({
+                    ...previous,
+                    headers: previous?.headers ?? {},
+                    json: newCode,
+                  }));
                 }}
               />
             ));
@@ -150,5 +139,3 @@ function PromoCodeDetails() {
     />
   );
 }
-
-export default PromoCodeDetails;

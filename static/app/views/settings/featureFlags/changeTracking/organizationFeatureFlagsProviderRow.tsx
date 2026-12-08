@@ -1,16 +1,15 @@
-import {Fragment} from 'react';
-import styled from '@emotion/styled';
+import {IconSubtract} from '@sentry/icons/subtract';
 
-import Confirm from 'sentry/components/confirm';
-import {Flex} from 'sentry/components/container/flex';
-import {Button} from 'sentry/components/core/button';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import TimeSince from 'sentry/components/timeSince';
-import {Tooltip} from 'sentry/components/tooltip';
-import {IconSubtract} from 'sentry/icons';
+import {Button} from '@sentry/scraps/button';
+import {Confirm} from '@sentry/scraps/confirm';
+import {Table} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {TimeSince} from 'sentry/components/timeSince';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import useUserFromId from 'sentry/utils/useUserFromId';
+import {useUserFromId} from 'sentry/utils/useUserFromId';
 import type {Secret} from 'sentry/views/settings/featureFlags/changeTracking';
 
 export function OrganizationFeatureFlagsProviderRow({
@@ -25,19 +24,27 @@ export function OrganizationFeatureFlagsProviderRow({
   const {isPending: isUserPending, data: user} = useUserFromId({id: secret.createdBy});
 
   return (
-    <Fragment>
-      <div>
+    <Table.Row>
+      <Table.RowCell>
         <div>{secret.provider}</div>
-        <SecretPreview aria-label={t('Secret preview')}>{secret.secret}</SecretPreview>
-      </div>
+        <Text variant="secondary" aria-label={t('Secret preview')}>
+          {secret.secret}
+        </Text>
+      </Table.RowCell>
 
-      <DateTime>
+      <Table.RowCell gap="xs">
         <TimeSince date={secret.createdAt} />
-      </DateTime>
+      </Table.RowCell>
 
-      <Flex align="center">{isUserPending ? <LoadingIndicator mini /> : user?.name}</Flex>
+      <Table.RowCell>
+        {isUserPending ? (
+          <LoadingIndicator mini />
+        ) : (
+          (user?.name ?? t('Deactivated user'))
+        )}
+      </Table.RowCell>
 
-      <Actions>
+      <Table.RowCell justify="end">
         <Tooltip
           title={t(
             'You must be an organization owner, manager or admin to remove a secret.'
@@ -56,34 +63,13 @@ export function OrganizationFeatureFlagsProviderRow({
               size="sm"
               disabled={isRemoving || !removeSecret}
               aria-label={t('Remove secret for %s provider', secret.provider)}
-              icon={
-                isRemoving ? (
-                  <LoadingIndicator mini />
-                ) : (
-                  <IconSubtract isCircled size="xs" />
-                )
-              }
+              icon={isRemoving ? <LoadingIndicator mini /> : <IconSubtract size="xs" />}
             >
               {t('Remove')}
             </Button>
           </Confirm>
         </Tooltip>
-      </Actions>
-    </Fragment>
+      </Table.RowCell>
+    </Table.Row>
   );
 }
-
-const Actions = styled('div')`
-  display: flex;
-  justify-content: flex-end;
-`;
-
-const DateTime = styled('div')`
-  display: flex;
-  align-items: center;
-  gap: ${space(0.5)};
-`;
-
-const SecretPreview = styled('div')`
-  color: ${p => p.theme.subText};
-`;

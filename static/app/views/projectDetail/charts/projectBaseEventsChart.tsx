@@ -1,24 +1,23 @@
-import {Component} from 'react';
-import * as Sentry from '@sentry/react';
+import {useEffect, useEffectEvent} from 'react';
+import {useQuery} from '@tanstack/react-query';
 
-import {fetchTotalCount} from 'sentry/actionCreators/events';
+import {InfoTip} from '@sentry/scraps/info';
+
+import {eventsMetaApiOptions} from 'sentry/actionCreators/events';
 import type {EventsChartProps} from 'sentry/components/charts/eventsChart';
-import EventsChart from 'sentry/components/charts/eventsChart';
+import {EventsChart} from 'sentry/components/charts/eventsChart';
 import {HeaderTitleLegend} from 'sentry/components/charts/styles';
-import {normalizeDateTimeParams} from 'sentry/components/organizations/pageFilters/parse';
-import {isSelectionEqual} from 'sentry/components/organizations/pageFilters/utils';
-import QuestionTooltip from 'sentry/components/questionTooltip';
+import {normalizeDateTimeParams} from 'sentry/components/pageFilters/parse';
 import {t} from 'sentry/locale';
-import type {PageFilters} from 'sentry/types/core';
+import type {PageFilters, PageFilterDatetime} from 'sentry/types/core';
 import {axisLabelFormatter} from 'sentry/utils/discover/charts';
 import {aggregateOutputType} from 'sentry/utils/discover/fields';
 import {DiscoverDatasets} from 'sentry/utils/discover/types';
-import getDynamicText from 'sentry/utils/getDynamicText';
-import withPageFilters from 'sentry/utils/withPageFilters';
+import {getDynamicText} from 'sentry/utils/getDynamicText';
 
 type Props = Omit<
   EventsChartProps,
-  keyof Omit<PageFilters, 'datetime'> | keyof PageFilters['datetime']
+  keyof Omit<PageFilters, 'datetime'> | keyof PageFilterDatetime
 > & {
   onTotalValuesChange: (value: number | null) => void;
   selection: PageFilters;
@@ -27,102 +26,91 @@ type Props = Omit<
   help?: string;
 };
 
-class ProjectBaseEventsChart extends Component<Props> {
-  defaultProps = {
-    dataset: DiscoverDatasets.METRICS_ENHANCED,
-  };
+export function ProjectBaseEventsChart({
+  location,
+  organization,
+  selection,
+  api,
+  yAxis,
+  query,
+  field,
+  title,
+  help,
+  onTotalValuesChange,
+  dataset = DiscoverDatasets.SPANS,
+  ...eventsChartProps
+}: Props) {
+  const {projects, environments, datetime} = selection;
+  const {start, end, period, utc} = datetime;
 
-  componentDidMount() {
-    this.fetchTotalCount();
-  }
-
-  componentDidUpdate(prevProps: Props) {
-    if (!isSelectionEqual(this.props.selection, prevProps.selection)) {
-      this.fetchTotalCount();
-    }
-  }
-
-  async fetchTotalCount() {
-    const {api, organization, selection, onTotalValuesChange, query, dataset} =
-      this.props;
-    const {projects, environments, datetime} = selection;
-
-    try {
-      const totals = await fetchTotalCount(api, organization.slug, {
+  const {data, isError} = useQuery(
+    eventsMetaApiOptions({
+      orgSlug: organization.slug,
+      query: {
         field: [],
         query,
         dataset,
         environment: environments,
-        project: projects.map(proj => String(proj)),
+        project: projects.map(String),
         ...normalizeDateTimeParams(datetime),
-      });
-      onTotalValuesChange(totals);
-    } catch (err) {
-      onTotalValuesChange(null);
-      Sentry.captureException(err);
+      },
+      staleTime: 0,
+    })
+  );
+
+  // Report only when the result changes, not when the parent passes a new callback.
+  const reportTotal = useEffectEvent((total: number | null) => {
+    onTotalValuesChange(total);
+  });
+
+  useEffect(() => {
+    if (isError) {
+      reportTotal(null);
+    } else if (data) {
+      reportTotal(data.count);
     }
-  }
+  }, [data, isError]);
 
-  render() {
-    const {
-      router,
-      organization,
-      selection,
-      api,
-      yAxis,
-      query,
-      field,
-      title,
-      help,
-      dataset,
-      ...eventsChartProps
-    } = this.props;
-    const {projects, environments, datetime} = selection;
-    const {start, end, period, utc} = datetime;
-
-    return getDynamicText({
-      value: (
-        <EventsChart
-          {...eventsChartProps}
-          router={router}
-          organization={organization}
-          showLegend
-          yAxis={yAxis}
-          query={query}
-          api={api}
-          projects={projects}
-          dataset={dataset}
-          environments={environments}
-          start={start}
-          end={end}
-          period={period}
-          utc={utc}
-          field={field}
-          currentSeriesName={t('This Period')}
-          previousSeriesName={t('Previous Period')}
-          disableableSeries={[t('This Period'), t('Previous Period')]}
-          chartHeader={
-            <HeaderTitleLegend>
-              {title}
-              {help && <QuestionTooltip size="sm" position="top" title={help} />}
-            </HeaderTitleLegend>
-          }
-          legendOptions={{right: 10, top: 0}}
-          chartOptions={{
-            grid: {left: '10px', right: '10px', top: '40px', bottom: '0px'},
-            yAxis: {
-              axisLabel: {
-                formatter: (value: number) =>
-                  axisLabelFormatter(value, aggregateOutputType(yAxis)),
-              },
-              scale: true,
+  return getDynamicText({
+    value: (
+      <EventsChart
+        {...eventsChartProps}
+        location={location}
+        organization={organization}
+        showLegend
+        yAxis={yAxis}
+        query={query}
+        api={api}
+        projects={projects}
+        dataset={dataset}
+        environments={environments}
+        start={start}
+        end={end}
+        period={period}
+        utc={utc}
+        field={field}
+        currentSeriesName={t('This Period')}
+        previousSeriesName={t('Previous Period')}
+        disableableSeries={[t('This Period'), t('Previous Period')]}
+        chartHeader={
+          <HeaderTitleLegend>
+            {title}
+            {help && <InfoTip size="sm" position="top" title={help} />}
+          </HeaderTitleLegend>
+        }
+        legendOptions={{right: 10, top: 0}}
+        chartOptions={{
+          grid: {left: '10px', right: '10px', top: '40px', bottom: '0px'},
+          yAxis: {
+            axisLabel: {
+              formatter: (value: number) =>
+                axisLabelFormatter(value, aggregateOutputType(yAxis)),
             },
-          }}
-        />
-      ),
-      fixed: `${title} Chart`,
-    });
-  }
+            scale: true,
+          },
+        }}
+      />
+    ),
+    fixed: `${title} Chart`,
+  });
 }
-
-export default withPageFilters(ProjectBaseEventsChart);

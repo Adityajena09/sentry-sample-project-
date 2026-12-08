@@ -1,15 +1,23 @@
 import {Fragment} from 'react';
+import {useTheme} from '@emotion/react';
 import styled from '@emotion/styled';
 
-import {DateTime} from 'sentry/components/dateTime';
-import Text from 'sentry/components/text';
-import type {TooltipProps} from 'sentry/components/tooltip';
-import {Tooltip} from 'sentry/components/tooltip';
+import {DateTime} from '@sentry/scraps/dateTime';
+import {Flex, Stack} from '@sentry/scraps/layout';
+import {Table, type TableColumnConfig} from '@sentry/scraps/table';
+import {Text} from '@sentry/scraps/text';
+import type {TooltipProps} from '@sentry/scraps/tooltip';
+import {Tooltip} from '@sentry/scraps/tooltip';
+
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import type {ColorOrAlias} from 'sentry/utils/theme';
 
 import type {JobTickData, TickStyle, TimeWindowConfig} from './types';
+
+const COLUMNS: TableColumnConfig[] = [
+  {key: 'status', width: 'max-content'},
+  {key: 'count', width: 'max-content'},
+  {key: 'unit', width: 'max-content'},
+];
 
 interface CheckInTooltipProps<Status extends string> extends Omit<TooltipProps, 'title'> {
   /**
@@ -27,7 +35,7 @@ interface CheckInTooltipProps<Status extends string> extends Omit<TooltipProps, 
   /**
    * Configures the styling of the tooltip labels
    */
-  statusStyle: Record<Status, TickStyle>;
+  statusStyle: TickStyle<Status>;
   timeWindowConfig: TimeWindowConfig;
 }
 
@@ -41,97 +49,80 @@ export function CheckInTooltip<Status extends string>({
   ...props
 }: CheckInTooltipProps<Status>) {
   const {startTs, endTs, stats} = jobTick;
-  const {dateLabelFormat} = timeWindowConfig;
+  const {dateLabelOptions} = timeWindowConfig;
   const representsSingleJob =
     Object.values<number>(stats).reduce((sum, count) => sum + count, 0) === 1;
 
+  const theme = useTheme();
+  const labelColors = statusStyle(theme);
+
   const tooltipTitle = (
-    <Fragment>
-      <TooltipTimeLabel>
-        <DateTime date={startTs * 1000} format={dateLabelFormat} />
+    <Stack gap="md">
+      <Flex justify="center">
+        <DateTime date={startTs * 1000} {...dateLabelOptions} />
         {!representsSingleJob && (
           <Fragment>
             <Text>{'\u2014'}</Text>
-            <DateTime date={endTs * 1000} format={dateLabelFormat} />
+            <DateTime date={endTs * 1000} {...dateLabelOptions} />
           </Fragment>
         )}
-      </TooltipTimeLabel>
-      <StatusCountContainer>
-        <thead>
-          <tr>
-            <td>{t('Status')}</td>
-            <td>{t('Count')}</td>
-            <td>{t('Unit')}</td>
-          </tr>
-        </thead>
-        <tbody>
+      </Flex>
+      <StatusCountTable columns={COLUMNS} customSections density="comfortable">
+        <VisuallyHiddenHead>
+          <Table.Row>
+            <Table.CustomHeaderCell>{t('Status')}</Table.CustomHeaderCell>
+            <Table.CustomHeaderCell>{t('Count')}</Table.CustomHeaderCell>
+            <Table.CustomHeaderCell>{t('Unit')}</Table.CustomHeaderCell>
+          </Table.Row>
+        </VisuallyHiddenHead>
+        <Table.Body>
           {(Object.entries(stats) as Array<[Status, number]>).map(
             ([status, count]) =>
               count > 0 && (
-                <tr key={status}>
-                  <StatusLabel labelColor={statusStyle[status]?.labelColor ?? 'disabled'}>
+                <Table.Row key={status}>
+                  <Table.RowCell
+                    padding="0"
+                    style={{
+                      color:
+                        labelColors[status]?.labelColor ?? theme.tokens.content.disabled,
+                    }}
+                  >
                     {statusLabel[status]}
-                  </StatusLabel>
-                  <StatusCount>{count}</StatusCount>
-                  <StatusUnit>{makeUnit(count)}</StatusUnit>
-                </tr>
+                  </Table.RowCell>
+                  <Table.RowCell padding="0">
+                    <Text tabular trim={false}>
+                      {count}
+                    </Text>
+                  </Table.RowCell>
+                  <Table.RowCell padding="0">
+                    <Text trim={false} variant="muted">
+                      {makeUnit(count)}
+                    </Text>
+                  </Table.RowCell>
+                </Table.Row>
               )
           )}
-        </tbody>
-      </StatusCountContainer>
-    </Fragment>
+        </Table.Body>
+      </StatusCountTable>
+    </Stack>
   );
 
   return (
-    <Tooltip title={tooltipTitle} skipWrapper {...props}>
+    <Tooltip title={tooltipTitle} skipWrapper maxWidth="none" {...props}>
       {children}
     </Tooltip>
   );
 }
 
-const StatusCountContainer = styled('table')`
-  width: 100%;
-  margin: 0;
-  display: grid;
-  grid-template-columns: max-content max-content max-content;
-  gap: ${space(1)};
-
-  /* Visually hide the tooltip headers but keep them for accessability */
-  thead {
-    overflow: hidden;
-    height: 0;
-    gap: 0;
-    td {
-      width: 0;
-    }
-  }
-
-  tbody,
-  thead,
-  tr {
-    display: grid;
-    grid-column: 1 / -1;
-    grid-template-columns: subgrid;
-  }
-
-  td {
-    text-align: left;
-  }
+const StatusCountTable = styled(Table)`
+  background: none;
+  border: 0;
+  border-radius: 0;
+  column-gap: ${p => p.theme.space.md};
+  text-align: left;
+  width: auto;
 `;
 
-const TooltipTimeLabel = styled('div')`
-  display: flex;
-  justify-content: center;
-`;
-
-const StatusLabel = styled('td')<{labelColor: ColorOrAlias}>`
-  color: ${p => p.theme[p.labelColor]};
-`;
-
-const StatusCount = styled('td')`
-  font-variant-numeric: tabular-nums;
-`;
-
-const StatusUnit = styled('td')`
-  color: ${p => p.theme.subText};
+const VisuallyHiddenHead = styled(Table.Head)`
+  ${p => p.theme.visuallyHidden}
 `;

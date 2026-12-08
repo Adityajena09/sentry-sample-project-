@@ -1,30 +1,48 @@
-import type {PlainRoute} from 'sentry/types/legacyReactRouter';
+import type {UIMatch} from 'react-router';
 
-type RouteWithPath = Omit<PlainRoute, 'path'> & Required<Pick<PlainRoute, 'path'>>;
+export function getRoutePattern(match: UIMatch | undefined): string | undefined {
+  const handle = match?.handle;
+  if (handle && typeof handle === 'object' && 'path' in handle) {
+    return typeof handle.path === 'string' ? handle.path : undefined;
+  }
+  return undefined;
+}
+
+function getRegisteredRoutePattern(match: UIMatch): string | undefined {
+  const {handle} = match;
+  if (
+    handle &&
+    typeof handle === 'object' &&
+    'registeredPath' in handle &&
+    typeof handle.registeredPath === 'string'
+  ) {
+    return handle.registeredPath;
+  }
+  return getRoutePattern(match);
+}
 
 /**
- * Creates a route string from an array of `routes` from react-router
- *
- * It will look for the last route path that begins with a `/` and
- * concatenate all of the following routes. Skips any routes without a path
- *
- * @param {Array<{}>} routes An array of route objects from react-router
- * @return String Returns a route path
+ * Builds an unresolved route path from the last absolute pattern and its descendants.
+ * Use the registered path when generating a destination for navigation.
  */
-export default function getRouteStringFromRoutes(routes?: PlainRoute[]): string {
-  if (!Array.isArray(routes)) {
-    return '';
+export function getRouteStringFromRoutes({
+  matches,
+  useRegisteredPath = false,
+}: {
+  matches: UIMatch[];
+  useRegisteredPath?: boolean;
+}): string {
+  const paths = matches
+    .map(useRegisteredPath ? getRegisteredRoutePattern : getRoutePattern)
+    .filter((path): path is string => !!path);
+  const lastAbsolutePathIndex = paths.findLastIndex(path => path.startsWith('/'));
+
+  if (useRegisteredPath) {
+    return `/${paths.slice(Math.max(lastAbsolutePathIndex, 0)).join('/')}`.replace(
+      /\/+/g,
+      '/'
+    );
   }
 
-  const routesWithPaths = routes.filter((route): route is RouteWithPath => !!route.path);
-
-  const lastAbsolutePathIndex = routesWithPaths.findLastIndex(({path}: any) =>
-    path.startsWith('/')
-  );
-
-  return routesWithPaths
-    .slice(lastAbsolutePathIndex)
-    .filter(({path}) => !!path)
-    .map(({path}) => path)
-    .join('');
+  return paths.slice(lastAbsolutePathIndex).join('');
 }

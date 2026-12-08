@@ -1,25 +1,28 @@
 import {Fragment} from 'react';
-import styled from '@emotion/styled';
+import {IconBusiness} from '@sentry/icons/business';
+import {IconCheckmark} from '@sentry/icons/checkmark';
+import {useQuery, useQueryClient} from '@tanstack/react-query';
 
-import {addLoadingMessage, clearIndicators} from 'sentry/actionCreators/indicator';
-import {Button, LinkButton} from 'sentry/components/core/button';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import Panel from 'sentry/components/panels/panel';
-import PanelBody from 'sentry/components/panels/panelBody';
-import PanelHeader from 'sentry/components/panels/panelHeader';
-import {IconBusiness} from 'sentry/icons';
+import {Button, LinkButton} from '@sentry/scraps/button';
+import {Heading} from '@sentry/scraps/text';
+import {toast} from '@sentry/scraps/toast';
+
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {Panel} from 'sentry/components/panels/panel';
+import {PanelBody} from 'sentry/components/panels/panelBody';
+import {PanelHeader} from 'sentry/components/panels/panelHeader';
 import {t} from 'sentry/locale';
+import {apiOptions} from 'sentry/utils/api/apiOptions';
 import {isActiveSuperuser} from 'sentry/utils/isActiveSuperuser';
-import type {ApiQueryKey} from 'sentry/utils/queryClient';
-import {setApiQueryData, useApiQuery, useQueryClient} from 'sentry/utils/queryClient';
-import useApi from 'sentry/utils/useApi';
-import useOrganization from 'sentry/utils/useOrganization';
+import {useApi} from 'sentry/utils/useApi';
+import {useOrganization} from 'sentry/utils/useOrganization';
 
 import {openUpsellModal} from 'getsentry/actionCreators/modal';
 import type {Policy, Subscription} from 'getsentry/types';
-import DataConsentForm from 'getsentry/views/legalAndCompliance/dataConsentForm';
-import {PolicyRow} from 'getsentry/views/legalAndCompliance/policyRow';
+import {DataConsentForm} from 'getsentry/views/legalAndCompliance/dataConsentForm';
+import {PolicyRow, PolicyStatusRow} from 'getsentry/views/legalAndCompliance/policyRow';
+import {StatusIconWithTooltip} from 'getsentry/views/legalAndCompliance/policyStatus';
 import {PanelItemPolicy} from 'getsentry/views/legalAndCompliance/styles';
 
 const KNOWN_POLICIES = new Set([
@@ -37,8 +40,11 @@ interface TermsProps {
   subscription: Subscription;
 }
 
-function makeFetchPoliciesQueryKey(subscription: Subscription): ApiQueryKey {
-  return [`/customers/${subscription.slug}/policies/`];
+function policiesOptions(subscription: Subscription) {
+  return apiOptions.as<Record<string, Policy>>()(
+    '/customers/$organizationIdOrSlug/policies/',
+    {path: {organizationIdOrSlug: subscription.slug}, staleTime: 0}
+  );
 }
 
 export function TermsAndConditions({subscription}: TermsProps) {
@@ -51,9 +57,7 @@ export function TermsAndConditions({subscription}: TermsProps) {
     isPending,
     isError,
     refetch,
-  } = useApiQuery<Record<string, Policy>>(makeFetchPoliciesQueryKey(subscription), {
-    staleTime: 0,
-  });
+  } = useQuery(policiesOptions(subscription));
 
   if (isPending) {
     return (
@@ -77,21 +81,18 @@ export function TermsAndConditions({subscription}: TermsProps) {
     }
 
     // we need to find the first parent
-    addLoadingMessage();
+    toast.loading(t('Saving changes...'));
     const data = await api.requestPromise(`/customers/${subscription.slug}/policies/`, {
       method: 'POST',
-      data: {
-        policy: policy.slug,
-        version: policy.version,
-      },
+      data: {policy: policy.slug, version: policy.version},
     });
 
-    setApiQueryData<Record<string, Policy>>(
-      queryClient,
-      makeFetchPoliciesQueryKey(subscription),
-      oldState => ({...oldState, [data.slug]: data})
-    );
-    clearIndicators();
+    queryClient.setQueryData(policiesOptions(subscription).queryKey, previous => ({
+      ...previous,
+      headers: previous?.headers ?? {},
+      json: {...previous?.json, [data.slug]: data},
+    }));
+    toast.dismiss();
   };
 
   const otherPolicies = Object.values(policies).filter(
@@ -128,12 +129,14 @@ export function TermsAndConditions({subscription}: TermsProps) {
           {!policies.baa && (
             <PanelItemPolicy>
               <div>
-                <PolicyTitle>{t('Business Associate Agreement')}</PolicyTitle>
+                <Heading as="h6" size={{zero: 'lg', xl: 'md'}}>
+                  {t('Business Associate Agreement')}
+                </Heading>
               </div>
               <div>
                 <Button
                   size="sm"
-                  priority="primary"
+                  variant="primary"
                   icon={<IconBusiness />}
                   onClick={() =>
                     openUpsellModal({organization, source: 'legal_and_compliance.baa'})
@@ -161,13 +164,19 @@ export function TermsAndConditions({subscription}: TermsProps) {
         <PanelBody data-test-id="compliance-and-security">
           <PanelItemPolicy>
             <div>
-              <PolicyTitle>{t('Security Overview')}</PolicyTitle>
+              <Heading as="h6" size={{zero: 'lg', xl: 'md'}}>
+                {t('Security Overview')}
+              </Heading>
             </div>
-            <div>
+            <PolicyStatusRow>
+              <StatusIconWithTooltip
+                icon={<IconCheckmark size="sm" variant="success" />}
+                tooltip="Included with all accounts"
+              />
               <LinkButton size="sm" external href="https://sentry.io/security/">
                 {t('Review')}
               </LinkButton>
-            </div>
+            </PolicyStatusRow>
           </PanelItemPolicy>
           {policies.pentest && (
             <PolicyRow
@@ -233,9 +242,3 @@ export function TermsAndConditions({subscription}: TermsProps) {
     </Fragment>
   );
 }
-
-const PolicyTitle = styled('h6')`
-  @media (max-width: ${p => p.theme.breakpoints.small}) {
-    font-size: ${p => p.theme.fontSizeLarge};
-  }
-`;

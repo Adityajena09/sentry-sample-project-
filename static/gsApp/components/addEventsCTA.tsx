@@ -1,36 +1,49 @@
 import {useState} from 'react';
 
-import type {Client} from 'sentry/api';
-import {Button, type ButtonProps} from 'sentry/components/core/button';
-import {t} from 'sentry/locale';
+import {
+  Button,
+  LinkButton,
+  type ButtonProps,
+  type LinkButtonProps,
+} from '@sentry/scraps/button';
+
+import type {DATA_CATEGORY_INFO} from 'sentry/constants';
+import {t, tct} from 'sentry/locale';
 import type {Organization} from 'sentry/types/organization';
-import withApi from 'sentry/utils/withApi';
+import {useApi} from 'sentry/utils/useApi';
 
+import {openOnDemandBudgetEditModal} from 'getsentry/actionCreators/modal';
 import {sendAddEventsRequest, sendUpgradeRequest} from 'getsentry/actionCreators/upsell';
-import StartTrialButton from 'getsentry/components/startTrialButton';
-import {PlanTier, type Subscription} from 'getsentry/types';
-import {getBestActionToIncreaseEventLimits} from 'getsentry/utils/billing';
-import trackGetsentryAnalytics from 'getsentry/utils/trackGetsentryAnalytics';
-import {openOnDemandBudgetEditModal} from 'getsentry/views/onDemandBudgets/editOnDemandButton';
+import {StartTrialButton} from 'getsentry/components/startTrialButton';
+import type {Subscription} from 'getsentry/types';
+import {
+  displayBudgetName,
+  getBestActionToIncreaseEventLimits,
+  type UsageAction,
+} from 'getsentry/utils/billing';
+import {trackGetsentryAnalytics} from 'getsentry/utils/trackGetsentryAnalytics';
 
-export type EventType =
-  | 'error'
-  | 'transaction'
-  | 'attachment'
-  | 'replay'
-  | 'monitorSeat'
-  | 'span'
-  | 'profileDuration'
-  | 'profileDurationUI'
-  | 'uptime';
+/**
+ * Event types for quota CTAs and notifications.
+ * When a new billed category is added, all records keying on EventType
+ * will error to alert the author that they need to be updated.
+ *
+ */
+export type EventType = {
+  [
+    K in keyof typeof DATA_CATEGORY_INFO
+  ]: (typeof DATA_CATEGORY_INFO)[K]['isBilledCategory'] extends true
+    ? (typeof DATA_CATEGORY_INFO)[K]['singular']
+    : never;
+}[keyof typeof DATA_CATEGORY_INFO];
 
 type Props = {
-  api: Client;
   organization: Organization;
   referrer: string;
   source: string;
   subscription: Subscription;
-  buttonProps?: Partial<ButtonProps>;
+  action?: UsageAction;
+  buttonProps?: Partial<ButtonProps | LinkButtonProps>;
   eventTypes?: EventType[];
   handleRequestSent?: () => void;
   notificationType?: 'overage_warning' | 'overage_critical';
@@ -43,11 +56,11 @@ type Props = {
  * If on a free plan and trial avaiable, we render a CTA to start/request trial
  * If free plan but no trial, render CTA to upgrade or request an upgrade
  */
-function AddEventsCTA(props: Props) {
+export function AddEventsCTA(props: Props) {
   const {
     subscription,
     organization,
-    api,
+    action: _action,
     eventTypes,
     notificationType,
     referrer,
@@ -56,6 +69,7 @@ function AddEventsCTA(props: Props) {
     buttonProps,
   } = props;
 
+  const api = useApi();
   const [busy, setBusy] = useState(false);
 
   const wrapRequest = async (promise: Promise<void>) => {
@@ -64,22 +78,19 @@ function AddEventsCTA(props: Props) {
     setBusy(false);
   };
 
-  const action = getBestActionToIncreaseEventLimits(organization, subscription);
-  const commonProps: Partial<ButtonProps> & {
-    'data-test-id'?: string;
-  } = {
-    size: 'xs',
-    priority: 'primary',
-    busy,
-    disabled: busy,
-    'data-test-id': `btn-${action}`,
-    ...buttonProps,
-  };
+  const action =
+    _action ?? getBestActionToIncreaseEventLimits(organization, subscription);
+  const commonProps: Partial<ButtonProps | LinkButtonProps> & {'data-test-id'?: string} =
+    {
+      size: 'xs',
+      variant: 'primary',
+      busy,
+      disabled: busy,
+      'data-test-id': `btn-${action}`,
+      ...buttonProps,
+    };
 
-  const requestArgs = {
-    api,
-    organization,
-  };
+  const requestArgs = {api, organization};
 
   const handleAnalytics = () => {
     trackGetsentryAnalytics('add_event_cta.clicked_cta', {
@@ -98,25 +109,22 @@ function AddEventsCTA(props: Props) {
     }, 0);
   };
 
-  const checkoutUrl = `/settings/${organization.slug}/billing/checkout/?referrer=${referrer}`;
+  const checkoutUrl = `/checkout/${organization.slug}/?referrer=${referrer}`;
   const subscriptionUrl = `/settings/${organization.slug}/billing/overview/`;
-
-  // Make an exception for when only crons has an overage to change the language to be more fitting
-  const strictlyCronsOverage =
-    eventTypes?.length === 1 && eventTypes[0] === 'monitorSeat';
 
   switch (action) {
     case 'add_events':
       return (
-        <Button to={subscriptionUrl} onClick={() => manageOnDemand()} {...commonProps}>
-          {subscription.planTier === PlanTier.AM3
-            ? subscription?.onDemandBudgets?.enabled
-              ? t('Increase Pay-as-you-go')
-              : t('Setup Pay-as-you-go')
-            : strictlyCronsOverage
-              ? t('Update Plan')
-              : t('Increase Reserved Limits')}
-        </Button>
+        <LinkButton
+          to={subscriptionUrl}
+          onClick={() => manageOnDemand()}
+          {...(commonProps as LinkButtonProps)}
+        >
+          {tct('[action] [budgetTerm]', {
+            action: subscription.onDemandBudgets?.enabled ? 'Increase' : 'Setup',
+            budgetTerm: displayBudgetName(subscription.planDetails, {title: true}),
+          })}
+        </LinkButton>
       );
     case 'request_add_events':
       return (
@@ -124,15 +132,11 @@ function AddEventsCTA(props: Props) {
           onClick={async () => {
             handleAnalytics();
             await wrapRequest(
-              sendAddEventsRequest({
-                eventTypes,
-                notificationType,
-                ...requestArgs,
-              })
+              sendAddEventsRequest({eventTypes, notificationType, ...requestArgs})
             );
             handleRequestSent?.();
           }}
-          {...commonProps}
+          {...(commonProps as ButtonProps)}
         >
           {t('Request Additional Quota')}
         </Button>
@@ -151,7 +155,7 @@ function AddEventsCTA(props: Props) {
             setBusy(true);
             handleAnalytics();
           }}
-          {...commonProps}
+          {...(commonProps as LinkButtonProps)}
         >
           {t('Start Trial')}
         </StartTrialButton>
@@ -164,7 +168,7 @@ function AddEventsCTA(props: Props) {
             await wrapRequest(sendUpgradeRequest(requestArgs));
             handleRequestSent?.();
           }}
-          {...commonProps}
+          {...(commonProps as ButtonProps)}
         >
           {t('Request Upgrade')}
         </Button>
@@ -172,11 +176,13 @@ function AddEventsCTA(props: Props) {
     case 'send_to_checkout':
     default:
       return (
-        <Button to={checkoutUrl} onClick={() => handleAnalytics()} {...commonProps}>
+        <LinkButton
+          to={checkoutUrl}
+          onClick={handleAnalytics}
+          {...(commonProps as LinkButtonProps)}
+        >
           {t('Upgrade Plan')}
-        </Button>
+        </LinkButton>
       );
   }
 }
-
-export default withApi(AddEventsCTA);

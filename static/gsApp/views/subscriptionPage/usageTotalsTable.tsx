@@ -1,29 +1,43 @@
-import {Fragment, useState} from 'react';
-import {css} from '@emotion/react';
+import {Fragment} from 'react';
+import {css, useTheme} from '@emotion/react';
 import styled from '@emotion/styled';
-import capitalize from 'lodash/capitalize';
 
-import {Button} from 'sentry/components/core/button';
-import QuestionTooltip from 'sentry/components/questionTooltip';
-import TextOverflow from 'sentry/components/textOverflow';
-import type {Tooltip} from 'sentry/components/tooltip';
-import {IconStack} from 'sentry/icons';
+import {InfoTip} from '@sentry/scraps/info';
+import {Flex, Stack} from '@sentry/scraps/layout';
+import {Heading, Text} from '@sentry/scraps/text';
+import type {TooltipProps} from '@sentry/scraps/tooltip';
+
+import {TextOverflow} from 'sentry/components/textOverflow';
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
+import type {DataCategory} from 'sentry/types/core';
+import {toTitleCase} from 'sentry/utils/string/toTitleCase';
 
-import type {BillingStatTotal, Subscription} from 'getsentry/types';
-import {formatUsageWithUnits} from 'getsentry/utils/billing';
+import type {
+  BilledDataCategoryInfo,
+  BillingStatTotal,
+  Subscription,
+} from 'getsentry/types';
 import {
+  displayPercentage,
+  formatUsageWithUnits,
+  getPercentage,
+} from 'getsentry/utils/billing';
+import {
+  getCategoryInfoFromPlural,
   getPlanCategoryName,
   isContinuousProfiling,
-  SINGULAR_DATA_CATEGORY,
 } from 'getsentry/utils/dataCategory';
-import titleCase from 'getsentry/utils/titleCase';
 import {StripedTable} from 'getsentry/views/subscriptionPage/styles';
-import {displayPercentage} from 'getsentry/views/subscriptionPage/usageTotals';
+
+const OUTCOMES_SHOWN = [
+  'accepted',
+  'droppedOverQuota',
+  'droppedSpikeProtection',
+  'droppedOther',
+];
 
 type RowProps = {
-  category: string;
+  category: DataCategory;
   /**
    * Name of outcome reason (e.g. Over Quota, Spike Protection, etc.)
    */
@@ -34,9 +48,13 @@ type RowProps = {
   quantity: number;
   totals: BillingStatTotal;
   /**
-   * Button to expand outcome section
+   * Legend color for the bar
    */
-  expandButton?: React.ReactNode;
+  barColor?: string;
+  /**
+   * Whether the name should be bold
+   */
+  bold?: boolean;
   /**
    * If the row should be indented
    */
@@ -44,7 +62,7 @@ type RowProps = {
   /**
    * Adds an info tooltip to `name`
    */
-  tooltipTitle?: React.ComponentProps<typeof Tooltip>['title'];
+  tooltipTitle?: TooltipProps['title'];
 };
 
 function OutcomeRow({
@@ -53,32 +71,32 @@ function OutcomeRow({
   category,
   totals,
   tooltipTitle,
-  expandButton,
   indent,
+  barColor,
+  bold,
 }: RowProps) {
   const amount = Math.max(quantity, 0);
   const totalUsage = totals.accepted + totals.dropped;
 
+  const TextWrapper = tooltipTitle ? TextWithQuestionTooltip : Fragment;
+
   return (
     <tr>
-      {tooltipTitle ? (
-        <td>
-          <OutcomeType indent={indent}>
-            <TextWithQuestionTooltip>
-              {expandButton}
-              {name}
-              <QuestionTooltip size="xs" position="top" title={tooltipTitle} />
-            </TextWithQuestionTooltip>
+      <td aria-label={name}>
+        <Flex
+          gap="xs"
+          align="center"
+          paddingLeft={barColor && indent ? '3xl' : undefined}
+        >
+          {barColor && <OutcomeLegend color={barColor} />}
+          <OutcomeType indent={!barColor && indent}>
+            <TextWrapper>
+              <Text bold={bold}>{name}</Text>
+            </TextWrapper>
+            {tooltipTitle && <InfoTip size="xs" position="top" title={tooltipTitle} />}
           </OutcomeType>
-        </td>
-      ) : (
-        <td>
-          <OutcomeType indent={indent}>
-            {expandButton}
-            {name}
-          </OutcomeType>
-        </td>
-      )}
+        </Flex>
+      </td>
       <td>
         <TextOverflow>
           {formatUsageWithUnits(amount, category, {useUnitScaling: true})}
@@ -92,107 +110,221 @@ function OutcomeRow({
 }
 
 type OutcomeSectionProps = {
-  category: string;
+  category: DataCategory;
   children: React.ReactNode;
   name: string;
   quantity: number;
   totals: BillingStatTotal;
-  expanded?: boolean;
   isEventBreakdown?: boolean;
 };
-
-type State = {expanded: boolean};
 
 function OutcomeSection({
   name,
   quantity,
-  isEventBreakdown,
   category,
   totals,
   children,
 }: OutcomeSectionProps) {
-  const [state, setState] = useState<State>({expanded: !isEventBreakdown});
-
-  const expandButton = (
-    <StyledButton
-      data-test-id="expand-dropped-totals"
-      size="zero"
-      onClick={() => setState({expanded: !state.expanded})}
-      icon={<IconStack size="xs" direction={state.expanded ? 'up' : 'down'} />}
-      aria-label={t('Expand dropped totals')}
-    />
-  );
   return (
     <Fragment>
       <OutcomeRow
         name={name}
         quantity={quantity}
-        expandButton={expandButton}
         category={category}
         totals={totals}
+        bold
       />
-      {state.expanded && children}
+      {children}
     </Fragment>
   );
 }
 
+function IngestionBar({
+  totals,
+  totalIngested,
+  outcomeToBarColor,
+  outcomesShown,
+}: {
+  outcomeToBarColor: Record<(typeof OUTCOMES_SHOWN)[number], string>;
+  outcomesShown: string[];
+  totalIngested: number;
+  totals: BillingStatTotal;
+}) {
+  const displayTotals = Object.entries(totals).filter(
+    ([outcome, total]) => outcomesShown.includes(outcome) && total > 0
+  );
+
+  return (
+    <Flex width="100%" justify="end">
+      {totalIngested > 0 ? (
+        displayTotals.map(([outcome, total], index) => {
+          const fillPercentage = getPercentage(total, totalIngested);
+          const isFirstBar = index === 0;
+          const isLastBar = index === Object.entries(displayTotals).length - 1;
+          const barColor = outcomeToBarColor[outcome];
+
+          return (
+            <Bar
+              fillPercentage={fillPercentage}
+              hasLeftBorderRadius={isFirstBar}
+              hasRightBorderRadius={isLastBar}
+              barColor={barColor}
+              key={outcome}
+              data-test-id={`ingestion-bar-${outcome}`}
+            />
+          );
+        })
+      ) : (
+        <Bar fillPercentage={100} hasLeftBorderRadius hasRightBorderRadius />
+      )}
+    </Flex>
+  );
+}
+
+function IngestionSummary({
+  category,
+  totals,
+  outcomeToBarColor,
+  outcomesShown,
+}: {
+  category: DataCategory;
+  outcomeToBarColor: Record<(typeof OUTCOMES_SHOWN)[number], string>;
+  outcomesShown: string[];
+  totals: BillingStatTotal;
+}) {
+  const totalIngested = Object.entries(totals)
+    .filter(([key]) => outcomesShown.includes(key))
+    .reduce((acc, [_, value]) => acc + value, 0);
+
+  return (
+    <Stack gap="md">
+      <Heading as="h4">{t('Total ingested')}</Heading>
+      <Flex justify="between" align="center" gap="lg">
+        <Text wrap="nowrap">
+          {formatUsageWithUnits(totalIngested, category, {
+            useUnitScaling: true,
+            isAbbreviated: true,
+          })}
+        </Text>
+
+        <IngestionBar
+          totals={totals}
+          totalIngested={totalIngested}
+          outcomeToBarColor={outcomeToBarColor}
+          outcomesShown={outcomesShown}
+        />
+      </Flex>
+    </Stack>
+  );
+}
+
 type Props = {
-  category: string;
+  category: DataCategory;
   subscription: Subscription;
   totals: BillingStatTotal;
   isEventBreakdown?: boolean;
 };
 
-function UsageTotalsTable({category, isEventBreakdown, totals, subscription}: Props) {
-  function OutcomeTable({children}: {children: React.ReactNode}) {
-    const categoryName = isEventBreakdown
-      ? titleCase(category)
-      : titleCase(
-          getPlanCategoryName({
-            plan: subscription.planDetails,
-            category,
-            hadCustomDynamicSampling: subscription.hadCustomDynamicSampling,
-          })
-        );
+function OutcomeTable({
+  children,
+  category,
+  categoryInfo,
+  isEventBreakdown,
+  subscription,
+}: {categoryInfo: BilledDataCategoryInfo | null; children: React.ReactNode} & Pick<
+  Props,
+  'category' | 'isEventBreakdown' | 'subscription'
+>) {
+  const categoryName = isEventBreakdown
+    ? toTitleCase(category, {allowInnerUpperCase: true})
+    : getPlanCategoryName({
+        plan: subscription.planDetails,
+        category,
+        hadCustomDynamicSampling: subscription.hadCustomDynamicSampling,
+        title: true,
+      });
 
-    return (
-      <StyledTable>
-        <thead>
-          <tr>
-            <th>
+  const testId = isEventBreakdown
+    ? `event-table-${category}`
+    : `category-table-${category}`;
+
+  return (
+    <StyledTable data-test-id={testId}>
+      <thead>
+        <tr>
+          <th>
+            {isEventBreakdown && (
               <TextOverflow>
                 {isEventBreakdown
                   ? tct('[singularName] Events', {
-                      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
-                      singularName: capitalize(SINGULAR_DATA_CATEGORY[category]),
+                      singularName: toTitleCase(categoryInfo?.displayName ?? category, {
+                        allowInnerUpperCase: true,
+                      }),
                     })
                   : categoryName}
               </TextOverflow>
-            </th>
-            <th>
-              <TextOverflow>{t('Quantity')}</TextOverflow>
-            </th>
-            <th>
-              <TextOverflow>{tct('% of [categoryName]', {categoryName})}</TextOverflow>
-            </th>
-          </tr>
-        </thead>
-        <tbody>{children}</tbody>
-      </StyledTable>
-    );
-  }
+            )}
+          </th>
+          <th>
+            <TextOverflow>{t('Quantity')}</TextOverflow>
+          </th>
+          <th>
+            <TextOverflow>{tct('% of [categoryName]', {categoryName})}</TextOverflow>
+          </th>
+        </tr>
+      </thead>
+      <tbody>{children}</tbody>
+    </StyledTable>
+  );
+}
+
+export function UsageTotalsTable({
+  category,
+  isEventBreakdown,
+  totals,
+  subscription,
+}: Props) {
+  const categoryInfo = getCategoryInfoFromPlural(category);
+  const theme = useTheme();
+  const colorPalette = theme.chart.getColorPalette(6);
+  const outcomeToBarColor = {
+    accepted: colorPalette[0],
+    droppedOverQuota: colorPalette[3],
+    droppedSpikeProtection: colorPalette[4],
+    droppedOther: colorPalette[5],
+  };
+
   const totalDropped = isContinuousProfiling(category)
     ? t('Total Dropped (estimated)')
     : t('Total Dropped');
 
+  const hasSpikeProtection = categoryInfo?.hasSpikeProtection ?? false;
+  // the bar and the rows below it must agree on which outcomes exist for this category
+  const outcomesShown = hasSpikeProtection
+    ? OUTCOMES_SHOWN
+    : OUTCOMES_SHOWN.filter(outcome => outcome !== 'droppedSpikeProtection');
+
   return (
-    <UsageTableWrapper>
-      <OutcomeTable>
+    <Stack gap="md" padding="md">
+      <IngestionSummary
+        category={category}
+        totals={totals}
+        outcomeToBarColor={outcomeToBarColor}
+        outcomesShown={outcomesShown}
+      />
+
+      <OutcomeTable
+        category={category}
+        isEventBreakdown={isEventBreakdown}
+        subscription={subscription}
+        categoryInfo={categoryInfo}
+      >
         <OutcomeRow
           name={t('Accepted')}
           quantity={totals.accepted}
           category={category}
           totals={totals}
+          barColor={outcomeToBarColor.accepted}
         />
         <OutcomeSection
           isEventBreakdown={isEventBreakdown}
@@ -207,14 +339,18 @@ function UsageTotalsTable({category, isEventBreakdown, totals, subscription}: Pr
             quantity={totals.droppedOverQuota}
             category={category}
             totals={totals}
+            barColor={outcomeToBarColor.droppedOverQuota}
           />
-          <OutcomeRow
-            indent
-            name={t('Spike Protection')}
-            quantity={totals.droppedSpikeProtection}
-            category={category}
-            totals={totals}
-          />
+          {hasSpikeProtection && (
+            <OutcomeRow
+              indent
+              name={t('Spike Protection')}
+              quantity={totals.droppedSpikeProtection}
+              category={category}
+              totals={totals}
+              barColor={outcomeToBarColor.droppedSpikeProtection}
+            />
+          )}
           <OutcomeRow
             indent
             name={t('Other')}
@@ -224,20 +360,13 @@ function UsageTotalsTable({category, isEventBreakdown, totals, subscription}: Pr
             tooltipTitle={t(
               'The dropped other category is for all uncategorized dropped events. This is commonly due to user configured rate limits.'
             )}
+            barColor={outcomeToBarColor.droppedOther}
           />
         </OutcomeSection>
       </OutcomeTable>
-    </UsageTableWrapper>
+    </Stack>
   );
 }
-
-export default UsageTotalsTable;
-
-const StyledButton = styled(Button)`
-  border-radius: 20px;
-  padding: ${space(0.25)} ${space(1)};
-  margin-right: ${space(1)};
-`;
 
 const OutcomeType = styled(TextOverflow)<{indent?: boolean}>`
   display: grid;
@@ -248,29 +377,23 @@ const OutcomeType = styled(TextOverflow)<{indent?: boolean}>`
     p.indent &&
     css`
       padding-left: 38px;
-    `};
+    `}
 `;
 
 const TextWithQuestionTooltip = styled('div')`
   display: grid;
   grid-template-columns: max-content min-content;
   align-items: center;
-  gap: ${space(1)};
-`;
-
-const UsageTableWrapper = styled('div')`
-  display: grid;
-  grid-auto-flow: row;
-  gap: ${space(3)};
-  padding: ${space(1)} 0;
+  gap: ${p => p.theme.space.md};
 `;
 
 const StyledTable = styled(StripedTable)`
+  width: unset;
   table-layout: fixed;
 
   th,
   td {
-    padding: ${space(1)};
+    padding: ${p => p.theme.space.md};
     text-align: right;
   }
   th:first-child,
@@ -280,4 +403,27 @@ const StyledTable = styled(StripedTable)`
   th:first-child {
     padding-left: 0;
   }
+`;
+
+const Bar = styled('div')<{
+  fillPercentage: number;
+  barColor?: string;
+  hasLeftBorderRadius?: boolean;
+  hasRightBorderRadius?: boolean;
+}>`
+  display: block;
+  width: ${p => `${p.fillPercentage}%`};
+  height: 7px;
+  background: ${p => p.barColor ?? p.theme.colors.gray200};
+  border-top-left-radius: ${p => (p.hasLeftBorderRadius ? p.theme.radius.md : 0)};
+  border-bottom-left-radius: ${p => (p.hasLeftBorderRadius ? p.theme.radius.md : 0)};
+  border-top-right-radius: ${p => (p.hasRightBorderRadius ? p.theme.radius.md : 0)};
+  border-bottom-right-radius: ${p => (p.hasRightBorderRadius ? p.theme.radius.md : 0)};
+`;
+
+const OutcomeLegend = styled('div')<{color: string}>`
+  border-radius: 50%;
+  background-color: ${p => p.color};
+  width: 7px;
+  height: 7px;
 `;

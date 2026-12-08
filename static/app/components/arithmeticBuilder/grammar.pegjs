@@ -5,16 +5,44 @@
 tokens = token*
 
 token
-  = spaces token:(paren / op / func / free_text) spaces {
+  = spaces token:(paren / reference / literal / op / func / free_text) spaces {
     return token;
   }
 
-func
-  = func:name "(" spaces attr:attr spaces ")" {
-    return tc.tokenFunction(func, attr, location());
+// Matched ahead of literals so a reference named `4t` reads as a reference rather
+// than the number 4. Only names in the reference set match, anything else falls
+// through to the rules below.
+reference
+  = val:$([A-Za-z0-9_.]+) &{ return tc.isReference(val); } {
+    return tc.tokenReference(val, location());
   }
 
-attr = typed_attr / untyped_attr
+func
+  = func:name "(" args:args spaces ")" {
+    return tc.tokenFunction(func, args, location());
+  }
+
+args = arg_list / no_arg
+
+no_arg
+  = spaces {
+    return [];
+  }
+
+arg_list
+  = head:yes_arg tail:("," @yes_arg)* { return [head, ...tail]; }
+
+yes_arg
+  = spaces arg:arg spaces { return arg }
+
+arg = attr
+
+attr = typed_attr / backtick_attr / untyped_attr
+
+backtick_attr
+  = "`" [^`]* "`" {
+    return tc.tokenAttribute(text(), undefined, location());
+  }
 
 typed_attr
   = "tags[" name:name "," spaces type:type_name "]" {
@@ -56,6 +84,11 @@ name
 type_name
   = [a-z]+ {
     return text();
+  }
+
+literal
+  = [+-]?[0-9]+ ("." [0-9]*)? {
+    return tc.tokenLiteral(text(), location());
   }
 
 op = plus / minus / multiply / divide

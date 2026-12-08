@@ -1,10 +1,9 @@
-import styled from '@emotion/styled';
+import {IconClock} from '@sentry/icons/clock';
 
-import TimeSince from 'sentry/components/timeSince';
-import {IconClock} from 'sentry/icons';
+import {Container, Flex} from '@sentry/scraps/layout';
+
+import {TimeSince} from 'sentry/components/timeSince';
 import {t} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
-import getDynamicText from 'sentry/utils/getDynamicText';
 
 /**
  * Used in new inbox
@@ -12,59 +11,42 @@ import getDynamicText from 'sentry/utils/getDynamicText';
  * a clock icon.
  */
 
-type Props = {
-  firstSeen: string;
-  lastSeen: string;
-};
+type Props = {firstSeen: string; lastSeen: string};
 
-function TimesTag({lastSeen, firstSeen}: Props) {
+export function TimesTag({lastSeen, firstSeen}: Props) {
   return (
-    <Wrapper>
-      <StyledIconClock size="xs" color="gray300" />
-      {lastSeen &&
-        getDynamicText({
-          value: (
-            <TimeSince
-              tooltipPrefix={t('Last Seen')}
-              date={lastSeen}
-              suffix={t('ago')}
-              unitStyle="short"
-            />
-          ),
-          fixed: '10s ago',
-        })}
-      {firstSeen && lastSeen && (
-        <Separator className="hidden-xs hidden-sm">&nbsp;|&nbsp;</Separator>
-      )}
-      {firstSeen &&
-        getDynamicText({
-          value: (
+    <Flex align="center" gap="xs">
+      <IconClock size="xs" variant="muted" />
+      <Flex align="center" gap="sm">
+        {lastSeen && (
+          <TimeSince
+            tooltipPrefix={t('Last Seen')}
+            date={lastSeen}
+            suffix={t('ago')}
+            unitStyle="short"
+          />
+        )}
+        {firstSeen && (
+          <Flex
+            as="span"
+            align="center"
+            gap="sm"
+            // Hide by viewport width; a container query would change where first seen appears.
+            // oxlint-disable-next-line @sentry/scraps/prefer-container-responsive-props
+            display={{zero: 'none', 'screen:md': 'flex'}}
+          >
+            {lastSeen && (
+              <Container as="span" height="10px" borderLeftColor="secondary" />
+            )}
             <TimeSince
               tooltipPrefix={t('First Seen')}
               date={firstSeen}
               suffix={t('old')}
-              className="hidden-xs hidden-sm"
               unitStyle="short"
             />
-          ),
-          fixed: '10s old',
-        })}
-    </Wrapper>
+          </Flex>
+        )}
+      </Flex>
+    </Flex>
   );
 }
-
-const Wrapper = styled('div')`
-  display: flex;
-  align-items: center;
-  font-size: ${p => p.theme.fontSizeSmall};
-`;
-
-const Separator = styled('span')`
-  color: ${p => p.theme.subText};
-`;
-
-const StyledIconClock = styled(IconClock)`
-  margin-right: ${space(0.5)};
-`;
-
-export default TimesTag;

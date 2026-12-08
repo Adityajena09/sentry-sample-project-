@@ -1,6 +1,6 @@
 """
-Span buffer is a consumer that takes individual spans from snuba-spans (soon
-ingest-spans, anyway, from Relay) and assembles them to segments of this form:
+Span buffer is a consumer that takes individual spans from Relay, in the `ingest-spans` topic,
+and assembles them to segments of this form:
 
     {"spans": <span1>,<span2>,<span3>}
 
@@ -25,23 +25,36 @@ We simplify this set of conditions for the span buffer:
 * Relay writes is_segment based on some other attributes for us, so that we don't have to look at N span-local attributes. This simplifies condition 2.
 * The span buffer is sharded by project. Therefore, condition 4 is handled by the code for condition 3, although with some delay.
 
-Segments are flushed out to `buffered-spans` topic under two conditions:
+Segments are flushed out to the `process_segment` task under two conditions:
 
-* If the segment has a root span, it is flushed out after `span_buffer_root_timeout` seconds of inactivity.
-* Otherwise, it is flushed out after `span_buffer_timeout` seconds of inactivity.
+* If the segment has a root span, it is flushed out after `spans.buffer.root-timeout` seconds of inactivity.
+* Otherwise, it is flushed out after `spans.buffer.timeout` seconds of inactivity.
 
 Now how does that look like in Redis? For each incoming span, we:
 
-1. Try to figure out what the name of the respective span buffer is (`set_key` in `add-buffer.lua`)
-  a. We look up any "redirects" from the span buffer's parent_span_id (hashmap at "span-buf:sr:{project_id:trace_id}") to another key.
-  b. Otherwise we use "span-buf:s:{project_id:trace_id}:span_id"
-2. Rename any span buffers keyed under the span's own span ID to `set_key`, merging their contents.
-3. Add the ingested span's payload to the set under `set_key`.
-4. To a "global queue", we write the set's key, sorted by timeout.
+1. Store the span payload in a payload key. Each subsegment gets its own key,
+   distributed across Redis cluster nodes. The key uses a unique salt per subsegment
+   so that, if the parent segment is over the byte limit, the subsegment can be
+   detached into its own segment without merging or copying any data.
+   Key: `span-buf:s:{project_id:trace_id:salt}:salt`
+2. The Lua script (add-buffer.lua) receives the span IDs and:
+   a. Follows redirects from parent_span_id (hashmap at
+      "span-buf:ssr:{project_id:trace_id}") to find the segment root.
+   b. Updates the redirect table so future spans can find the segment root.
+   c. Merges member-keys indexes and counters (ingested count, byte count)
+      from span IDs that were previously separate segment roots into the
+      current segment root.
+   d. If the segment exceeds max_segment_bytes, detaches the subsegment
+      into its own segment keyed by the salt.
+   e. If the target segment is currently locked by a flusher, detaches the
+      subsegment into its own segment so new spans are not written into data
+      that is being produced and cleaned up.
+3. To a "global queue", we write the segment key, sorted by timeout.
 
-Eventually, flushing cronjob looks at that global queue, and removes all timed
-out keys from it. Then fetches the sets associated with those keys, and deletes
-the sets.
+Eventually, flusher subprocesses read timed-out segment keys from the queue,
+acquire a per-segment flush lock when configured, fetch the payload keys for
+each segment via the member-keys index, load their data, and produce the
+segment.
 
 This happens in two steps: Get the to-be-flushed segments in `flush_segments`,
 then the consumer produces them, then they are deleted from Redis
@@ -53,301 +66,571 @@ partitions. This means that extra care needs to be taken when recreating topics
 or using spillover topics, especially when their new partition count is lower
 than the original topic.
 
+Segment size enforcement:
+
+Segments can grow unboundedly as spans arrive. To prevent oversized segments from
+consuming excessive memory during flush, the buffer enforces a maximum byte limit
+per segment (controlled by `spans.buffer.max-segment-bytes`).
+
+Each subsegment is assigned a unique salt. The Lua script tracks cumulative
+ingested bytes per segment via `span-buf:ibc` keys. If adding a subsegment would
+push the segment over the byte limit, or if the target segment is being flushed,
+the script detaches the subsegment into a new segment keyed by the salt instead of
+merging it into the parent. The detached segment is independently tracked and flushed.
+
+During flush, segments that exceed `max-segment-bytes` are chunked into multiple
+Kafka messages to stay within downstream size limits.
+
 Glossary for types of keys:
 
-    * span-buf:s:* -- the actual set keys, containing span payloads. Each key contains all data for a segment. The most memory-intensive kind of key.
+    * span-buf:s:{project_id:trace_id:salt}:salt -- payload keys containing span payloads, distributed across cluster nodes.
+    * span-buf:mk:{project_id:trace_id}:root_span_id -- member-keys index, tracks which payload keys belong to a segment.
     * span-buf:q:* -- the priority queue, used to determine which segments are ready to be flushed.
-    * span-buf:hrs:* -- simple bool key to flag a segment as "has root span" (HRS)
-    * span-buf:sr:* -- redirect mappings so that each incoming span ID can be mapped to the right span-buf:s: set.
+    * span-buf:ssr:{project_id:trace_id} -- redirect mappings so that each incoming span ID can be mapped to the right segment.
+    * span-buf:hrs:<segment_key> -- flags a segment as "has root span" (HRS).
+    * span-buf:ic:<segment_key> -- ingested count, total spans originally ingested for a segment.
+    * span-buf:ibc:<segment_key> -- ingested byte count, total bytes originally ingested for a segment.
+    * span-buf:fl:<segment_key> -- a per-segment lock (with TTL) to prevent the same segment from being flushed multiple times concurrently.
+    <segment_key> -- an internal identifier, see `spans.segment_key` module.
+    <salt> -- a unique identifier for a subsegment, determined by hashing all span IDs in the subsegment.
 """
 
 from __future__ import annotations
 
 import itertools
-from collections.abc import Sequence
-from typing import Any, NamedTuple
+import logging
+import math
+from collections import defaultdict
+from collections.abc import Generator, Sequence
+from hashlib import blake2b
+from typing import Any, cast
 
-import rapidjson
+import orjson
+import zstandard
 from django.conf import settings
+from django.utils.functional import cached_property
+from sentry_kafka_schemas.schema_types.ingest_spans_v1 import SpanEvent
 from sentry_redis_tools.clients import RedisCluster, StrictRedis
 
+from sentry import options
+from sentry.constants import DataCategory
+from sentry.models.project import Project
+from sentry.processing.backpressure.memory import ServiceMemory, iter_cluster_memory_usage
+from sentry.spans.buffer_logger import (
+    BufferLogger,
+    FlusherLogger,
+    FlushSegmentLog,
+    InsertSpansMetrics,
+    SubsegmentDebugLog,
+)
+from sentry.spans.buffer_store import SpansBufferStore
+from sentry.spans.buffer_store import add_buffer_script as add_buffer_script
+from sentry.spans.buffer_types import (
+    FlushedSegment,
+    InsertedSubsegment,
+    LoadedSegment,
+    OutputSpan,
+    Span,
+    Subsegment,
+)
+from sentry.spans.consumers.process_segments.types import attribute_value
+from sentry.spans.debug_trace_logger import DebugTraceLogger
+from sentry.spans.segment_key import (
+    SegmentKey,
+    parse_segment_key,
+    segment_key_to_span_id,
+)
 from sentry.utils import metrics, redis
+from sentry.utils.outcomes import Outcome, track_outcome
 
-# This SegmentId is an internal identifier used by the redis buffer that is
-# also directly used as raw redis key. the format is
-# "span-buf:s:{project_id:trace_id}:span_id", and the type is bytes because our redis
-# client is bytes.
-#
-# The segment ID in the Kafka protocol is actually only the span ID.
-SegmentId = bytes
-
-
-def _segment_to_span_id(segment_id: SegmentId) -> bytes:
-    return parse_segment_id(segment_id)[2]
-
-
-def parse_segment_id(segment_id: SegmentId) -> tuple[bytes, bytes, bytes]:
-    segment_id_parts = segment_id.split(b":")
-    project_id = segment_id_parts[2][1:]
-    trace_id = segment_id_parts[3][:-1]
-    span_id = segment_id_parts[4]
-
-    return project_id, trace_id, span_id
+logger = logging.getLogger(__name__)
 
 
 def get_redis_client() -> RedisCluster[bytes] | StrictRedis[bytes]:
     return redis.redis_clusters.get_binary(settings.SENTRY_SPAN_BUFFER_CLUSTER)
 
 
-add_buffer_script = redis.load_redis_script("spans/add-buffer.lua")
-
-
-# NamedTuples are faster to construct than dataclasses
-class Span(NamedTuple):
-    trace_id: str
-    span_id: str
-    parent_span_id: str | None
-    project_id: int
-    payload: bytes
-    is_segment_span: bool = False
-
-
-class OutputSpan(NamedTuple):
-    payload: dict[str, Any]
+def _compute_salt(spans: Sequence[Span]) -> str:
+    return blake2b(
+        b"".join(s.span_id.encode("ascii") for s in spans),
+        digest_size=16,
+    ).hexdigest()
 
 
 class SpansBuffer:
-    def __init__(
-        self,
-        assigned_shards: list[int],
-        span_buffer_timeout_secs: int = 60,
-        span_buffer_root_timeout_secs: int = 10,
-        redis_ttl: int = 3600,
-    ):
-        self.client: RedisCluster[bytes] | StrictRedis[bytes] = get_redis_client()
+    def __init__(self, assigned_shards: list[int], slice_id: int | None = None):
         self.assigned_shards = list(assigned_shards)
-        self.span_buffer_timeout_secs = span_buffer_timeout_secs
-        self.span_buffer_root_timeout_secs = span_buffer_root_timeout_secs
-        self.redis_ttl = redis_ttl
+        self.slice_id = slice_id
+        self.any_shard_at_limit = False
+        self._zstd_decompressor = zstandard.ZstdDecompressor()
+        self._buffer_logger = BufferLogger()
+        self._flusher_logger = FlusherLogger()
+        self._debug_trace_logger: DebugTraceLogger | None = None
+
+    @cached_property
+    def client(self) -> RedisCluster[bytes] | StrictRedis[bytes]:
+        return get_redis_client()
+
+    @cached_property
+    def store(self) -> SpansBufferStore:
+        return SpansBufferStore(self.client, self.assigned_shards, self.slice_id)
 
     # make it pickleable
-    def __reduce__(self):
-        return (
-            SpansBuffer,
-            (
-                self.assigned_shards,
-                self.span_buffer_timeout_secs,
-                self.span_buffer_root_timeout_secs,
-                self.redis_ttl,
-            ),
-        )
+    def __reduce__(self) -> tuple[type[SpansBuffer], tuple[list[int], int | None]]:
+        return (SpansBuffer, (self.assigned_shards, self.slice_id))
 
-    def process_spans(self, spans: Sequence[Span], now: int):
+    def _get_debug_trace_logger(self) -> DebugTraceLogger:
+        if self._debug_trace_logger is None:
+            self._debug_trace_logger = DebugTraceLogger(self.client)
+        return self._debug_trace_logger
+
+    @metrics.wraps("spans.buffer.process_spans")
+    def process_spans(self, spans: Sequence[Span], now: int) -> None:
         """
         :param spans: List of to-be-ingested spans.
         :param now: The current time to be used for setting expiration/flush
             deadlines. Used for unit-testing and managing backlogging behavior.
         """
 
-        queue_keys = []
-        queue_delete_items = []
-        queue_items = []
-        queue_item_has_root_span = []
+        redis_ttl = options.get("spans.buffer.redis-ttl")
+        max_spans_per_evalsha = options.get("spans.buffer.max-spans-per-evalsha")
+        pipeline_batch_size = options.get("spans.buffer.pipeline-batch-size")
+        max_segment_bytes = options.get("spans.buffer.max-segment-bytes")
+        flush_lock_ttl = options.get("spans.buffer.flusher.flush-lock-ttl")
+        timeout = options.get("spans.buffer.timeout")
+        root_timeout = options.get("spans.buffer.root-timeout")
 
-        is_root_span_count = 0
-        has_root_span_count = 0
-        min_hole_size = float("inf")
-        max_hole_size = float("-inf")
+        trees, subsegment_batches = self._push_payloads(
+            spans,
+            redis_ttl=redis_ttl,
+            max_spans_per_evalsha=max_spans_per_evalsha,
+            pipeline_batch_size=pipeline_batch_size,
+        )
 
-        with metrics.timer("spans.buffer.process_spans.insert_spans"):
-            with self.client.pipeline(transaction=False) as p:
-                for span in spans:
-                    # (parent_span_id) -> [Span]
-                    shard = self.assigned_shards[int(span.trace_id, 16) % len(self.assigned_shards)]
-                    queue_key = f"span-buf:q:{shard}"
+        inserted_subsegments = self._insert_spans(
+            subsegment_batches,
+            redis_ttl=redis_ttl,
+            max_segment_bytes=max_segment_bytes,
+            flush_lock_ttl=flush_lock_ttl,
+        )
 
-                    # Note: For the case where the span's parent is in another project, we
-                    # will still flush the segment-without-root-span as one unit, just
-                    # after span_buffer_timeout_secs rather than
-                    # span_buffer_root_timeout_secs.
-                    is_root_span = span.is_segment_span
+        self._update_queue(
+            inserted_subsegments,
+            now=now,
+            redis_ttl=redis_ttl,
+            timeout=timeout,
+            root_timeout=root_timeout,
+        )
 
-                    if is_root_span:
-                        is_root_span_count += 1
-                        parent_span_id = span.span_id
-                    else:
-                        parent_span_id = span.parent_span_id or span.span_id
+        self._emit_process_spans_count_metrics(spans, trees, inserted_subsegments)
 
-                    # hack to make redis-cluster-py pipelines work well with
-                    # scripts. we cannot use EVALSHA or "the normal way to do
-                    # scripts in sentry" easily until we get rid of
-                    # redis-cluster-py sentrywide. this probably leaves a bit of
-                    # perf on the table as we send the full lua sourcecode with every span.
-                    p.eval(
-                        add_buffer_script.script,
-                        1,
-                        f"{span.project_id}:{span.trace_id}",
-                        span.payload,
-                        "true" if is_root_span else "false",
-                        span.span_id,
-                        parent_span_id,
-                        self.redis_ttl,
+    def _build_subsegments(
+        self,
+        trees: dict[tuple[str, str], list[Span]],
+        max_spans_per_evalsha: int,
+    ) -> list[Subsegment]:
+        # Split large subsegments into chunks to avoid Lua unpack() limits.
+        # Chunks share the same parent_span_id but are processed separately.
+        subsegments: list[Subsegment] = []
+        for (project_and_trace, parent_span_id), spans in trees.items():
+            if max_spans_per_evalsha > 0 and len(spans) > max_spans_per_evalsha:
+                for chunk in itertools.batched(spans, max_spans_per_evalsha):
+                    chunk_list = list(chunk)
+                    subsegments.append(
+                        Subsegment(
+                            project_and_trace,
+                            parent_span_id,
+                            _compute_salt(chunk_list),
+                            chunk_list,
+                        )
                     )
+            else:
+                subsegments.append(
+                    Subsegment(
+                        project_and_trace,
+                        parent_span_id,
+                        _compute_salt(spans),
+                        spans,
+                    )
+                )
+        return subsegments
 
-                    queue_keys.append(queue_key)
+    def _batch_subsegments(
+        self,
+        subsegments: list[Subsegment],
+        pipeline_batch_size: int,
+    ) -> Sequence[Sequence[Subsegment]]:
+        if pipeline_batch_size > 0:
+            return list(itertools.batched(subsegments, pipeline_batch_size))
+        else:
+            return [subsegments]
 
-                results = iter(p.execute())
-                for hole_size, delete_item, item, has_root_span in results:
-                    # For each span, hole_size measures how long it took to
-                    # find the corresponding intermediate segment. Larger
-                    # numbers loosely correlate with fewer siblings per tree
-                    # level.
-                    min_hole_size = min(min_hole_size, hole_size)
-                    max_hole_size = max(max_hole_size, hole_size)
-                    queue_delete_items.append(delete_item)
-                    queue_items.append(item)
-                    queue_item_has_root_span.append(has_root_span)
+    def _push_payloads(
+        self,
+        spans: Sequence[Span],
+        *,
+        redis_ttl: int,
+        max_spans_per_evalsha: int,
+        pipeline_batch_size: int,
+    ) -> tuple[
+        dict[tuple[str, str], list[Span]],
+        Sequence[Sequence[Subsegment]],
+    ]:
+        with metrics.timer("spans.buffer.process_spans.push_payloads"):
+            trees = self._group_by_parent(spans)
+            subsegments = self._build_subsegments(trees, max_spans_per_evalsha)
+            subsegment_batches = self._batch_subsegments(subsegments, pipeline_batch_size)
+            self.store.store_payloads(
+                subsegment_batches,
+                redis_ttl=redis_ttl,
+            )
 
-        with metrics.timer("spans.buffer.process_spans.update_queue"):
-            with self.client.pipeline(transaction=False) as p:
-                for key, delete_item, item, has_root_span in zip(
-                    queue_keys, queue_delete_items, queue_items, queue_item_has_root_span
-                ):
-                    # if the currently processed span is a root span, OR the buffer
-                    # already had a root span inside, use a different timeout than
-                    # usual.
-                    if has_root_span:
-                        has_root_span_count += 1
-                        timestamp = now + self.span_buffer_root_timeout_secs
-                    else:
-                        timestamp = now + self.span_buffer_timeout_secs
+        return trees, subsegment_batches
 
-                    if delete_item != item:
-                        p.zrem(key, delete_item)
-                    p.zadd(key, {item: timestamp})
-                    p.expire(key, self.redis_ttl)
+    def _insert_spans(
+        self,
+        batches: Sequence[Sequence[Subsegment]],
+        *,
+        redis_ttl: int,
+        max_segment_bytes: int,
+        flush_lock_ttl: int,
+    ) -> list[InsertedSubsegment]:
+        with metrics.timer("spans.buffer.process_spans.insert_spans"):
+            for batch in batches:
+                for subsegment in batch:
+                    SubsegmentDebugLog(
+                        project_and_trace=subsegment.project_and_trace,
+                        parent_span_id=subsegment.parent_span_id,
+                        subsegment=subsegment.spans,
+                    ).emit(self._get_debug_trace_logger)
 
-                p.execute()
+            inserted_subsegments = self.store.insert_subsegments(
+                batches,
+                redis_ttl=redis_ttl,
+                max_segment_bytes=max_segment_bytes,
+                flush_lock_ttl=flush_lock_ttl,
+            )
+
+        # Emit metrics for insert spans / EVALSHA Lua script
+        insert_spans_metrics = InsertSpansMetrics.from_inserted_subsegments(inserted_subsegments)
+        insert_spans_metrics.emit_metrics()
+
+        # Record cumulative latency per trace slow-operation logger
+        self._buffer_logger.log(insert_spans_metrics.evalsha_latency_entries)
+
+        return inserted_subsegments
+
+    def _emit_process_spans_count_metrics(
+        self,
+        spans: Sequence[Span],
+        trees: dict[tuple[str, str], list[Span]],
+        inserted_subsegments: Sequence[InsertedSubsegment],
+    ) -> None:
+        is_root_span_count = sum(
+            span.is_segment_span
+            for inserted_subsegment in inserted_subsegments
+            for span in inserted_subsegment.subsegment.spans
+        )
 
         metrics.timing("spans.buffer.process_spans.num_spans", len(spans))
+        # This incr metric is needed to get a rate overall.
+        metrics.incr("spans.buffer.process_spans.count_spans", amount=len(spans))
         metrics.timing("spans.buffer.process_spans.num_is_root_spans", is_root_span_count)
-        metrics.timing("spans.buffer.process_spans.num_has_root_spans", has_root_span_count)
+        metrics.timing("spans.buffer.process_spans.num_subsegments", len(trees))
+        metrics.timing("spans.buffer.process_spans.num_evalsha_calls", len(inserted_subsegments))
 
-        metrics.timing("span.buffer.hole_size.min", min_hole_size)
-        metrics.timing("span.buffer.hole_size.max", max_hole_size)
+    def _update_queue(
+        self,
+        inserted_subsegments: Sequence[InsertedSubsegment],
+        *,
+        now: int,
+        redis_ttl: int,
+        timeout: int,
+        root_timeout: int,
+    ) -> None:
+        self.store.update_queue(
+            inserted_subsegments,
+            now=now,
+            redis_ttl=redis_ttl,
+            timeout=timeout,
+            root_timeout=root_timeout,
+            get_debug_trace_logger=self._get_debug_trace_logger,
+        )
 
-    def flush_segments(
-        self, now: int, max_segments: int = 0
-    ) -> tuple[int, dict[SegmentId, list[OutputSpan]]]:
-        cutoff = now
+    def _group_by_parent(self, spans: Sequence[Span]) -> dict[tuple[str, str], list[Span]]:
+        """
+        Groups partial trees of spans by their top-most parent span ID in the
+        provided list. The result is a dictionary where the keys identify a
+        top-most known parent, and the value is a flat list of all its
+        transitive children.
 
-        with metrics.timer("spans.buffer.flush_segments.load_segment_ids"):
+        For spans with a known segment_id, the grouping is done by the
+        segment_id instead of the parent_span_id. This is the case for spans
+        extracted from transaction events, or if in the future SDKs provide
+        segment IDs.
+
+        :param spans: List of spans to be grouped.
+        :return: Dictionary of grouped spans. The key is a tuple of the
+            `project_and_trace`, and the `parent_span_id`.
+        """
+        trees: dict[tuple[str, str], list[Span]] = {}
+        redirects: dict[str, dict[str, str]] = {}
+
+        for span in spans:
+            project_and_trace = f"{span.project_id}:{span.trace_id}"
+            parent = span.effective_parent_id()
+
+            trace_redirects = redirects.setdefault(project_and_trace, {})
+            while redirect := trace_redirects.get(parent):
+                parent = redirect
+
+            subsegment = trees.setdefault((project_and_trace, parent), [])
+            if parent != span.span_id:
+                subsegment.extend(trees.pop((project_and_trace, span.span_id), []))
+                trace_redirects[span.span_id] = parent
+            subsegment.append(span)
+
+        return trees
+
+    def _decompress_batch(self, compressed_data: bytes) -> list[bytes]:
+        # Check for zstd magic header (0xFD2FB528 in little-endian) --
+        # backwards compat with code that did not write compressed payloads.
+        with metrics.timer("spans.buffer.decompression.cpu_time"):
+            if not compressed_data.startswith(b"\x28\xb5\x2f\xfd"):
+                return [compressed_data]
+
+            decompressed_buffer = self._zstd_decompressor.decompress(compressed_data)
+            return decompressed_buffer.split(b"\x00")
+
+    def record_stored_segments(self) -> None:
+        with metrics.timer("spans.buffer.get_stored_segments"):
             with self.client.pipeline(transaction=False) as p:
                 for shard in self.assigned_shards:
-                    key = f"span-buf:q:{shard}"
-                    p.zrangebyscore(
-                        key, 0, cutoff, start=0 if max_segments else None, num=max_segments or None
-                    )
+                    key = self.store.get_queue_key(shard)
                     p.zcard(key)
 
-                result = iter(p.execute())
+                result = p.execute()
 
-        segment_ids = []
-        queue_sizes = []
+        assert len(result) == len(self.assigned_shards)
 
-        with metrics.timer("spans.buffer.flush_segments.load_segment_data"):
-            with self.client.pipeline(transaction=False) as p:
-                # ZRANGEBYSCORE output
-                for segment_span_ids in result:
-                    # process return value of zrevrangebyscore
-                    for segment_id in segment_span_ids:
-                        segment_ids.append(segment_id)
-                        p.smembers(segment_id)
-
-                    # ZCARD output
-                    queue_sizes.append(next(result))
-
-                segments = p.execute()
-
-        for shard_i, queue_size in zip(self.assigned_shards, queue_sizes):
+        for shard_i, queue_size in zip(self.assigned_shards, result):
             metrics.timing(
                 "spans.buffer.flush_segments.queue_size",
                 queue_size,
                 tags={"shard_i": shard_i},
             )
 
-        return_segments = {}
+    def get_memory_info(self) -> Generator[ServiceMemory]:
+        return iter_cluster_memory_usage(self.client)
 
-        for segment_id, segment in zip(segment_ids, segments):
-            segment_span_id = _segment_to_span_id(segment_id).decode("ascii")
+    def flush_segments(self, now: int) -> dict[SegmentKey, FlushedSegment]:
+        """
+        Select queued segments and prepare them for Kafka production.
 
-            return_segment = []
+        This orchestrates the flush path: load ready queue entries, acquire
+        per-segment locks, load payload data, emit loss/flush observability, and
+        return producer-ready FlushedSegment objects. SpanFlusher produces those
+        objects to Kafka and calls done_flush_segments after successful delivery.
+        """
+        shard_factor = max(1, len(self.assigned_shards))
+        max_flush_segments = options.get("spans.buffer.max-flush-segments")
+        max_segments_per_shard = math.ceil(max_flush_segments / shard_factor)
+
+        flush_candidates, load_ids_latency_ms = self.store.load_flush_candidates(
+            now,
+            max_segments_per_shard,
+        )
+
+        flush_candidates = self.store.acquire_flush_locks(flush_candidates)
+
+        loaded_segments, load_data_latency_ms, decompress_latency_ms = self.store.load_segments(
+            flush_candidates,
+            decompress_payload=self._decompress_batch,
+        )
+
+        self._record_segment_loss_metrics(loaded_segments, now)
+
+        flushed_segments, num_has_root_spans, any_shard_at_limit = self._build_flushed_segments(
+            loaded_segments,
+            max_segments_per_shard,
+            now,
+        )
+
+        self._flusher_logger.log_loaded_segments(
+            loaded_segments,
+            load_ids_latency_ms=load_ids_latency_ms,
+            load_data_latency_ms=load_data_latency_ms,
+            decompress_latency_ms=decompress_latency_ms,
+        )
+
+        metrics.timing("spans.buffer.flush_segments.num_segments", len(flushed_segments))
+        metrics.timing("spans.buffer.flush_segments.has_root_span", num_has_root_spans)
+
+        self.any_shard_at_limit = any_shard_at_limit
+        return flushed_segments
+
+    def _build_flushed_segments(
+        self,
+        loaded_segments: Sequence[LoadedSegment],
+        max_segments_per_shard: int,
+        now: int,
+    ) -> tuple[dict[SegmentKey, FlushedSegment], int, bool]:
+        """
+        Convert loaded payload bytes into FlushedSegment objects that contain
+        the segment metadata and span payloads.
+        """
+        return_segments: dict[SegmentKey, FlushedSegment] = {}
+        num_has_root_spans = 0
+        any_shard_at_limit = False
+
+        for loaded_segment in loaded_segments:
+            segment_key = loaded_segment.segment_key
+            segment_span_id = segment_key_to_span_id(segment_key).decode("ascii")
+            segment = loaded_segment.payloads
+            project_id, _, _ = parse_segment_key(segment_key)
+            if len(segment) >= max_segments_per_shard:
+                any_shard_at_limit = True
+
+            output_spans: list[OutputSpan] = []
+            has_root_span = False
             metrics.timing("spans.buffer.flush_segments.num_spans_per_segment", len(segment))
+            # This incr metric is needed to get a rate overall.
+            metrics.incr("spans.buffer.flush_segments.count_spans_per_segment", amount=len(segment))
             for payload in segment:
-                val = rapidjson.loads(payload)
-                old_segment_id = val.get("segment_id")
-                if old_segment_id:
-                    val_data = val.setdefault("data", {})
-                    if isinstance(val_data, dict):
-                        val_data["__sentry_internal_old_segment_id"] = old_segment_id
-                val["segment_id"] = segment_span_id
-                is_segment = val["is_segment"] = segment_span_id == val["span_id"]
+                span: SpanEvent = orjson.loads(payload)
 
-                outcome = "same" if old_segment_id == segment_span_id else "different"
+                if not attribute_value(span, "sentry.segment.id"):
+                    attributes = span.get("attributes")
+                    if not isinstance(attributes, dict):
+                        span["attributes"] = attributes = {}
+                    attributes["sentry.segment.id"] = {
+                        "type": "string",
+                        "value": segment_span_id,
+                    }
 
-                metrics.incr(
-                    "spans.buffer.flush_segments.is_same_segment",
-                    tags={
-                        "outcome": outcome,
-                        "is_segment_span": is_segment,
-                        "old_segment_is_null": "true" if old_segment_id is None else "false",
-                    },
+                is_segment = segment_span_id == span["span_id"]
+                span["is_segment"] = is_segment
+                if is_segment:
+                    has_root_span = True
+
+                output_spans.append(OutputSpan(payload=cast(dict[str, Any], span)))
+
+            metrics.incr(
+                "spans.buffer.flush_segments.num_segments_per_shard",
+                tags={"shard_i": loaded_segment.shard},
+            )
+            return_segments[segment_key] = FlushedSegment(
+                queue_key=loaded_segment.queue_key,
+                spans=output_spans,
+                project_id=int(project_id.decode("ascii")),
+                payload_keys=loaded_segment.payload_keys,
+            )
+            num_has_root_spans += int(has_root_span)
+
+            FlushSegmentLog(
+                segment_key=segment_key,
+                segment_span_id=segment_span_id,
+                has_root_span=has_root_span,
+                num_spans=len(segment),
+                shard=loaded_segment.shard,
+                queue_key=loaded_segment.queue_key,
+                timestamp=now,
+            ).emit(self._get_debug_trace_logger)
+
+        return return_segments, num_has_root_spans, any_shard_at_limit
+
+    def _record_segment_loss_metrics(
+        self,
+        loaded_segments: Sequence[LoadedSegment],
+        now: int,
+    ) -> None:
+        """
+        Emit loss and expiration metrics for loaded segments.
+        """
+        # Calculate dropped counts: total ingested - successfully loaded
+        redis_ttl = options.get("spans.buffer.redis-ttl")
+        root_timeout = options.get("spans.buffer.root-timeout")
+
+        deadlines = self.store.get_current_queue_deadlines(
+            [
+                loaded_segment
+                for loaded_segment in loaded_segments
+                if loaded_segment.ingest_metadata.ingested_count is None
+                and not loaded_segment.payloads
+            ]
+        )
+        dropped_by_project: defaultdict[int, int] = defaultdict(int)
+
+        for loaded_segment in loaded_segments:
+            ingest_metadata = loaded_segment.ingest_metadata
+
+            if ingest_metadata.ingested_byte_count is not None:
+                metrics.timing(
+                    "spans.buffer.flush_segments.ingested_bytes_per_segment",
+                    ingest_metadata.ingested_byte_count,
                 )
 
-                return_segment.append(OutputSpan(payload=val))
+            if ingest_metadata.ingested_count is not None:
+                total_ingested = ingest_metadata.ingested_count
+                metrics.timing(
+                    "spans.buffer.flush_segments.ingested_spans_per_segment", total_ingested
+                )
+                successfully_loaded = len(loaded_segment.payloads)
+                dropped = total_ingested - successfully_loaded
+                if dropped <= 0:
+                    continue
 
-            return_segments[segment_id] = return_segment
-        metrics.timing("spans.buffer.flush_segments.num_segments", len(return_segments))
+                project_id_bytes, _, _ = parse_segment_key(loaded_segment.segment_key)
+                project_id_int = int(project_id_bytes)
+                dropped_by_project[project_id_int] += dropped
+            elif not loaded_segment.payloads:
+                # Both data and metadata are missing. This could be:
+                # 1. TTL expiration (segment sat in queue for >1 hour) - TRUE DATA LOSS
+                # 2. Race condition (another consumer flushed between load and metadata fetch)
+                # Only increment metric if segment is old enough to have actually expired.
+                deadline = deadlines.get(loaded_segment.segment_key)
+                if deadline is not None:
+                    time_past_deadline = now - deadline
+                    # Estimate segment age: deadline = creation_time + timeout
+                    # Use root_timeout as conservative estimate (smaller value)
+                    estimated_age = time_past_deadline + root_timeout
 
-        return sum(queue_sizes), return_segments
+                    if estimated_age > redis_ttl:
+                        # Segment is older than TTL - true expiration (data loss)
+                        metrics.incr("spans.buffer.segment_expired_before_flush")
 
-    def done_flush_segments(self, segment_ids: dict[SegmentId, list[OutputSpan]]):
-        num_hdels = []
-        metrics.timing("spans.buffer.done_flush_segments.num_segments", len(segment_ids))
+        if dropped_by_project:
+            projects_by_id = {
+                project.id: project
+                for project in Project.objects.get_many_from_cache(list(dropped_by_project.keys()))
+            }
+            for project_id, dropped in dropped_by_project.items():
+                project = projects_by_id.get(project_id)
+                if project is None:
+                    logger.warning(
+                        "Project does not exist for segment with dropped spans",
+                        extra={"project_id": project_id},
+                    )
+                    continue
+                track_outcome(
+                    org_id=project.organization_id,
+                    project_id=project_id,
+                    key_id=None,
+                    outcome=Outcome.INVALID,
+                    reason="segment_too_large",
+                    category=DataCategory.SPAN_INDEXED,
+                    quantity=dropped,
+                )
+
+        for loaded_segment in loaded_segments:
+            if not loaded_segment.payloads:
+                # This is a bug, most likely the input topic is not
+                # partitioned by trace_id so multiple consumers are writing
+                # over each other. The consequence is duplicated segments,
+                # worst-case.
+                metrics.incr("spans.buffer.empty_segments")
+
+    def done_flush_segments(self, segment_keys: dict[SegmentKey, FlushedSegment]) -> None:
+        metrics.timing("spans.buffer.done_flush_segments.num_segments", len(segment_keys))
         with metrics.timer("spans.buffer.done_flush_segments"):
-            with self.client.pipeline(transaction=False) as p:
-                for segment_id, output_spans in segment_ids.items():
-                    hrs_key = b"span-buf:hrs:" + segment_id
-                    p.get(hrs_key)
-                    p.delete(hrs_key)
-                    p.delete(segment_id)
-
-                    project_id, trace_id, _ = parse_segment_id(segment_id)
-                    redirect_map_key = b"span-buf:sr:{%s:%s}" % (project_id, trace_id)
-                    shard = self.assigned_shards[int(trace_id, 16) % len(self.assigned_shards)]
-                    p.zrem(f"span-buf:q:{shard}".encode("ascii"), segment_id)
-
-                    i = 0
-                    for span_batch in itertools.batched(output_spans, 100):
-                        i += 1
-                        p.hdel(
-                            redirect_map_key,
-                            *[output_span.payload["span_id"] for output_span in span_batch],
-                        )
-
-                    num_hdels.append(i)
-
-                results = iter(p.execute())
-
-            has_root_span_count = 0
-            for result, num_hdel in zip(results, num_hdels):
-                if result:
-                    has_root_span_count += 1
-
-                next(results)  # DEL hrs_key
-                next(results)  # DEL segment_id
-                next(results)  # ZREM ...
-                for _ in range(num_hdel):  # HDEL ...
-                    next(results)
-
-            metrics.timing("spans.buffer.done_flush_segments.has_root_span", has_root_span_count)
+            self.store.cleanup_flushed_segments(segment_keys)

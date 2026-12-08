@@ -1,52 +1,56 @@
-import {Fragment, useEffect, useState} from 'react';
+import {Fragment, useState} from 'react';
 import styled from '@emotion/styled';
+import {IconChevron} from '@sentry/icons/chevron';
+import {IconDownload} from '@sentry/icons/download';
+import {useQuery} from '@tanstack/react-query';
 import moment from 'moment-timezone';
+import {useQueryState} from 'nuqs';
 
-import {Button} from 'sentry/components/core/button';
-import {ButtonBar} from 'sentry/components/core/button/buttonBar';
-import {DropdownMenu} from 'sentry/components/dropdownMenu';
-import LoadingError from 'sentry/components/loadingError';
-import LoadingIndicator from 'sentry/components/loadingIndicator';
-import Pagination from 'sentry/components/pagination';
-import Panel from 'sentry/components/panels/panel';
-import PanelBody from 'sentry/components/panels/panelBody';
-import PanelHeader from 'sentry/components/panels/panelHeader';
-import PanelItem from 'sentry/components/panels/panelItem';
-import {IconChevron, IconDownload} from 'sentry/icons';
+import {Badge} from '@sentry/scraps/badge';
+import {Button} from '@sentry/scraps/button';
+import {CompactSelect, type SelectOption} from '@sentry/scraps/compactSelect';
+import {Container, Flex, Stack} from '@sentry/scraps/layout';
+import {OverlayTrigger} from '@sentry/scraps/overlayTrigger';
+import {Pagination} from '@sentry/scraps/pagination';
+import {Text} from '@sentry/scraps/text';
+
+import {LoadingError} from 'sentry/components/loadingError';
+import {LoadingIndicator} from 'sentry/components/loadingIndicator';
+import {PanelItem} from 'sentry/components/panels/panelItem';
+import {SentryDocumentTitle} from 'sentry/components/sentryDocumentTitle';
 import {t, tct} from 'sentry/locale';
-import {space} from 'sentry/styles/space';
 import {DataCategory} from 'sentry/types/core';
-import type {RouteComponentProps} from 'sentry/types/legacyReactRouter';
+import {apiOptions, selectJsonWithHeaders} from 'sentry/utils/api/apiOptions';
 import {formatPercentage} from 'sentry/utils/number/formatPercentage';
-import {useApiQuery} from 'sentry/utils/queryClient';
-import {useLocation} from 'sentry/utils/useLocation';
-import useOrganization from 'sentry/utils/useOrganization';
+import {getPaginationProps} from 'sentry/utils/pagination';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {useProjects} from 'sentry/utils/useProjects';
+import {SettingsPageHeader} from 'sentry/views/settings/components/settingsPageHeader';
 
-import withSubscription from 'getsentry/components/withSubscription';
-import {GIGABYTE, UNLIMITED, UNLIMITED_ONDEMAND} from 'getsentry/constants';
+import {SubscriptionLoadingFallback} from 'getsentry/components/subscriptionLoadingFallback';
+import {RESERVED_BUDGET_QUOTA, UNLIMITED, UNLIMITED_ONDEMAND} from 'getsentry/constants';
+import {useSubscription} from 'getsentry/hooks/useSubscription';
 import type {
   BillingHistory,
   BillingMetricHistory,
   Plan,
   Subscription,
 } from 'getsentry/types';
-import {OnDemandBudgetMode, PlanTier} from 'getsentry/types';
+import {OnDemandBudgetMode} from 'getsentry/types';
 import {
+  convertUsageToReservedUnit,
+  displayBudgetName,
+  displayPriceWithCents,
   formatReservedWithUnits,
   formatUsageWithUnits,
   getSoftCapType,
 } from 'getsentry/utils/billing';
 import {getPlanCategoryName, sortCategories} from 'getsentry/utils/dataCategory';
-import {displayPriceWithCents} from 'getsentry/views/amCheckout/utils';
-import ContactBillingMembers from 'getsentry/views/contactBillingMembers';
+import {trackGetsentryAnalytics} from 'getsentry/utils/trackGetsentryAnalytics';
+import {ContactBillingMembers} from 'getsentry/views/contactBillingMembers';
+import {SubscriptionPageContainer} from 'getsentry/views/subscriptionPage/components/subscriptionPageContainer';
 
 import {StripedTable} from './styles';
-import SubscriptionHeader from './subscriptionHeader';
-import {trackSubscriptionView} from './utils';
-
-interface Props extends RouteComponentProps<unknown, unknown> {
-  subscription: Subscription;
-}
 
 function usagePercentage(usage: number, prepaid: number | null): string {
   if (prepaid === null || prepaid === 0) {
@@ -80,198 +84,154 @@ function getCategoryDisplay({
     : displayName;
 }
 
-function UsageHistory({subscription}: Props) {
+export default function UsageHistory() {
   const organization = useOrganization();
-  const location = useLocation();
+  const subscription = useSubscription();
+  const [cursor] = useQueryState('cursor');
 
-  useEffect(() => {
-    trackSubscriptionView(organization, subscription, 'usage');
-  }, [organization, subscription]);
-
-  const {
-    data: usageList,
-    isPending,
-    isError,
-    refetch,
-    getResponseHeader,
-  } = useApiQuery<BillingHistory[]>(
-    [
-      `/customers/${organization.slug}/history/`,
-      {
-        query: {cursor: location.query.cursor},
-      },
-    ],
-    {
+  const {data, isPending, isError, refetch} = useQuery({
+    ...apiOptions.as<BillingHistory[]>()('/customers/$organizationIdOrSlug/history/', {
+      path: {organizationIdOrSlug: organization.slug},
+      query: {cursor: cursor ?? undefined},
       staleTime: 0,
-    }
-  );
+    }),
+    select: selectJsonWithHeaders,
+  });
 
-  if (isPending) {
-    return (
-      <Fragment>
-        <SubscriptionHeader subscription={subscription} organization={organization} />
-        <LoadingIndicator />
-      </Fragment>
-    );
-  }
-
-  if (isError) {
-    return <LoadingError onRetry={refetch} />;
-  }
-
-  const usageListPageLinks = getResponseHeader?.('Link');
-
+  const usageListPageLinks = data?.headers.Link;
   const hasBillingPerms = organization.access?.includes('org:billing');
-  if (!hasBillingPerms) {
-    return <ContactBillingMembers />;
+
+  if (!subscription) {
+    return <SubscriptionLoadingFallback />;
   }
 
   return (
-    <Fragment>
-      <SubscriptionHeader subscription={subscription} organization={organization} />
-      <Panel>
-        <PanelHeader>{t('Usage History')}</PanelHeader>
-        <PanelBody data-test-id="history-table">
-          {usageList.map(row => (
-            <UsageHistoryRow key={row.id} history={row} subscription={subscription} />
-          ))}
-        </PanelBody>
-      </Panel>
-      {usageListPageLinks && <Pagination pageLinks={usageListPageLinks} />}
-    </Fragment>
+    <SubscriptionPageContainer>
+      <SentryDocumentTitle title={t('Usage History')} orgSlug={organization.slug} />
+      <SettingsPageHeader title={t('Usage History')} />
+      {isPending ? (
+        <LoadingIndicator />
+      ) : isError ? (
+        <LoadingError onRetry={refetch} />
+      ) : hasBillingPerms ? (
+        <Fragment>
+          <Container background="primary" borderColor="primary" radius="md">
+            {data.json.map(row => (
+              <UsageHistoryRow key={row.id} history={row} subscription={subscription} />
+            ))}
+          </Container>
+          {usageListPageLinks && (
+            <Pagination {...getPaginationProps(usageListPageLinks)} />
+          )}
+        </Fragment>
+      ) : (
+        <ContactBillingMembers />
+      )}
+    </SubscriptionPageContainer>
   );
 }
 
-type RowProps = {
+type RowProps = {history: BillingHistory; subscription: Subscription};
+
+function OnDemandUsage({
+  history,
+  sortedCategories,
+}: {
   history: BillingHistory;
-  subscription: Subscription;
-};
+  sortedCategories: BillingMetricHistory[];
+}) {
+  if (!history.onDemandMaxSpend) {
+    return null;
+  }
 
-function UsageHistoryRow({history, subscription}: RowProps) {
-  const [expanded, setExpanded] = useState<boolean>(history.isCurrent);
+  const ondemandUsageItems = sortedCategories.map(metricHistory => {
+    const onDemandBudget =
+      history.onDemandBudgetMode === OnDemandBudgetMode.SHARED
+        ? history.onDemandMaxSpend
+        : metricHistory.onDemandBudget;
 
-  function renderOnDemandUsage({
-    sortedCategories,
-  }: {
-    sortedCategories: BillingMetricHistory[];
-  }) {
-    if (!history.onDemandMaxSpend) {
-      return null;
-    }
+    return (
+      <tr key={`ondemand-${metricHistory.category}`}>
+        <td>{getCategoryDisplay({plan: history.planDetails, metricHistory})}</td>
+        <td>{displayPriceWithCents({cents: metricHistory.onDemandSpendUsed})}</td>
+        <td>
+          {history.onDemandMaxSpend === UNLIMITED_ONDEMAND
+            ? UNLIMITED
+            : history.onDemandBudgetMode === OnDemandBudgetMode.SHARED
+              ? '\u2014'
+              : displayPriceWithCents({cents: onDemandBudget})}
+        </td>
+        <td>
+          {history.onDemandMaxSpend === UNLIMITED_ONDEMAND || onDemandBudget === 0
+            ? '0%'
+            : formatPercentage(metricHistory.onDemandSpendUsed / onDemandBudget, 0)}
+        </td>
+      </tr>
+    );
+  });
 
-    const ondemandUsageItems: React.ReactNode[] = sortedCategories.map(metricHistory => {
-      const onDemandBudget =
-        history.onDemandBudgetMode === OnDemandBudgetMode.SHARED
-          ? history.onDemandMaxSpend
-          : metricHistory.onDemandBudget;
-
-      return (
-        <tr key={`ondemand-${metricHistory.category}`}>
-          <td>{getCategoryDisplay({plan: history.planDetails, metricHistory})}</td>
-          <td>{displayPriceWithCents({cents: metricHistory.onDemandSpendUsed})}</td>
+  return (
+    <HistoryTable>
+      <thead>
+        <tr>
+          <th>
+            {tct('[budgetTerm] Spend[suffix]', {
+              budgetTerm: displayBudgetName(history.planDetails, {title: true}),
+              suffix: history.planDetails?.hasOnDemandModes
+                ? history.onDemandBudgetMode === OnDemandBudgetMode.PER_CATEGORY
+                  ? ' (Per-Category)'
+                  : ' (Shared)'
+                : '',
+            })}
+          </th>
+          <th>{t('Amount Spent')}</th>
+          <th>{t('Maximum')}</th>
+          <th>{t('Used (%)')}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {ondemandUsageItems}
+        <tr>
+          <td>{t('Total')}</td>
+          <td>{displayPriceWithCents({cents: history.onDemandSpend})}</td>
           <td>
             {history.onDemandMaxSpend === UNLIMITED_ONDEMAND
               ? UNLIMITED
-              : history.onDemandBudgetMode === OnDemandBudgetMode.SHARED
-                ? '\u2014'
-                : displayPriceWithCents({cents: onDemandBudget})}
+              : displayPriceWithCents({cents: history.onDemandMaxSpend})}
           </td>
           <td>
-            {history.onDemandMaxSpend === UNLIMITED_ONDEMAND || onDemandBudget === 0
+            {history.onDemandMaxSpend === UNLIMITED_ONDEMAND
               ? '0%'
-              : formatPercentage(metricHistory.onDemandSpendUsed / onDemandBudget, 0)}
+              : formatPercentage(history.onDemandSpend / history.onDemandMaxSpend, 0)}
           </td>
         </tr>
-      );
-    });
+      </tbody>
+    </HistoryTable>
+  );
+}
 
-    return (
-      <HistoryTable key="ondemand">
-        <thead>
-          <tr>
-            <th>
-              {subscription.planTier === PlanTier.AM3
-                ? t('Pay-as-you-go Spend')
-                : history.onDemandBudgetMode === OnDemandBudgetMode.PER_CATEGORY
-                  ? t('On-Demand Spend (Per-Category)')
-                  : t('On-Demand Spend (Shared)')}
-            </th>
-            <th>{t('Amount Spent')}</th>
-            <th>{t('Maximum')}</th>
-            <th>{t('Used (%)')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {ondemandUsageItems}
-          <tr>
-            <td>{t('Total')}</td>
-            <td>{displayPriceWithCents({cents: history.onDemandSpend})}</td>
-            <td>
-              {history.onDemandMaxSpend === UNLIMITED_ONDEMAND
-                ? UNLIMITED
-                : displayPriceWithCents({cents: history.onDemandMaxSpend})}
-            </td>
-            <td>
-              {history.onDemandMaxSpend === UNLIMITED_ONDEMAND
-                ? '0%'
-                : formatPercentage(history.onDemandSpend / history.onDemandMaxSpend, 0)}
-            </td>
-          </tr>
-        </tbody>
-      </HistoryTable>
-    );
-  }
+function UsageHistoryRow({history}: RowProps) {
+  const organization = useOrganization();
+  const [expanded, setExpanded] = useState(history.isCurrent);
+  const {projects, onSearch: onProjectSearch} = useProjects();
 
   const {categories} = history;
 
   // Only display categories with billing metric history
   const sortedCategories = sortCategories(categories);
 
-  const hasGifts =
-    Object.values(DataCategory).filter(c => {
-      return !!categories[c]?.free;
-    }).length > 0;
+  const hasGifts = Object.values(DataCategory).some(c => {
+    return !!categories[c]?.free;
+  });
 
   return (
     <StyledPanelItem>
-      <HistorySummary>
-        <div>
-          {moment(history.periodStart).format('ll')} ›{' '}
-          {moment(history.periodEnd).format('ll')}
-          <div>
-            <small>
-              {history.planName}
-              {history.isCurrent && tct(' — [strong:Current]', {strong: <strong />})}
-            </small>
-          </div>
-        </div>
-        <ButtonBar gap={1}>
-          <StyledDropdown>
-            <DropdownMenu
-              triggerProps={{
-                size: 'sm',
-                icon: <IconDownload />,
-              }}
-              triggerLabel={t('Reports')}
-              items={[
-                {
-                  key: 'summary',
-                  label: t('Summary'),
-                  onAction: () => {
-                    window.open(history.links.csv, '_blank');
-                  },
-                },
-                {
-                  key: 'project-breakdown',
-                  label: t('Project Breakdown'),
-                  onAction: () => {
-                    window.open(history.links.csvPerProject, '_blank');
-                  },
-                },
-              ]}
-              position="bottom-end"
-            />
-          </StyledDropdown>
+      <Flex
+        justify={{zero: 'start', '3xl': 'between'}}
+        direction={{zero: 'column', '3xl': 'row'}}
+        gap="xl"
+      >
+        <Flex gap="lg">
           <Button
             data-test-id="history-expand"
             size="sm"
@@ -279,10 +239,55 @@ function UsageHistoryRow({history, subscription}: RowProps) {
             icon={<IconChevron direction={expanded ? 'up' : 'down'} />}
             aria-label={t('Expand history')}
           />
-        </ButtonBar>
-      </HistorySummary>
+          <Stack gap="sm">
+            <Flex gap="sm" align="center">
+              <Text variant="muted">
+                {moment(history.periodStart).format('ll')} -{' '}
+                {moment(history.periodEnd).format('ll')}
+              </Text>
+              {history.isCurrent && <Badge variant="muted">{t('Current')}</Badge>}
+            </Flex>
+            <Text bold>{tct('[planName] Plan', {planName: history.planName})}</Text>
+          </Stack>
+        </Flex>
+        <Flex align="center" gap="md" wrap="wrap">
+          <Button
+            icon={<IconDownload />}
+            onClick={() => {
+              trackGetsentryAnalytics('subscription_page.download_reports.clicked', {
+                organization,
+                reportType: 'summary',
+              });
+              window.open(history.links.csv, '_blank');
+            }}
+          >
+            {t('Download Summary')}
+          </Button>
+          <CompactSelect
+            trigger={triggerProps => (
+              <OverlayTrigger.Button {...triggerProps} icon={<IconDownload />}>
+                {t('Download Project Breakdown')}
+              </OverlayTrigger.Button>
+            )}
+            search={{placeholder: t('Filter projects'), onChange: onProjectSearch}}
+            options={projects.map(project => ({
+              value: project.slug,
+              label: project.slug,
+              textValue: project.slug,
+            }))}
+            value={undefined}
+            onChange={(option: SelectOption<string>) => {
+              trackGetsentryAnalytics('subscription_page.download_reports.clicked', {
+                organization,
+                reportType: 'project_breakdown',
+              });
+              window.open(`${history.links.csvPerProject}${option.value}/`, '_blank');
+            }}
+          />
+        </Flex>
+      </Flex>
       {expanded && (
-        <HistoryDetails>
+        <Container padding="xl 0">
           <HistoryTable key="usage">
             <thead>
               <tr>
@@ -332,38 +337,29 @@ function UsageHistoryRow({history, subscription}: RowProps) {
                       </td>
                     )}
                     <td>
-                      {usagePercentage(
-                        metricHistory.category === DataCategory.ATTACHMENTS
-                          ? metricHistory.usage / GIGABYTE
-                          : metricHistory.usage,
-                        metricHistory.prepaid
-                      )}
+                      {metricHistory.reserved === RESERVED_BUDGET_QUOTA
+                        ? 'N/A'
+                        : usagePercentage(
+                            convertUsageToReservedUnit(
+                              metricHistory.usage,
+                              metricHistory.category
+                            ),
+                            metricHistory.prepaid
+                          )}
                     </td>
                   </tr>
                 ))}
             </tbody>
           </HistoryTable>
-          {renderOnDemandUsage({sortedCategories})}
-        </HistoryDetails>
+          <OnDemandUsage history={history} sortedCategories={sortedCategories} />
+        </Container>
       )}
     </StyledPanelItem>
   );
 }
 
-export default withSubscription(UsageHistory);
-
 const StyledPanelItem = styled(PanelItem)`
   flex-direction: column;
-`;
-
-const HistorySummary = styled('div')`
-  display: flex;
-  justify-content: space-between;
-  width: 100%;
-`;
-
-const HistoryDetails = styled('div')`
-  padding: ${space(2)} 0;
 `;
 
 const HistoryTable = styled(StripedTable)`
@@ -371,7 +367,7 @@ const HistoryTable = styled(StripedTable)`
 
   th,
   td {
-    padding: ${space(1)};
+    padding: ${p => p.theme.space.md};
     text-align: right;
   }
   th:first-child,
@@ -380,14 +376,5 @@ const HistoryTable = styled(StripedTable)`
   }
   th:first-child {
     padding-left: 0;
-  }
-`;
-
-const StyledDropdown = styled('div')`
-  display: inline-block;
-
-  .dropdown-menu:after,
-  .dropdown-menu:before {
-    display: none;
   }
 `;

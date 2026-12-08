@@ -1,31 +1,29 @@
 import {Fragment} from 'react';
 
-import {Button} from 'sentry/components/core/button';
+import {Button} from '@sentry/scraps/button';
+import {Table} from '@sentry/scraps/table';
 
-import AdminConfirmationModal from 'admin/components/adminConfirmationModal';
-import ResultGrid from 'admin/components/resultGrid';
+import {ResultGrid} from 'sentry/components/resultGrid';
 
-type Props = {
-  onRemoveEmail: (hash: string) => void;
-  orgId: string;
-  projectId: string;
-};
+import {AdminConfirmationModal} from 'admin/components/adminConfirmationModal';
 
-function EventUsers({orgId, projectId, onRemoveEmail}: Props) {
+type Props = {onRemoveEmail: (hash: string) => void; orgId: string; projectId: string};
+
+export function EventUsers({orgId, projectId, onRemoveEmail}: Props) {
   const getRow = (row: any) => {
     if (row.identifier === null) {
       return [];
     }
 
     return [
-      <td key="email">{row.email}</td>,
-      <td key="id" style={{textAlign: 'center'}}>
+      <Table.RowCell key="email">{row.email}</Table.RowCell>,
+      <Table.RowCell key="id" justify="center">
         {row.identifier}
-      </td>,
-      <td key="hash" style={{textAlign: 'center'}}>
+      </Table.RowCell>,
+      <Table.RowCell key="hash" justify="center">
         {row.hash}
-      </td>,
-      <td key="actions" style={{textAlign: 'center'}}>
+      </Table.RowCell>,
+      <Table.RowCell key="actions" justify="center">
         <AdminConfirmationModal
           header={<h4>{'Remove Event User'}</h4>}
           modalSpecificContent={
@@ -46,13 +44,12 @@ function EventUsers({orgId, projectId, onRemoveEmail}: Props) {
             </Fragment>
           }
           onConfirm={() => onRemoveEmail(row.hash)}
-          showAuditFields
         >
-          <Button size="xs" priority="danger">
+          <Button size="xs" variant="danger">
             Delete Email
           </Button>
         </AdminConfirmationModal>
-      </td>,
+      </Table.RowCell>,
     ];
   };
 
@@ -64,20 +61,12 @@ function EventUsers({orgId, projectId, onRemoveEmail}: Props) {
       hasSearch
       defaultParams={{per_page: 10}}
       columns={[
-        <th key="email">Email</th>,
-        <th key="id" style={{width: 150, textAlign: 'center'}}>
-          ID
-        </th>,
-        <th key="hash" style={{width: 150, textAlign: 'center'}}>
-          User Hash
-        </th>,
-        <th key="actions" style={{width: 150, textAlign: 'center'}}>
-          Delete Email
-        </th>,
+        {key: 'email', label: 'Email'},
+        {key: 'id', label: 'ID', width: 150, align: 'center'},
+        {key: 'hash', label: 'User Hash', width: 150, align: 'center'},
+        {key: 'actions', label: 'Delete Email', width: 150, align: 'center'},
       ]}
       columnsForRow={getRow}
     />
   );
 }
-
-export default EventUsers;

@@ -1,0 +1,27 @@
+import {Fragment} from 'react';
+
+import {NoActiveSeerSubscriptionBanner} from 'sentry/components/seer/noActiveSeerSubscriptionBanner';
+import {orgHasNewSeerPlan} from 'sentry/utils/seer/orgHasNewSeerPlan';
+import {useCanWriteSettings} from 'sentry/utils/seer/useCanWriteSettings';
+import {useOrganization} from 'sentry/utils/useOrganization';
+import {OrganizationPermissionAlert} from 'sentry/views/settings/organization/organizationPermissionAlert';
+
+import {useSubscription} from 'getsentry/hooks/useSubscription';
+
+export function SeerSettingsPageBanners() {
+  const subscription = useSubscription();
+  const organization = useOrganization();
+  const canWrite = useCanWriteSettings();
+  const hasNewSeerPlan = orgHasNewSeerPlan(organization);
+  const hasLegacySeer = organization.features.includes('seer-added');
+  const showNoActiveSeerSubscriptionBanner =
+    !hasNewSeerPlan && hasLegacySeer && subscription?.canSelfServe;
+
+  return (
+    <Fragment>
+      {showNoActiveSeerSubscriptionBanner ? <NoActiveSeerSubscriptionBanner /> : null}
+
+      {canWrite ? null : <OrganizationPermissionAlert />}
+    </Fragment>
+  );
+}

@@ -5,7 +5,7 @@ import type {Rect} from 'sentry/utils/profiling/speedscope';
 import {useUndoableReducer} from 'sentry/utils/useUndoableReducer';
 
 import type {FlamegraphSearch} from './reducers/flamegraphSearch';
-import type {FlamegraphState, FlamegraphStateValue} from './flamegraphContext';
+import type {FlamegraphState} from './flamegraphContext';
 import {
   DEFAULT_FLAMEGRAPH_STATE,
   FlamegraphStateDispatchContext,
@@ -53,11 +53,7 @@ function getDefaultState(initialState?: DeepPartial<FlamegraphState>): Flamegrap
     search: {
       ...DEFAULT_FLAMEGRAPH_STATE.search,
       highlightFrames: isValidHighlightFrame(initialState?.search?.highlightFrames)
-        ? {
-            name: undefined,
-            package: undefined,
-            ...initialState?.search?.highlightFrames,
-          }
+        ? {name: undefined, package: undefined, ...initialState?.search?.highlightFrames}
         : isValidHighlightFrame(DEFAULT_FLAMEGRAPH_STATE.search.highlightFrames)
           ? DEFAULT_FLAMEGRAPH_STATE.search.highlightFrames
           : null,
@@ -74,15 +70,15 @@ export function FlamegraphStateProvider(
     getDefaultState(props.initialState)
   );
 
-  const flamegraphContextValue: FlamegraphStateValue = useMemo(() => {
-    return [state, {nextState, previousState}];
+  const flamegraphContextValue = useMemo(() => {
+    return [state, {nextState, previousState}] as const;
   }, [state, nextState, previousState]);
 
   return (
-    <FlamegraphStateValueContext.Provider value={flamegraphContextValue}>
-      <FlamegraphStateDispatchContext.Provider value={dispatch}>
+    <FlamegraphStateValueContext value={flamegraphContextValue}>
+      <FlamegraphStateDispatchContext value={dispatch}>
         {props.children}
-      </FlamegraphStateDispatchContext.Provider>
-    </FlamegraphStateValueContext.Provider>
+      </FlamegraphStateDispatchContext>
+    </FlamegraphStateValueContext>
   );
 }

@@ -6,7 +6,7 @@
 {% load sentry_status %}
 {% get_sentry_version %}
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en"{% block htmlattrs %}{% endblock %}>
 <head>
   <meta http-equiv="content-type" content="text/html; charset=utf-8">
   <!-- The "none" directive is equivalent to using both the noindex and nofollow tags simultaneously -->
@@ -33,6 +33,8 @@
 
   <link rel="mask-icon" sizes="any" href="{% absolute_asset_url "sentry" "images/logos/logo-sentry.svg" %}" color="#FB4226">
 
+  <link rel="preload" href="{% frontend_app_asset_url "sentry" "entrypoints/app.js" %}" as="script" crossorigin="anonymous"{% if request.csp_nonce %} nonce="{{ request.csp_nonce }}"{% endif %} />
+
   <link href="{% frontend_app_asset_url "sentry" "entrypoints/sentry.css" %}" rel="stylesheet"/>
 
   <title>{% block title %}Sentry{% endblock %}</title>
@@ -54,7 +56,9 @@
   </script>
   {% endscript %}
 
-  {% include "sentry/partial/preload-data.html" %}
+  {% block preload_data %}
+    {% include "sentry/partial/preload-data.html" %}
+  {% endblock %}
 
   {% block scripts %}
   {% block scripts_main_entrypoint %}
